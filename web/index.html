@@ -191,6 +191,15 @@
           </div>
           <div class="kpi-icon">📁</div>
         </div>
+
+        <div class="kpi-card kpi-qa" onclick="openQaStatsModal()" title="Bấm để xem thống kê chi tiết số lượng Box đã QA theo từng dự án và từng tháng (tính cả Box lỗi)">
+          <div>
+            <div class="kpi-label" id="kpiQaMonthLabel">QA Tháng Này</div>
+            <div class="kpi-value" id="kpiQaMonthTotal">0</div>
+            <div class="kpi-sub" id="kpiQaMonthSub">0 đạt · 0 lỗi — Bấm xem</div>
+          </div>
+          <div class="kpi-icon">✅</div>
+        </div>
       </div>
 
       <!-- PROJECT PILL BAR (Tách theo từng dự án giống Google Sheet) -->
@@ -255,6 +264,9 @@
           </button>
           <button class="btn btn-outline" onclick="openAddDeviceModal()">
             ➕ Thêm Box Lẻ
+          </button>
+          <button class="btn btn-cyan" onclick="openQaStatsModal()" title="Xem tổng số Box đã QA theo từng tháng và từng dự án (tính cả Box lỗi)">
+            📊 Thống Kê QA Tháng
           </button>
           <button class="btn btn-outline" onclick="exportCurrentViewCsv()">
             📥 Xuất Excel (CSV)
@@ -777,6 +789,78 @@
         <button class="btn btn-primary" id="btnSaveEditIot" onclick="confirmSaveEditIot()">
           ✔ Lưu Thay Đổi
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 5: THỐNG KÊ SỐ LƯỢNG BOX ĐÃ QA THEO THÁNG                       -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="modalQaStats" role="dialog" aria-modal="true" aria-labelledby="modalQaStatsTitle">
+    <div class="modal-box modal-box-wide">
+      <div class="modal-title" id="modalQaStatsTitle">📊 Thống Kê Sản Lượng Box Đã QA Theo Tháng</div>
+
+      <div class="qa-controls-bar">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline btn-sm" onclick="shiftQaStatsMonth(-1)" title="Xem tháng trước">◀ Tháng trước</button>
+          <label for="inpQaStatsMonth" class="visually-hidden">Chọn tháng thống kê QA</label>
+          <input type="month" id="inpQaStatsMonth" class="input-control mono" style="width:auto;" onchange="renderQaStatsModal()" />
+          <button type="button" class="btn btn-outline btn-sm" onclick="shiftQaStatsMonth(1)" title="Xem tháng sau">Tháng sau ▶</button>
+        </div>
+        <button type="button" class="btn btn-success btn-sm" id="btnExportQaCsv" onclick="exportQaMonthCsv()">
+          📥 Xuất Báo Cáo QA (CSV)
+        </button>
+      </div>
+
+      <div class="qa-summary-grid">
+        <div class="qa-stat-card is-total">
+          <div class="qa-stat-label">Tổng Đã QA Trong Tháng</div>
+          <div class="qa-stat-value mono" id="qaStatTotal">0</div>
+          <div class="qa-stat-sub">Gồm cả Box Đạt &amp; Box Lỗi</div>
+        </div>
+        <div class="qa-stat-card is-pass">
+          <div class="qa-stat-label">Box Đạt (Các Dự Án)</div>
+          <div class="qa-stat-value mono" id="qaStatPass">0</div>
+          <div class="qa-stat-sub">Có Mã IoT &amp; thuộc Dự án</div>
+        </div>
+        <div class="qa-stat-card is-error">
+          <div class="qa-stat-label">Box Lỗi (Dự Án Lỗi)</div>
+          <div class="qa-stat-value mono" id="qaStatError">0</div>
+          <div class="qa-stat-sub">Đã chuyển sang Dự án lỗi</div>
+        </div>
+      </div>
+
+      <div class="qa-breakdown-wrap">
+        <table class="data-table qa-breakdown-table">
+          <thead>
+            <tr>
+              <th>Dự Án</th>
+              <th>Phân Loại</th>
+              <th style="text-align:right;">Số Box Đã QA</th>
+              <th style="text-align:right;">Xem Nhanh</th>
+            </tr>
+          </thead>
+          <tbody id="qaStatsProjectBody">
+            <tr>
+              <td colspan="4" style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có dữ liệu QA trong tháng này.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details id="qaMissingDateDetails" class="qa-backfill-details">
+        <summary id="qaMissingDateSummary">🗓️ Dữ liệu cũ chưa có ngày QA (0 box)</summary>
+        <div class="qa-backfill-body">
+          <p style="font-size:12px; color:var(--text-secondary); margin-bottom:10px; line-height:1.45;">
+            Các Box đã thêm trước khi bật tính năng đếm QA theo tháng chưa có <code>qa_date</code>.
+            Nếu dự án nào bạn đã QA trong tháng đang chọn ở trên, hãy bấm nút <b>Gán vào tháng này</b> để cộng vào tổng sản lượng tháng.
+          </p>
+          <div id="qaMissingDateList" class="qa-backfill-list"></div>
+        </div>
+      </details>
+
+      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalQaStats')">Đóng</button>
       </div>
     </div>
   </div>

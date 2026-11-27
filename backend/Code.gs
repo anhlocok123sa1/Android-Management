@@ -205,6 +205,79 @@ function upsertRow(sheet, keyCol, keyValue, dataObj) {
   }
 }
 
+var DEVICES_REQUIRED_HEADERS = [
+  "mac", "anydesk_id", "project", "software", "mac_ics",
+  "status", "last_seen", "app_version", "storage_mb", "task_id",
+  "iot_id", "imei_sim", "notes", "qa_date"
+];
+
+/**
+ * Lấy ngày hiện tại theo múi giờ Việt Nam (YYYY-MM-DD).
+ */
+function getVietnamDateString() {
+  try {
+    return Utilities.formatDate(new Date(), "Asia/Ho_Chi_Minh", "yyyy-MM-dd");
+  } catch (e) {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * Chuẩn hóa giá trị qa_date từ ô Google Sheet hoặc tham số đầu vào sang dạng YYYY-MM-DD.
+ */
+function normalizeQaDateValue(val) {
+  if (val === null || val === undefined || val === "") return "";
+  if (val instanceof Date) {
+    try {
+      return Utilities.formatDate(val, "Asia/Ho_Chi_Minh", "yyyy-MM-dd");
+    } catch (e) {
+      return val.toISOString().slice(0, 10);
+    }
+  }
+  var s = String(val).trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}$/.test(s)) return s + "-01";
+  var parsed = new Date(s);
+  if (!isNaN(parsed.getTime())) {
+    try {
+      return Utilities.formatDate(parsed, "Asia/Ho_Chi_Minh", "yyyy-MM-dd");
+    } catch (e) {
+      return parsed.toISOString().slice(0, 10);
+    }
+  }
+  return "";
+}
+
+/**
+ * Kiểm tra xem tên Dự án có phải nhóm Dự án lỗi / Box lỗi hay không.
+ */
+function isErrorProjectName(projName) {
+  var p = String(projName || "").trim().toLowerCase();
+  if (!p) return false;
+  return p.indexOf("lỗi") !== -1 || p.indexOf("loi") !== -1 || p.indexOf("error") !== -1;
+}
+
+/**
+ * Kiểm tra Mã IoT có hợp lệ (không rỗng và không phải dấu gạch ngang) hay không.
+ */
+function hasValidIotId(iotVal) {
+  var s = String(iotVal || "").trim();
+  return !!(s && s !== "-" && s.toLowerCase() !== "null" && s.toLowerCase() !== "undefined");
+}
+
+/**
+ * Quy tắc tự động đóng dấu ngày QA:
+ * - Dự án bình thường (khác "Kho thiết bị"): cần có Mã IoT hợp lệ.
+ * - Dự án lỗi ("Box lỗi", "Dự án lỗi"...): luôn được tính QA (kể cả khi chưa/đã gỡ Mã IoT).
+ */
+function shouldAutoStampQaDate(projectName, iotId) {
+  var p = String(projectName || "").trim();
+  if (!p || p.toLowerCase() === "kho thiết bị") return false;
+  if (isErrorProjectName(p)) return true;
+  return hasValidIotId(iotId);
+}
+
 /**
  * Chuẩn hóa mã AnyDesk (loại bỏ dấu cách, gạch ngang).
  */
@@ -392,18 +465,14 @@ function isPlaceholderMac(mac) {
  * phần mềm đang sử dụng và trạng thái Online!
  */
 function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
-  var requiredCols = [
-    "mac", "anydesk_id", "project", "software", "mac_ics",
-    "status", "last_seen", "app_version", "storage_mb", "task_id",
-    "iot_id", "imei_sim", "notes"
-  ];
-  var headers = ensureHeaders(devicesSheet, requiredCols);
+  var headers = ensureHeaders(devicesSheet, DEVICES_REQUIRED_HEADERS);
   var macColIdx = headers.indexOf("mac");
   var adColIdx = headers.indexOf("anydesk_id");
   var projColIdx = headers.indexOf("project");
   var softColIdx = headers.indexOf("software");
   var icsColIdx = headers.indexOf("mac_ics");
   var iotColIdx = headers.indexOf("iot_id");
+  var qaDateColIdx = headers.indexOf("qa_date");
 
   var cleanMac = String(mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
   var cleanAd = normalizeAnydeskId(anydeskId);
@@ -567,10 +636,30 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
         } else {
           updatedRow.push(curStVal || incomingVal || "offline");
         }
+      } else if (colHeader === "qa_date") {
+        var existingQa = normalizeQaDateValue(existingVal);
+        var incomingQa = normalizeQaDateValue(incomingVal);
+        if (dataObj._forceQaDate && incomingVal !== undefined) {
+          updatedRow.push(incomingQa);
+        } else if (existingQa) {
+          updatedRow.push(existingQa);
+        } else if (incomingQa) {
+          updatedRow.push(incomingQa);
+        } else {
+          updatedRow.push("");
+        }
       } else if (incomingVal !== undefined && incomingVal !== "") {
         updatedRow.push(incomingVal);
       } else {
         updatedRow.push(existingVal);
+      }
+    }
+    // Tự động đóng dấu qa_date nếu chưa có và đã đạt điều kiện QA (Admin thêm/sửa có dự án + Mã IoT hoặc dự án lỗi)
+    if (qaDateColIdx !== -1 && dataObj._allowAutoQaStamp && !normalizeQaDateValue(updatedRow[qaDateColIdx])) {
+      var finalRowProj = projColIdx !== -1 ? String(updatedRow[projColIdx] || "").trim() : "";
+      var finalRowIot = iotColIdx !== -1 ? String(updatedRow[iotColIdx] || "").trim() : "";
+      if (shouldAutoStampQaDate(finalRowProj, finalRowIot)) {
+        updatedRow[qaDateColIdx] = getVietnamDateString();
       }
     }
     devicesSheet.getRange(targetRowIdx, 1, 1, headers.length).setValues([updatedRow]);
@@ -588,6 +677,7 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
       mac_ics: icsColIdx !== -1 ? String(updatedRow[icsColIdx] || "") : "",
       imei_sim: imeiColIdx !== -1 ? String(updatedRow[imeiColIdx] || "") : String(dataObj.imei_sim || ""),
       notes: notesColIdx !== -1 ? String(updatedRow[notesColIdx] || "") : String(dataObj.notes || ""),
+      qa_date: qaDateColIdx !== -1 ? normalizeQaDateValue(updatedRow[qaDateColIdx]) : "",
       status: statusColIdx !== -1 ? String(updatedRow[statusColIdx] || "offline") : "offline",
       last_seen: String(updatedLastSeen || ""),
       previousProjects: previousProjects
@@ -599,6 +689,10 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
     var defaultSoft = dataObj.software || "Radio 3.6";
     var finalNewMac = cleanMac || (cleanAd ? ("CHUA_MAC_" + cleanAd) : "");
     var defaultStatus = dataObj.status || (isPlaceholderMac(finalNewMac) ? "offline" : "online");
+    var finalNewQaDate = normalizeQaDateValue(dataObj.qa_date);
+    if (!finalNewQaDate && dataObj._allowAutoQaStamp && shouldAutoStampQaDate(defaultProj, dataObj.iot_id)) {
+      finalNewQaDate = getVietnamDateString();
+    }
     for (var col = 0; col < headers.length; col++) {
       var hName = headers[col].toLowerCase();
       if (hName === "mac") newRow.push(finalNewMac);
@@ -606,6 +700,7 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
       else if (hName === "project") newRow.push(defaultProj);
       else if (hName === "software") newRow.push(defaultSoft);
       else if (hName === "status") newRow.push(defaultStatus);
+      else if (hName === "qa_date") newRow.push(finalNewQaDate);
       else if (dataObj[hName] !== undefined) newRow.push(dataObj[hName]);
       else newRow.push("");
     }
@@ -622,6 +717,7 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
       mac_ics: String(dataObj.mac_ics || ""),
       imei_sim: String(dataObj.imei_sim || ""),
       notes: String(dataObj.notes || ""),
+      qa_date: finalNewQaDate,
       status: defaultStatus,
       last_seen: String(dataObj.last_seen || ""),
       previousProjects: []
@@ -647,7 +743,11 @@ function getSheetRowsAsObjects(sheet) {
       var colName = headers[j];
       var cellVal = values[i][j];
       if (cellVal instanceof Date) {
-        cellVal = cellVal.toISOString();
+        if (String(colName || "").toLowerCase() === "qa_date") {
+          cellVal = normalizeQaDateValue(cellVal);
+        } else {
+          cellVal = cellVal.toISOString();
+        }
       }
       obj[colName] = (cellVal !== null && cellVal !== undefined) ? cellVal : "";
     }
@@ -879,6 +979,7 @@ function routeAction(action, params) {
   var adminActions = {
     "assign_project": true,
     "update_iot_id": true,
+    "set_qa_date": true,
     "create_task": true,
     "save_template": true,
     "batch_import_devices": true,
@@ -920,6 +1021,8 @@ function routeAction(action, params) {
       return handleUpdateIotId(params);
     case "assign_project":
       return handleAssignProject(params);
+    case "set_qa_date":
+      return handleSetQaDate(params);
     case "create_task":
       return handleCreateTask(params);
     case "save_template":
@@ -1652,11 +1755,12 @@ function handleRegisterDevice(params) {
     }
     mac = cleanHexMac;
 
-    // 2. Chặn việc request không xác thực tự ý ghi đè thông tin quản trị (Dự án, Mã IoT, IMEI SIM, Ghi chú)
+    // 2. Chặn việc request không xác thực tự ý ghi đè thông tin quản trị (Dự án, Mã IoT, IMEI SIM, Ghi chú, Ngày QA)
     delete params.project;
     delete params.iot_id;
     delete params.imei_sim;
     delete params.notes;
+    delete params.qa_date;
 
     // 3. Giới hạn tần suất (Rate Limit) đăng ký thiết bị từ xa để chống Botnet spam làm đầy Google Sheet
     try {
@@ -1693,7 +1797,8 @@ function handleRegisterDevice(params) {
       mac: mac,
       anydesk_id: anydeskId,
       status: params.status || (isPlaceholder ? "offline" : "online"),
-      last_seen: isPlaceholder ? "" : nowIso
+      last_seen: isPlaceholder ? "" : nowIso,
+      _allowAutoQaStamp: isAdmin
     };
     if (params.project) deviceData.project = String(params.project).trim();
     if (params.software) deviceData.software = String(params.software).trim();
@@ -1703,6 +1808,10 @@ function handleRegisterDevice(params) {
     if (params.app_version) deviceData.app_version = String(params.app_version).trim();
     if (params.storage_mb) deviceData.storage_mb = String(params.storage_mb).trim();
     if (params.notes) deviceData.notes = String(params.notes).trim();
+    if (isAdmin && params.qa_date !== undefined && String(params.qa_date).trim() !== "") {
+      deviceData.qa_date = normalizeQaDateValue(params.qa_date);
+      deviceData._forceQaDate = true;
+    }
 
     var upsertRes = upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, deviceData);
     // Commit chắc chắn dữ liệu bảng Devices trước khi chạy các đồng bộ phụ để tránh lỗi flush cuối request gây CORS error
@@ -1759,6 +1868,7 @@ function handleRegisterDevice(params) {
       mac_ics: upsertRes.mac_ics || "",
       imei_sim: upsertRes.imei_sim || "",
       notes: upsertRes.notes || "",
+      qa_date: upsertRes.qa_date || "",
       device_status: upsertRes.status || (isPlaceholderMac(upsertRes.mac) ? "offline" : "online"),
       last_seen: upsertRes.last_seen || "",
       external_sync: extSyncInfo
@@ -1798,15 +1908,13 @@ function handleUpdateIotId(params) {
 
   try {
     var devicesSheet = getSheet("Devices");
-    ensureHeaders(devicesSheet, [
-      "mac", "anydesk_id", "project", "software", "mac_ics",
-      "status", "last_seen", "app_version", "storage_mb", "task_id",
-      "iot_id", "imei_sim", "notes"
-    ]);
+    ensureHeaders(devicesSheet, DEVICES_REQUIRED_HEADERS);
     var headers = getSheetHeaders(devicesSheet);
     var macColIdx = headers.indexOf("mac");
     var adColIdx = headers.indexOf("anydesk_id");
     var iotColIdx = headers.indexOf("iot_id");
+    var projColIdx = headers.indexOf("project");
+    var qaDateColIdx = headers.indexOf("qa_date");
 
     if (iotColIdx === -1 || adColIdx === -1) {
       return errorResponse("Sheet Devices thiếu cột iot_id hoặc anydesk_id.");
@@ -1816,6 +1924,8 @@ function handleUpdateIotId(params) {
     var targetRowIdx = -1;
     var currentAdInRow = "";
     var currentMacInRow = "";
+    var currentProjInRow = "";
+    var currentQaDateInRow = "";
 
     if (lastRow > 1) {
       var values = devicesSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
@@ -1827,24 +1937,31 @@ function handleUpdateIotId(params) {
           targetRowIdx = i + 2;
           currentAdInRow = rAd;
           currentMacInRow = rMac;
+          currentProjInRow = projColIdx !== -1 ? String(values[i][projColIdx] || "").trim() : "";
+          currentQaDateInRow = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
           break;
         }
         if (oldAnydeskId && (rAd === oldAnydeskId || rMac === ("CHUA_MAC_" + oldAnydeskId) || rMac === ("BOX_" + oldAnydeskId))) {
           targetRowIdx = i + 2;
           currentAdInRow = rAd;
           currentMacInRow = rMac;
+          currentProjInRow = projColIdx !== -1 ? String(values[i][projColIdx] || "").trim() : "";
+          currentQaDateInRow = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
           break;
         }
         if (anydeskId && (rAd === anydeskId || rMac === ("CHUA_MAC_" + anydeskId) || rMac === ("BOX_" + anydeskId))) {
           targetRowIdx = i + 2;
           currentAdInRow = rAd;
           currentMacInRow = rMac;
+          currentProjInRow = projColIdx !== -1 ? String(values[i][projColIdx] || "").trim() : "";
+          currentQaDateInRow = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
           break;
         }
       }
     }
 
     var effectiveOldAd = oldAnydeskId || currentAdInRow;
+    var finalQaDate = currentQaDateInRow;
 
     if (targetRowIdx > 0) {
       devicesSheet.getRange(targetRowIdx, iotColIdx + 1).setValue(newIotId);
@@ -1856,6 +1973,12 @@ function handleUpdateIotId(params) {
           var newPlaceholderMac = "CHUA_MAC_" + anydeskId;
           devicesSheet.getRange(targetRowIdx, macColIdx + 1).setValue(newPlaceholderMac);
         }
+      }
+
+      // Nếu Box đã nằm trong một Dự án và vừa được bổ sung Mã IoT nhưng chưa có ngày QA -> tự đóng dấu ngày QA hôm nay
+      if (qaDateColIdx !== -1 && !finalQaDate && shouldAutoStampQaDate(currentProjInRow, newIotId)) {
+        finalQaDate = getVietnamDateString();
+        devicesSheet.getRange(targetRowIdx, qaDateColIdx + 1).setValue(finalQaDate);
       }
     } else {
       // Nếu chưa có dòng nào, tự động thêm mới với AnyDesk / MAC và Mã IoT này
@@ -1929,7 +2052,8 @@ function handleUpdateIotId(params) {
       mac: mac,
       old_anydesk_id: effectiveOldAd,
       anydesk_id: anydeskId,
-      iot_id: newIotId
+      iot_id: newIotId,
+      qa_date: finalQaDate || ""
     };
   } finally {
     lock.releaseLock();
@@ -1975,11 +2099,13 @@ function handleAssignProject(params) {
 
   try {
     var devicesSheet = getSheet("Devices");
-    ensureHeaders(devicesSheet, ["mac", "anydesk_id", "project", "software", "mac_ics", "status", "last_seen", "app_version", "storage_mb", "task_id", "iot_id", "imei_sim", "notes"]);
+    ensureHeaders(devicesSheet, DEVICES_REQUIRED_HEADERS);
     var headers = getSheetHeaders(devicesSheet);
     var macColIdx = headers.indexOf("mac");
     var projColIdx = headers.indexOf("project");
     var softColIdx = headers.indexOf("software");
+    var iotColIdx = headers.indexOf("iot_id");
+    var qaDateColIdx = headers.indexOf("qa_date");
 
     if (macColIdx === -1 || projColIdx === -1) {
       return errorResponse("Sheet Devices thiếu cột mac hoặc project.");
@@ -1987,6 +2113,8 @@ function handleAssignProject(params) {
 
     var lastRow = devicesSheet.getLastRow();
     var updatedCount = 0;
+    var qaStampedCount = 0;
+    var todayStr = getVietnamDateString();
 
     if (lastRow > 1) {
       var numCols = headers.length;
@@ -2004,9 +2132,19 @@ function handleAssignProject(params) {
           if (softColIdx !== -1 && software) {
             devicesSheet.getRange(rowNum, softColIdx + 1).setValue(software);
           }
+          if (qaDateColIdx !== -1) {
+            var curQa = normalizeQaDateValue(values[i][qaDateColIdx]);
+            var rowIot = iotColIdx !== -1 ? String(values[i][iotColIdx] || "").trim() : "";
+            // Chỉ tự động đóng dấu qa_date nếu chưa có (giữ nguyên qa_date cũ khi chuyển Box sang dự án lỗi)
+            if (!curQa && shouldAutoStampQaDate(projectName, rowIot)) {
+              devicesSheet.getRange(rowNum, qaDateColIdx + 1).setValue(todayStr);
+              qaStampedCount++;
+            }
+          }
           updatedCount++;
         }
       }
+      SpreadsheetApp.flush();
     }
 
     try {
@@ -2018,8 +2156,114 @@ function handleAssignProject(params) {
     return {
       status: "ok",
       updated_count: updatedCount,
+      qa_stamped_count: qaStampedCount,
       project: projectName,
       software: software
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * POST action=set_qa_date
+ * Cho phép Quản trị viên gán ngày QA (YYYY-MM-DD) cho danh sách MAC hoặc toàn bộ Box hợp lệ chưa có ngày QA trong 1 Dự án.
+ */
+function handleSetQaDate(params) {
+  var rawQaDate = params.qa_date !== undefined ? String(params.qa_date).trim() : "";
+  var qaDate = rawQaDate ? normalizeQaDateValue(rawQaDate) : "";
+  if (rawQaDate && !qaDate) {
+    return errorResponse("Định dạng ngày QA không hợp lệ (cần YYYY-MM-DD hoặc YYYY-MM).");
+  }
+
+  var targetMacs = params.target_macs;
+  if (typeof targetMacs === "string" && targetMacs.trim()) {
+    try {
+      targetMacs = JSON.parse(targetMacs);
+    } catch (e) {
+      targetMacs = targetMacs.split(",").map(function(m) { return m.trim(); }).filter(Boolean);
+    }
+  }
+  var targetProject = params.project ? String(params.project).trim() : "";
+  var onlyMissing = params.only_missing === true || String(params.only_missing).toLowerCase() === "true";
+
+  if ((!Array.isArray(targetMacs) || targetMacs.length === 0) && !targetProject) {
+    return errorResponse("Cần truyền target_macs hoặc project để cập nhật ngày QA.");
+  }
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (e) {
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
+  }
+
+  try {
+    var devicesSheet = getSheet("Devices");
+    ensureHeaders(devicesSheet, DEVICES_REQUIRED_HEADERS);
+    var headers = getSheetHeaders(devicesSheet);
+    var macColIdx = headers.indexOf("mac");
+    var projColIdx = headers.indexOf("project");
+    var iotColIdx = headers.indexOf("iot_id");
+    var qaDateColIdx = headers.indexOf("qa_date");
+
+    if (qaDateColIdx === -1) {
+      return errorResponse("Không thể tạo cột qa_date trong Sheet Devices.");
+    }
+
+    var lastRow = devicesSheet.getLastRow();
+    var updatedCount = 0;
+
+    if (lastRow > 1) {
+      var values = devicesSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+      var macSet = null;
+      if (Array.isArray(targetMacs) && targetMacs.length > 0) {
+        macSet = {};
+        for (var j = 0; j < targetMacs.length; j++) {
+          macSet[String(targetMacs[j]).trim().toLowerCase()] = true;
+        }
+      }
+
+      var qaColValues = [];
+      for (var i = 0; i < values.length; i++) {
+        var curQa = normalizeQaDateValue(values[i][qaDateColIdx]);
+        var rowMac = String(values[i][macColIdx] || "").trim().toLowerCase();
+        var rowProj = String(values[i][projColIdx] || "").trim();
+        var rowIot = iotColIdx !== -1 ? String(values[i][iotColIdx] || "").trim() : "";
+
+        var matched = false;
+        if (macSet && macSet[rowMac]) {
+          matched = true;
+        } else if (!macSet && targetProject && rowProj === targetProject) {
+          if (shouldAutoStampQaDate(rowProj, rowIot)) {
+            matched = true;
+          }
+        }
+
+        if (matched && (!onlyMissing || !curQa)) {
+          qaColValues.push([qaDate]);
+          updatedCount++;
+        } else {
+          qaColValues.push([values[i][qaDateColIdx]]);
+        }
+      }
+
+      if (updatedCount > 0) {
+        devicesSheet.getRange(2, qaDateColIdx + 1, qaColValues.length, 1).setValues(qaColValues);
+        SpreadsheetApp.flush();
+      }
+    }
+
+    return {
+      status: "ok",
+      updated_count: updatedCount,
+      qa_date: qaDate,
+      project: targetProject
     };
   } finally {
     lock.releaseLock();
@@ -2270,7 +2514,8 @@ function handleGetDevices(params) {
       app_version: appVer,
       storage_mb: storage,
       task_id: taskId,
-      notes: String(r.notes || "")
+      notes: String(r.notes || ""),
+      qa_date: normalizeQaDateValue(r.qa_date)
     };
   });
 
@@ -2374,7 +2619,7 @@ function setupSheets() {
   var sheetDefinitions = [
     {
       name: "Devices",
-      headers: ["mac", "anydesk_id", "project", "software", "mac_ics", "status", "last_seen", "app_version", "storage_mb", "task_id", "iot_id", "imei_sim", "notes"]
+      headers: DEVICES_REQUIRED_HEADERS
     },
     {
       name: "Tasks",
