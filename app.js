@@ -1060,6 +1060,7 @@ function updateProjectFiltersAndPills() {
   document.getElementById("kpiSlow").textContent = cntSlow;
   document.getElementById("kpiOffline").textContent = cntOffline;
   document.getElementById("kpiProjects").textContent = projects.length;
+  updateQaMonthKpi();
 
   // Update Dropdown
   const selProj = document.getElementById("selFilterProject");
@@ -1257,7 +1258,10 @@ function renderDeviceTable() {
           </div>
           ${iotId !== "-" ? renderInlineIotBadge(iotId) : ""}
         </td>
-        <td><span class="badge badge-proj">${escapeHtml(proj)}</span></td>
+        <td>
+          <span class="badge badge-proj">${escapeHtml(proj)}</span>
+          ${d.qa_date ? `<div class="qa-date-chip mono" title="Ngày QA: ${escapeHtml(d.qa_date)}">QA: ${escapeHtml(formatQaDateVi(d.qa_date))}</div>` : ""}
+        </td>
         <td><span class="badge badge-soft">${escapeHtml(soft)}</span></td>
         <td class="mono">
           ${ics !== "-" ? `<span class="copy-chip" onclick="copyText('${escapeHtml(ics)}', 'Đã chép Mã ICS')">${escapeHtml(ics)}</span>` : "-"}
@@ -1520,6 +1524,9 @@ async function confirmSaveEditIot() {
 
         if (match) {
           d.iot_id = newIot;
+          if (res.qa_date) {
+            d.qa_date = res.qa_date;
+          }
           if (newAnydeskId) {
             d.anydesk_id = newAnydeskId;
             if (isPlaceholderMac(d.mac)) {
@@ -1529,12 +1536,14 @@ async function confirmSaveEditIot() {
         }
       });
 
+      state.refreshSeq++;
       if (newAnydeskId) state.recentlyAddedKeys.add(newAnydeskId);
       if (oldAnydeskId) state.recentlyAddedKeys.add(oldAnydeskId);
       if (mac && !isPlaceholderMac(mac)) state.recentlyAddedKeys.add(mac.toUpperCase());
 
       closeModal("modalEditIot");
       showToast(`✔ Đã cập nhật thành công thiết bị ${newAnydeskId || oldAnydeskId || mac}!`);
+      updateProjectFiltersAndPills();
       renderDeviceTable();
     } else {
       showToast(`❌ Lỗi: ${(res && res.message) || "Không thể cập nhật thiết bị"}`, true);
@@ -1684,6 +1693,7 @@ function upsertDeviceIntoLocalState(deviceObj) {
       mac_ics: deviceObj.mac_ics || (existingIdx >= 0 ? state.devices[existingIdx].mac_ics || "" : ""),
       imei_sim: deviceObj.imei_sim || (existingIdx >= 0 ? state.devices[existingIdx].imei_sim || "" : ""),
       notes: deviceObj.notes || (existingIdx >= 0 ? state.devices[existingIdx].notes || "" : ""),
+      qa_date: deviceObj.qa_date !== undefined && deviceObj.qa_date !== "" ? deviceObj.qa_date : (existingIdx >= 0 ? state.devices[existingIdx].qa_date || "" : ""),
       status: deviceObj.status || (existingIdx >= 0 ? state.devices[existingIdx].status : "offline"),
       last_seen: deviceObj.last_seen !== undefined && deviceObj.last_seen !== "" ? deviceObj.last_seen : (existingIdx >= 0 ? state.devices[existingIdx].last_seen || "" : ""),
       _rawIndex: maxRawIdx + 1
@@ -1796,6 +1806,7 @@ async function confirmAddDevice() {
         mac_ics: confirmedIcs,
         imei_sim: res.imei_sim || imei,
         notes: res.notes || notes,
+        qa_date: res.qa_date || "",
         status: res.device_status || (isPlaceholderMac(confirmedMac) ? "offline" : "online"),
         last_seen: res.last_seen || ""
       });
@@ -2847,4 +2858,363 @@ async function lookupSingleIotInModal() {
   if (item && item.name && notesEl && !notesEl.value.trim()) {
     notesEl.value = item.name;
   }
+}
+
+// ============================================================================
+// MONTHLY QA COUNTER & REPORT MODAL (ĐẾM SỐ LƯỢNG BOX ĐÃ QA THEO THÁNG)
+// ============================================================================
+function getCurrentVietnamDate() {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(new Date());
+    const y = parts.find(p => p.type === "year").value;
+    const m = parts.find(p => p.type === "month").value;
+    const d = parts.find(p => p.type === "day").value;
+    return `${y}-${m}-${d}`;
+  } catch (e) {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function getCurrentVietnamMonth() {
+  return getCurrentVietnamDate().slice(0, 7);
+}
+
+function isErrorProjectName(projName) {
+  const p = String(projName || "").trim().toLowerCase();
+  if (!p) return false;
+  return p.includes("lỗi") || p.includes("loi") || p.includes("error");
+}
+
+function hasValidIotId(iotVal) {
+  const s = String(iotVal || "").trim();
+  return !!(s && s !== "-" && s.toLowerCase() !== "null" && s.toLowerCase() !== "undefined");
+}
+
+function normalizeQaDateClient(val) {
+  const s = String(val || "").trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}$/.test(s)) return `${s}-01`;
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : "";
+}
+
+function formatQaDateVi(qaDateStr) {
+  const norm = normalizeQaDateClient(qaDateStr);
+  if (!norm) return "";
+  const [y, m, d] = norm.split("-");
+  return `${d}/${m}/${y}`;
+}
+
+function formatMonthVi(monthKey) {
+  const m = String(monthKey || "").match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthKey || "";
+  return `${m[2]}/${m[1]}`;
+}
+
+function isDeviceQaEligible(d) {
+  if (!d) return false;
+  const proj = String(d.project || "").trim();
+  if (!proj || proj.toLowerCase() === "kho thiết bị") return false;
+  if (isErrorProjectName(proj)) return true;
+  return hasValidIotId(d.iot_id || d.iot);
+}
+
+function computeMonthlyQaStats(devices, monthKey) {
+  const targetMonth = /^\d{4}-\d{2}$/.test(String(monthKey || ""))
+    ? String(monthKey)
+    : getCurrentVietnamMonth();
+
+  const projectMap = {};
+  const missingMap = {};
+  const matchedDevices = [];
+  let passCount = 0;
+  let errorCount = 0;
+  let missingDateTotal = 0;
+
+  (devices || []).forEach(d => {
+    if (!isDeviceQaEligible(d)) return;
+    const proj = String(d.project || "").trim();
+    const isErr = isErrorProjectName(proj);
+    const qaDate = normalizeQaDateClient(d.qa_date);
+
+    if (!qaDate) {
+      missingDateTotal++;
+      if (!missingMap[proj]) {
+        missingMap[proj] = { project: proj, isError: isErr, count: 0 };
+      }
+      missingMap[proj].count++;
+      return;
+    }
+
+    if (qaDate.slice(0, 7) !== targetMonth) return;
+
+    if (isErr) errorCount++;
+    else passCount++;
+
+    if (!projectMap[proj]) {
+      projectMap[proj] = { project: proj, isError: isErr, count: 0, devices: [] };
+    }
+    projectMap[proj].count++;
+    projectMap[proj].devices.push(d);
+    matchedDevices.push(d);
+  });
+
+  const projects = Object.values(projectMap).sort((a, b) => {
+    if (a.isError !== b.isError) return a.isError ? 1 : -1;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.project.localeCompare(b.project, "vi");
+  });
+
+  const missingDateProjects = Object.values(missingMap).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    return a.project.localeCompare(b.project, "vi");
+  });
+
+  return {
+    monthKey: targetMonth,
+    totalCount: passCount + errorCount,
+    passCount,
+    errorCount,
+    projects,
+    matchedDevices,
+    missingDateProjects,
+    missingDateTotal
+  };
+}
+
+function updateQaMonthKpi() {
+  const totalEl = document.getElementById("kpiQaMonthTotal");
+  const subEl = document.getElementById("kpiQaMonthSub");
+  const lblEl = document.getElementById("kpiQaMonthLabel");
+  if (!totalEl) return;
+
+  const curMonth = getCurrentVietnamMonth();
+  const stats = computeMonthlyQaStats(state.devices, curMonth);
+  if (lblEl) lblEl.textContent = `QA Tháng ${formatMonthVi(curMonth)}`;
+  totalEl.textContent = stats.totalCount;
+  if (subEl) {
+    subEl.textContent = `${stats.passCount} đạt · ${stats.errorCount} lỗi — Bấm xem`;
+  }
+
+  const modal = document.getElementById("modalQaStats");
+  if (modal && modal.classList.contains("open")) {
+    renderQaStatsModal();
+  }
+}
+
+function openQaStatsModal() {
+  const inp = document.getElementById("inpQaStatsMonth");
+  if (inp && !inp.value) {
+    inp.value = getCurrentVietnamMonth();
+  }
+  renderQaStatsModal();
+  const modal = document.getElementById("modalQaStats");
+  if (modal) modal.classList.add("open");
+}
+
+function shiftQaStatsMonth(delta) {
+  const inp = document.getElementById("inpQaStatsMonth");
+  if (!inp) return;
+  const base = /^\d{4}-\d{2}$/.test(inp.value) ? inp.value : getCurrentVietnamMonth();
+  const [yStr, mStr] = base.split("-");
+  const dt = new Date(Date.UTC(parseInt(yStr, 10), parseInt(mStr, 10) - 1 + delta, 1));
+  const nextY = dt.getUTCFullYear();
+  const nextM = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  inp.value = `${nextY}-${nextM}`;
+  renderQaStatsModal();
+}
+
+function renderQaStatsModal() {
+  const inp = document.getElementById("inpQaStatsMonth");
+  const monthKey = (inp && /^\d{4}-\d{2}$/.test(inp.value)) ? inp.value : getCurrentVietnamMonth();
+  if (inp && inp.value !== monthKey) inp.value = monthKey;
+
+  const stats = computeMonthlyQaStats(state.devices, monthKey);
+  const elTotal = document.getElementById("qaStatTotal");
+  const elPass = document.getElementById("qaStatPass");
+  const elErr = document.getElementById("qaStatError");
+  if (elTotal) elTotal.textContent = stats.totalCount;
+  if (elPass) elPass.textContent = stats.passCount;
+  if (elErr) elErr.textContent = stats.errorCount;
+
+  const tbody = document.getElementById("qaStatsProjectBody");
+  if (tbody) {
+    if (stats.projects.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="4" style="text-align:center; padding:22px; color:var(--text-secondary);">
+            Chưa có Box nào được ghi nhận QA trong tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>.
+          </td>
+        </tr>
+      `;
+    } else {
+      let rowsHtml = stats.projects.map(p => {
+        const encodedProj = encodeURIComponent(p.project);
+        const typeBadge = p.isError
+          ? `<span class="badge badge-offline">⚠️ Box lỗi</span>`
+          : `<span class="badge badge-online">✅ Đạt QA</span>`;
+        return `
+          <tr>
+            <td><span class="badge badge-proj">${escapeHtml(p.project)}</span></td>
+            <td>${typeBadge}</td>
+            <td class="mono" style="text-align:right; font-weight:700; font-size:14px;">${p.count}</td>
+            <td style="text-align:right;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="filterTableFromQaStats(decodeURIComponent('${encodedProj}'))">
+                🔍 Lọc bảng
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+      rowsHtml += `
+        <tr style="background:var(--bg-surface); font-weight:700;">
+          <td colspan="2">TỔNG CỘNG THÁNG ${escapeHtml(formatMonthVi(monthKey))} (${stats.projects.length} dự án)</td>
+          <td class="mono" style="text-align:right; color:var(--accent-cyan); font-size:15px;">${stats.totalCount}</td>
+          <td></td>
+        </tr>
+      `;
+      tbody.innerHTML = rowsHtml;
+    }
+  }
+
+  const missingSummary = document.getElementById("qaMissingDateSummary");
+  const missingList = document.getElementById("qaMissingDateList");
+  const missingDetails = document.getElementById("qaMissingDateDetails");
+  if (missingSummary) {
+    missingSummary.textContent = `🗓️ Dữ liệu cũ chưa có ngày QA (${stats.missingDateTotal} box / ${stats.missingDateProjects.length} dự án)`;
+  }
+  if (missingDetails) {
+    missingDetails.hidden = stats.missingDateTotal === 0;
+  }
+  if (missingList) {
+    if (stats.missingDateProjects.length === 0) {
+      missingList.innerHTML = `<div style="font-size:12px; color:var(--text-secondary);">Tất cả các Box hợp lệ đều đã có ngày QA.</div>`;
+    } else {
+      const monthLabel = formatMonthVi(monthKey);
+      missingList.innerHTML = stats.missingDateProjects.map(item => {
+        const encodedProj = encodeURIComponent(item.project);
+        const tag = item.isError ? "⚠️ Box lỗi" : "✅ Đạt";
+        return `
+          <div class="qa-backfill-item">
+            <div>
+              <strong>${escapeHtml(item.project)}</strong>
+              <span style="margin-left:6px; color:var(--text-secondary);">(${item.count} box · ${tag})</span>
+            </div>
+            <button type="button" class="btn btn-amber btn-sm" onclick="backfillProjectQaDate(decodeURIComponent('${encodedProj}'), this)">
+              📅 Gán vào tháng ${escapeHtml(monthLabel)}
+            </button>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+}
+
+function filterTableFromQaStats(projName) {
+  closeModal("modalQaStats");
+  const searchEl = document.getElementById("txtSearch");
+  if (searchEl) searchEl.value = "";
+  const statusEl = document.getElementById("selFilterStatus");
+  if (statusEl) statusEl.value = "ALL";
+  const softEl = document.getElementById("selFilterSoftware");
+  if (softEl) softEl.value = "ALL";
+  setProjectFilter(projName);
+  showToast(`🔍 Đang lọc danh sách thiết bị thuộc dự án "${projName}"`);
+}
+
+async function backfillProjectQaDate(projName, btnEl) {
+  const inp = document.getElementById("inpQaStatsMonth");
+  const monthKey = (inp && /^\d{4}-\d{2}$/.test(inp.value)) ? inp.value : getCurrentVietnamMonth();
+  const todayVn = getCurrentVietnamDate();
+  const assignDate = monthKey === todayVn.slice(0, 7) ? todayVn : `${monthKey}-01`;
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "⏳ Đang gán...";
+  }
+
+  try {
+    const res = await apiPostWithRetry({
+      action: "set_qa_date",
+      project: projName,
+      qa_date: assignDate,
+      only_missing: true
+    }, { maxAttempts: 3, baseDelayMs: 1200 });
+
+    if (res && res.status === "ok") {
+      state.refreshSeq++;
+      state.devices.forEach(d => {
+        if (String(d.project || "").trim() === projName && !normalizeQaDateClient(d.qa_date) && isDeviceQaEligible(d)) {
+          d.qa_date = assignDate;
+        }
+      });
+      updateProjectFiltersAndPills();
+      renderDeviceTable();
+      renderQaStatsModal();
+      showToast(`✅ Đã gán ${res.updated_count || 0} box dự án "${projName}" vào kỳ QA tháng ${formatMonthVi(monthKey)}!`);
+      refreshAllData();
+    } else {
+      showToast(`❌ Không thể gán ngày QA: ${(res && res.message) || "Lỗi không xác định"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi gán ngày QA: ${err.message}`, true);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = `📅 Gán vào tháng ${formatMonthVi(monthKey)}`;
+    }
+  }
+}
+
+function exportQaMonthCsv() {
+  const inp = document.getElementById("inpQaStatsMonth");
+  const monthKey = (inp && /^\d{4}-\d{2}$/.test(inp.value)) ? inp.value : getCurrentVietnamMonth();
+  const stats = computeMonthlyQaStats(state.devices, monthKey);
+  if (stats.totalCount === 0) {
+    showToast(`⚠️ Chưa có dữ liệu QA trong tháng ${formatMonthVi(monthKey)} để xuất!`, true);
+    return;
+  }
+
+  const lines = [];
+  lines.push(`"BAO CAO SAN LUONG QA THANG ${formatMonthVi(monthKey)}"`);
+  lines.push(`"Tong da QA",${stats.totalCount},"Box dat",${stats.passCount},"Box loi",${stats.errorCount}`);
+  lines.push("");
+  lines.push("STT,Du_An,Phan_Loai,So_Luong_Box");
+  stats.projects.forEach((p, idx) => {
+    lines.push(`${idx + 1},"${p.project.replace(/"/g, '""')}","${p.isError ? "Box loi" : "Dat QA"}",${p.count}`);
+  });
+  lines.push("");
+  lines.push("STT,Ngay_QA,Du_An,Phan_Loai,AnyDesk_ID,Ma_IoT,MAC,Phan_Mem,Ghi_Chu");
+  stats.matchedDevices.forEach((d, idx) => {
+    const proj = String(d.project || "").trim();
+    const cls = isErrorProjectName(proj) ? "Box loi" : "Dat QA";
+    lines.push([
+      idx + 1,
+      normalizeQaDateClient(d.qa_date),
+      `"${proj.replace(/"/g, '""')}"`,
+      `"${cls}"`,
+      d.anydesk_id || "",
+      `"${String(d.iot_id || "").replace(/"/g, '""')}"`,
+      d.mac || "",
+      `"${String(d.software || "").replace(/"/g, '""')}"`,
+      `"${String(d.notes || "").replace(/"/g, '""')}"`
+    ].join(","));
+  });
+
+  const csvContent = "\uFEFF" + lines.join("\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `SGL_Bao_Cao_QA_${monthKey}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast(`📥 Đã xuất báo cáo QA tháng ${formatMonthVi(monthKey)} (${stats.totalCount} box)!`);
 }
