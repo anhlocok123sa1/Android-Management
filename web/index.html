@@ -265,6 +265,9 @@
         </div>
       </div>
 
+      <!-- INLINE ADD/STATUS FEEDBACK BANNER -->
+      <div id="lastAddResultBanner" class="inline-status-banner" role="status" aria-live="polite" hidden></div>
+
       <!-- DEVICE TABLE -->
       <div class="table-container">
         <div class="table-scroll">
@@ -617,66 +620,69 @@
   <!-- ===================================================================== -->
   <!-- MODAL 2: THÊM / ĐĂNG KÝ BOX MỚI THỦ CÔNG                              -->
   <!-- ===================================================================== -->
-  <div class="modal-backdrop" id="modalAddDevice">
+  <div class="modal-backdrop" id="modalAddDevice" role="dialog" aria-modal="true" aria-labelledby="modalAddDeviceTitle">
     <div class="modal-box">
-      <div class="modal-title">➕ Đăng Ký / Thêm Android Box Lẻ Lên Sheet</div>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-        <div class="form-row">
-          <label>Mã AnyDesk ID (*):</label>
-          <input type="text" id="txtAddAnydesk" class="input-control mono" placeholder="VD: 1371078125" oninput="onAddAnydeskInput(this.value)" />
-        </div>
-        <div class="form-row">
-          <label>Mã IoT (Mạch IoT):</label>
-          <div style="display:flex; gap:6px;">
-            <input type="text" id="txtAddIot" class="input-control mono" placeholder="VD: 11738 / Mã IoT" style="flex:1;" />
-            <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" onclick="lookupSingleIotInModal()" title="Tra cứu nhanh trạng thái từ cmsiot.saigoniot.vn">
-              🔍 Tra CMS
-            </button>
+      <div class="modal-title" id="modalAddDeviceTitle">➕ Đăng Ký / Thêm Android Box Lẻ Lên Sheet</div>
+      <form id="formAddDevice" novalidate aria-labelledby="modalAddDeviceTitle" onsubmit="handleAddDeviceSubmit(event)">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div class="form-row">
+            <label for="txtAddAnydesk">Mã AnyDesk ID <span aria-hidden="true">(*)</span>:</label>
+            <input type="text" id="txtAddAnydesk" name="anydesk_id" class="input-control mono" inputmode="numeric" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 1371078125" oninput="onAddAnydeskInput(this.value)" />
           </div>
-          <div id="lblAddCmsLookupResult" style="font-size:11.5px; color:var(--text-secondary); margin-top:4px;"></div>
-        </div>
-      </div>
-      <div class="form-row">
-        <label>Địa chỉ MAC Android (Không cần nhập — Tự động lấy khi Box kết nối):</label>
-        <input type="text" id="txtAddMac" class="input-control mono" placeholder="⚡ Để trống: Tự động điền MAC khi Box gửi tín hiệu lần đầu" />
-        <div id="lblAutoMacHint" style="font-size:11.5px; color:var(--accent-cyan); margin-top:4px;">
-          ⚡ Chỉ cần nhập Mã AnyDesk & Mã IoT, hệ thống sẽ tự động lấy MAC thật ngay lần đầu Box kết nối!
-        </div>
-      </div>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-        <div class="form-row">
-          <label>Dự án:</label>
-          <input type="text" id="txtAddProject" list="dlExistingProjects" class="input-control" value="Kho thiết bị" />
+          <div class="form-row">
+            <label for="txtAddIot">Mã IoT (Mạch IoT):</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" id="txtAddIot" name="iot_id" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 11738 / Mã IoT" style="flex:1;" />
+              <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" onclick="lookupSingleIotInModal()" title="Tra cứu nhanh trạng thái từ cmsiot.saigoniot.vn">
+                🔍 Tra CMS
+              </button>
+            </div>
+            <div id="lblAddCmsLookupResult" style="font-size:11.5px; color:var(--text-secondary); margin-top:4px;"></div>
+          </div>
         </div>
         <div class="form-row">
-          <label>Phần mềm cài đặt:</label>
-          <select id="selAddSoftware" class="select-control">
-            <option value="Radio 3.6 (Test)">Radio 3.6 (Test)</option>
-            <option value="Radio 3.6">Radio 3.6</option>
-            <option value="VNPT ICS">VNPT ICS</option>
-            <option value="Radio 1.66">Radio 1.66</option>
-            <option value="Radio 2.0">Radio 2.0</option>
-          </select>
+          <label for="txtAddMac">Địa chỉ MAC Android (Không cần nhập — Tự động lấy khi Box kết nối):</label>
+          <input type="text" id="txtAddMac" name="mac" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="⚡ Để trống: Tự động điền MAC khi Box gửi tín hiệu lần đầu" aria-describedby="lblAutoMacHint" />
+          <div id="lblAutoMacHint" style="font-size:11.5px; color:var(--accent-cyan); margin-top:4px;">
+            ⚡ Chỉ cần nhập Mã AnyDesk & Mã IoT, hệ thống sẽ tự động lấy MAC thật ngay lần đầu Box kết nối!
+          </div>
         </div>
-      </div>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div class="form-row">
+            <label for="txtAddProject">Dự án:</label>
+            <input type="text" id="txtAddProject" name="project" list="dlExistingProjects" class="input-control" value="Kho thiết bị" />
+          </div>
+          <div class="form-row">
+            <label for="selAddSoftware">Phần mềm cài đặt:</label>
+            <select id="selAddSoftware" name="software" class="select-control">
+              <option value="Radio 3.6 (Test)">Radio 3.6 (Test)</option>
+              <option value="Radio 3.6">Radio 3.6</option>
+              <option value="VNPT ICS">VNPT ICS</option>
+              <option value="Radio 1.66">Radio 1.66</option>
+              <option value="Radio 2.0">Radio 2.0</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div class="form-row">
+            <label for="txtAddIcs">Mã ICS (Nếu có):</label>
+            <input type="text" id="txtAddIcs" name="mac_ics" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Tùy chọn" />
+          </div>
+          <div class="form-row">
+            <label for="txtAddImei">IMEI SIM (Nếu có):</label>
+            <input type="text" id="txtAddImei" name="imei_sim" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Tùy chọn" />
+          </div>
+        </div>
         <div class="form-row">
-          <label>Mã ICS (Nếu có):</label>
-          <input type="text" id="txtAddIcs" class="input-control mono" placeholder="Tùy chọn" />
+          <label for="txtAddNotes">Ghi chú / Cụm loa lắp đặt:</label>
+          <input type="text" id="txtAddNotes" name="notes" class="input-control" enterkeyhint="done" placeholder="VD: Cụm loa Thôn 1..." />
         </div>
-        <div class="form-row">
-          <label>IMEI SIM (Nếu có):</label>
-          <input type="text" id="txtAddImei" class="input-control mono" placeholder="Tùy chọn" />
+        <div id="addDeviceFeedback" class="modal-feedback" role="status" aria-live="polite" hidden></div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
+          <button type="button" class="btn btn-outline" id="btnCancelAddDevice" onclick="closeModal('modalAddDevice')">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btnConfirmAddDevice">➕ Lưu Thiết Bị</button>
         </div>
-      </div>
-      <div class="form-row">
-        <label>Ghi chú / Cụm loa lắp đặt:</label>
-        <input type="text" id="txtAddNotes" class="input-control" placeholder="VD: Cụm loa Thôn 1..." />
-      </div>
-      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
-        <button class="btn btn-outline" onclick="closeModal('modalAddDevice')">Hủy</button>
-        <button class="btn btn-primary" onclick="confirmAddDevice()">➕ Lưu Thiết Bị</button>
-      </div>
+      </form>
     </div>
   </div>
 
@@ -775,8 +781,10 @@
     </div>
   </div>
 
-  <!-- TOAST NOTIFICATION CONTAINER -->
-  <div class="toast-container" id="toastContainer"></div>
+  <!-- TOAST NOTIFICATION CONTAINER (ACCESSIBLE REGION + TOP-LAYER POPOVER) -->
+  <div class="toast-container" id="toastContainer" role="region" aria-label="Thông báo hệ thống" popover="manual"></div>
+  <p class="visually-hidden">Thông báo trình đọc màn hình</p>
+  <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="app.js"></script>
 </body>

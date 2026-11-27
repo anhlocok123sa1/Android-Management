@@ -1420,15 +1420,135 @@ textarea.code-editor {
   width: 100%;
 }
 
+/* VISUALLY HIDDEN (ACCESSIBILITY) */
+.visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+/* INLINE STATUS BANNER (ABOVE DEVICE TABLE) */
+.inline-status-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--badge-online-border);
+  background: var(--badge-online-bg);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: var(--shadow-card);
+}
+
+.inline-status-banner[hidden] {
+  display: none;
+}
+
+.inline-status-banner.is-warning {
+  border-color: var(--badge-slow-border);
+  background: var(--accent-amber-dim);
+}
+
+.inline-status-banner.is-error {
+  border-color: var(--login-error-border);
+  background: var(--login-error-bg);
+  color: var(--login-error-color);
+}
+
+.banner-close-btn {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 4px 8px;
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
+.banner-close-btn:hover,
+.banner-close-btn:focus-visible {
+  opacity: 1;
+}
+
+/* INLINE FEEDBACK INSIDE MODAL */
+.modal-feedback {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  font-size: 12.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.modal-feedback[hidden] {
+  display: none;
+}
+
+.modal-feedback.is-loading {
+  background: var(--accent-cyan-dim);
+  border-color: var(--btn-cyan-border);
+  color: var(--text-primary);
+}
+
+.modal-feedback.is-error {
+  background: var(--login-error-bg);
+  border-color: var(--login-error-border);
+  color: var(--login-error-color);
+  font-weight: 600;
+}
+
+.modal-feedback.is-success {
+  background: var(--badge-online-bg);
+  border-color: var(--badge-online-border);
+  color: var(--text-primary);
+}
+
+.input-control[aria-invalid="true"] {
+  border-color: var(--accent-red);
+  box-shadow: 0 0 0 2px var(--accent-red-dim);
+}
+
 /* TOAST */
 .toast-container {
   position: fixed;
-  bottom: 22px;
-  right: 22px;
+  inset: auto 22px 22px auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
   z-index: 300;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-width: min(440px, calc(100vw - 32px));
+}
+
+.toast-container[popover]:not(:popover-open) {
+  display: none;
+}
+
+@supports not selector(:popover-open) {
+  .toast-container[popover] {
+    display: flex;
+  }
+  .toast-container[popover]:empty {
+    display: none;
+  }
 }
 
 .toast {
@@ -1438,11 +1558,57 @@ textarea.code-editor {
   border-top: 1px solid var(--border-subtle);
   border-right: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
-  padding: 12px 16px;
+  padding: 12px 14px;
   border-radius: var(--radius-sm);
   box-shadow: var(--toast-shadow);
   font-size: 13px;
+  line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  word-break: break-word;
   animation: fadeIn 0.2s ease;
+}
+
+.toast.toast-error {
+  background: var(--login-error-bg);
+  color: var(--login-error-color);
+  border-color: var(--login-error-border);
+  border-left: 5px solid var(--accent-red);
+  font-weight: 600;
+}
+
+.toast-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.toast-close {
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+.toast-close:hover,
+.toast-close:focus-visible {
+  opacity: 1;
+  border-color: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast,
+  .tab-panel,
+  table.data-table tbody tr.newly-added-row {
+    animation: none;
+  }
 }
 
 /* LOGIN GATE OVERLAY */

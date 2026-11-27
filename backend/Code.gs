@@ -210,7 +210,7 @@ function upsertRow(sheet, keyCol, keyValue, dataObj) {
  */
 function normalizeAnydeskId(val) {
   if (val === null || val === undefined) return "";
-  return String(val).replace(/[\s\-]/g, "").trim();
+  return String(val).replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
 }
 
 /**
@@ -408,27 +408,36 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
   var cleanMac = String(mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
   var cleanAd = normalizeAnydeskId(anydeskId);
 
-  // Nếu lúc thêm Box lẻ / Dự án cũ chưa truyền MAC thật nhưng Box đã từng gửi Heartbeat vào RAM Cache,
-  // tự động lấy luôn MAC thật và thông tin từ RAM Cache!
-  if (isPlaceholderMac(cleanMac) && cleanAd) {
-    try {
-      var cachedHbStr = CacheService.getScriptCache().get("hbad_" + cleanAd);
-      if (cachedHbStr) {
-        var cachedHb = JSON.parse(cachedHbStr);
-        if (cachedHb && cachedHb.mac && !isPlaceholderMac(cachedHb.mac)) {
+  // Nếu lúc thêm Box lẻ / Dự án cũ chưa truyền MAC thật (hoặc đã có MAC thật) nhưng Box vừa gửi Heartbeat vào RAM Cache,
+  // tự động lấy luôn MAC thật và thông tin mới nhất từ RAM Cache (~5ms, không cần flush toàn bộ bảng)!
+  try {
+    var scriptCache = CacheService.getScriptCache();
+    var cachedHbStr = null;
+    if (cleanAd) {
+      cachedHbStr = scriptCache.get("hbad_" + cleanAd);
+    }
+    if (!cachedHbStr && cleanMac && !isPlaceholderMac(cleanMac)) {
+      cachedHbStr = scriptCache.get("hb_" + cleanMac);
+    }
+    if (cachedHbStr) {
+      var cachedHb = JSON.parse(cachedHbStr);
+      if (cachedHb) {
+        if (isPlaceholderMac(cleanMac) && cachedHb.mac && !isPlaceholderMac(cachedHb.mac)) {
           cleanMac = String(cachedHb.mac).trim().replace(/[:\-]/g, "").toUpperCase();
-          if (!dataObj.software || dataObj.software === "Chưa đồng bộ") {
-            dataObj.software = cachedHb.software || dataObj.software;
-          }
-          if (!dataObj.mac_ics && cachedHb.mac_ics) dataObj.mac_ics = cachedHb.mac_ics;
-          if (!dataObj.last_seen && cachedHb.last_seen) dataObj.last_seen = cachedHb.last_seen;
-          if (!dataObj.app_version && cachedHb.app_version) dataObj.app_version = cachedHb.app_version;
-          if (!dataObj.storage_mb && cachedHb.storage_mb) dataObj.storage_mb = cachedHb.storage_mb;
+        }
+        if (!dataObj.software || dataObj.software === "Chưa đồng bộ") {
+          dataObj.software = cachedHb.software || dataObj.software;
+        }
+        if (!dataObj.mac_ics && cachedHb.mac_ics) dataObj.mac_ics = cachedHb.mac_ics;
+        if (!dataObj.last_seen && cachedHb.last_seen) dataObj.last_seen = cachedHb.last_seen;
+        if (!dataObj.app_version && cachedHb.app_version) dataObj.app_version = cachedHb.app_version;
+        if (!dataObj.storage_mb && cachedHb.storage_mb) dataObj.storage_mb = cachedHb.storage_mb;
+        if (cachedHb.last_seen) {
           dataObj.status = "online";
         }
       }
-    } catch (e) {}
-  }
+    }
+  } catch (e) {}
 
   var lastRow = devicesSheet.getLastRow();
   var macRowIdx = -1;     // 1-based row on sheet
@@ -508,6 +517,11 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
     previousProjects.push(macExistingProj);
   }
 
+  var statusColIdx = headers.indexOf("status");
+  var lastSeenColIdx = headers.indexOf("last_seen");
+  var imeiColIdx = headers.indexOf("imei_sim");
+  var notesColIdx = headers.indexOf("notes");
+
   if (targetRowIdx > 0 && existingRowData) {
     var updatedRow = [];
     for (var j = 0; j < headers.length; j++) {
@@ -546,6 +560,13 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
         } else {
           updatedRow.push(incomingVal || curSoftVal || "Radio 3.6");
         }
+      } else if (colHeader === "status") {
+        var curStVal = String(existingVal || "").trim();
+        if (incomingVal && !(incomingVal === "offline" && curStVal === "online" && isPlaceholderMac(cleanMac))) {
+          updatedRow.push(incomingVal);
+        } else {
+          updatedRow.push(curStVal || incomingVal || "offline");
+        }
       } else if (incomingVal !== undefined && incomingVal !== "") {
         updatedRow.push(incomingVal);
       } else {
@@ -553,6 +574,8 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
       }
     }
     devicesSheet.getRange(targetRowIdx, 1, 1, headers.length).setValues([updatedRow]);
+    var updatedLastSeen = lastSeenColIdx !== -1 ? updatedRow[lastSeenColIdx] : "";
+    if (updatedLastSeen instanceof Date) updatedLastSeen = updatedLastSeen.toISOString();
     return {
       row: targetRowIdx,
       isNew: false,
@@ -563,6 +586,10 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
       project: String(updatedRow[projColIdx] || "Kho thiết bị"),
       software: String(updatedRow[softColIdx] || ""),
       mac_ics: icsColIdx !== -1 ? String(updatedRow[icsColIdx] || "") : "",
+      imei_sim: imeiColIdx !== -1 ? String(updatedRow[imeiColIdx] || "") : String(dataObj.imei_sim || ""),
+      notes: notesColIdx !== -1 ? String(updatedRow[notesColIdx] || "") : String(dataObj.notes || ""),
+      status: statusColIdx !== -1 ? String(updatedRow[statusColIdx] || "offline") : "offline",
+      last_seen: String(updatedLastSeen || ""),
       previousProjects: previousProjects
     };
   } else {
@@ -571,12 +598,14 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
     var defaultProj = dataObj.project || "Kho thiết bị";
     var defaultSoft = dataObj.software || "Radio 3.6";
     var finalNewMac = cleanMac || (cleanAd ? ("CHUA_MAC_" + cleanAd) : "");
+    var defaultStatus = dataObj.status || (isPlaceholderMac(finalNewMac) ? "offline" : "online");
     for (var col = 0; col < headers.length; col++) {
       var hName = headers[col].toLowerCase();
       if (hName === "mac") newRow.push(finalNewMac);
       else if (hName === "anydesk_id") newRow.push(cleanAd);
       else if (hName === "project") newRow.push(defaultProj);
       else if (hName === "software") newRow.push(defaultSoft);
+      else if (hName === "status") newRow.push(defaultStatus);
       else if (dataObj[hName] !== undefined) newRow.push(dataObj[hName]);
       else newRow.push("");
     }
@@ -591,6 +620,10 @@ function upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, dataObj) {
       project: defaultProj,
       software: defaultSoft,
       mac_ics: String(dataObj.mac_ics || ""),
+      imei_sim: String(dataObj.imei_sim || ""),
+      notes: String(dataObj.notes || ""),
+      status: defaultStatus,
+      last_seen: String(dataObj.last_seen || ""),
       previousProjects: []
     };
   }
@@ -1041,6 +1074,18 @@ function getCacheBatch(cache, keys) {
  */
 function flushCachedHeartbeatsToSheet(options) {
   options = options || {};
+  var acquiredLock = null;
+  // Khi chạy trực tiếp từ Trigger định kỳ 5 phút hoặc Menu Sheet (chưa có ScriptLock),
+  // bắt buộc phải lấy ScriptLock để tránh ghi đè song song với register_device / update_iot_id!
+  if (!options.hasLock) {
+    var selfLock = LockService.getScriptLock();
+    if (!selfLock.tryLock(3000)) {
+      return { dirty: false, changedProjects: [], skippedDueToLock: true };
+    }
+    acquiredLock = selfLock;
+  }
+
+  try {
   var cache = CacheService.getScriptCache();
 
   // 1. Tách ingestProjectSheetsToMaster khỏi vòng flush định kỳ để tránh quét toàn bộ các tab Sheet mỗi chu kỳ.
@@ -1255,14 +1300,12 @@ function flushCachedHeartbeatsToSheet(options) {
     }
   }
 
-  // Tự động đẩy MAC thật / Mã ICS vừa nhận qua Heartbeat sang Google Sheet đích ngoài (nếu đang bật)
+  // Tự động đẩy MAC thật / Mã ICS vừa nhận qua Heartbeat sang Google Sheet đích ngoài (mở file 1 lần duy nhất cho cả batch để tránh giữ Lock quá lâu)
   if (extSyncQueue.length > 0) {
-    for (var eq = 0; eq < extSyncQueue.length && eq < 30; eq++) {
-      try {
-        trySyncDeviceToExternalSheet(extSyncQueue[eq]);
-      } catch (extErr) {
-        Logger.log("trySyncDeviceToExternalSheet error in flushCachedHeartbeatsToSheet: " + extErr.message);
-      }
+    try {
+      syncDevicesBatchToExternalSheet(extSyncQueue.slice(0, 30));
+    } catch (extErr) {
+      Logger.log("syncDevicesBatchToExternalSheet error in flushCachedHeartbeatsToSheet: " + extErr.message);
     }
   }
 
@@ -1286,6 +1329,11 @@ function flushCachedHeartbeatsToSheet(options) {
     dirty: dirtySheet || matchedNewBoxOrSoft,
     changedProjects: changedProjList
   };
+  } finally {
+    if (acquiredLock) {
+      acquiredLock.releaseLock();
+    }
+  }
 }
 
 /**
@@ -1353,7 +1401,7 @@ function handleHeartbeat(params) {
     if (lock.tryLock(waitTimeMs)) {
       try {
         cache.put(LAST_FLUSH_TS_KEY, String(nowMs), 3600);
-        flushCachedHeartbeatsToSheet();
+        flushCachedHeartbeatsToSheet({ hasLock: true });
         cache.put(syncPairKey, "1", 21600);
       } catch (flushErr) {
         Logger.log("flushCachedHeartbeatsToSheet error: " + flushErr.message);
@@ -1387,9 +1435,14 @@ function handleClaimTask(params) {
 
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(20000);
   } catch (e) {
-    return errorResponse("Hệ thống đang bận, vui lòng thử lại sau.");
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
   }
 
   try {
@@ -1469,9 +1522,14 @@ function handleCompleteTask(params) {
 
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(20000);
   } catch (e) {
-    return errorResponse("Hệ thống đang bận, vui lòng thử lại sau.");
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
   }
 
   try {
@@ -1613,26 +1671,20 @@ function handleRegisterDevice(params) {
 
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(25000);
   } catch (e) {
-    return errorResponse("Hệ thống đang bận, vui lòng thử lại sau.");
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống Google Sheet đang bận xử lý đồng bộ, vui lòng thử lại sau vài giây."
+    };
   }
 
   try {
-    // 0. Chỉ quét các Sheet dự án mới tạo 1 lần duy nhất, sau đó ghi gộp nhịp sống từ RAM Cache
-    try {
-      ingestProjectSheetsToMaster();
-    } catch (ingErr) {
-      Logger.log("ingestProjectSheetsToMaster error in register_device: " + ingErr.message);
-    }
-
-    var flushRes = { dirty: false, changedProjects: [] };
-    try {
-      flushRes = flushCachedHeartbeatsToSheet({ skipIngest: true, skipSync: true }) || flushRes;
-    } catch (flushErr) {
-      Logger.log("flushCachedHeartbeatsToSheet error in register_device: " + flushErr.message);
-    }
-
+    // Tối ưu tốc độ & chống timeout/lock-contention cho register_device:
+    // KHÔNG quét toàn bộ tab dự án (ingestProjectSheetsToMaster) hay flush 2000+ heartbeat trong luồng thêm 1 Box lẻ.
+    // upsertDeviceByMacOrAnydesk đã tự đọc trực tiếp RAM Cache (hbad_/hb_) của chính Box này trong ~5ms!
     var devicesSheet = getSheet("Devices");
     var nowIso = new Date().toISOString();
     var isPlaceholder = isPlaceholderMac(mac);
@@ -1653,6 +1705,12 @@ function handleRegisterDevice(params) {
     if (params.notes) deviceData.notes = String(params.notes).trim();
 
     var upsertRes = upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, deviceData);
+    // Commit chắc chắn dữ liệu bảng Devices trước khi chạy các đồng bộ phụ để tránh lỗi flush cuối request gây CORS error
+    try {
+      SpreadsheetApp.flush();
+    } catch (primaryFlushErr) {
+      return errorResponse("Không thể ghi dữ liệu xuống Sheet Devices: " + primaryFlushErr.message);
+    }
 
     var targetProjMap = {};
     if (upsertRes.project) targetProjMap[upsertRes.project] = true;
@@ -1661,25 +1719,23 @@ function handleRegisterDevice(params) {
         if (upsertRes.previousProjects[pp]) targetProjMap[upsertRes.previousProjects[pp]] = true;
       }
     }
-    if (flushRes.changedProjects) {
-      for (var cp = 0; cp < flushRes.changedProjects.length; cp++) {
-        if (flushRes.changedProjects[cp]) targetProjMap[flushRes.changedProjects[cp]] = true;
-      }
-    }
 
     try {
       syncProjectSheets({
         skipIngest: true,
+        skipFinal: true,
         targetProjects: Object.keys(targetProjMap),
         cleanupDrafts: !!upsertRes.matchedByAnydesk
       });
+      SpreadsheetApp.flush();
     } catch (syncErr) {
       Logger.log("syncProjectSheets error in register_device: " + syncErr.message);
     }
 
     // Tự động đẩy sang Google Sheet đích ngoài (nếu Admin đã cấu hình)
+    var extSyncInfo = null;
     try {
-      trySyncDeviceToExternalSheet({
+      extSyncInfo = trySyncDeviceToExternalSheet({
         mac: upsertRes.mac,
         anydesk_id: upsertRes.anydesk_id || anydeskId,
         iot_id: upsertRes.iot_id || (params.iot_id ? String(params.iot_id).trim() : ""),
@@ -1688,6 +1744,7 @@ function handleRegisterDevice(params) {
       });
     } catch (extErr) {
       Logger.log("trySyncDeviceToExternalSheet error in register_device: " + extErr.message);
+      extSyncInfo = { synced: false, error: extErr.message || String(extErr) };
     }
 
     return {
@@ -1695,9 +1752,16 @@ function handleRegisterDevice(params) {
       is_new: upsertRes.isNew,
       matched_by_anydesk: upsertRes.matchedByAnydesk,
       mac: upsertRes.mac,
+      anydesk_id: upsertRes.anydesk_id || anydeskId,
+      iot_id: upsertRes.iot_id || "",
       project: upsertRes.project,
       software: upsertRes.software,
-      mac_ics: upsertRes.mac_ics || ""
+      mac_ics: upsertRes.mac_ics || "",
+      imei_sim: upsertRes.imei_sim || "",
+      notes: upsertRes.notes || "",
+      device_status: upsertRes.status || (isPlaceholderMac(upsertRes.mac) ? "offline" : "online"),
+      last_seen: upsertRes.last_seen || "",
+      external_sync: extSyncInfo
     };
   } finally {
     lock.releaseLock();
@@ -1722,9 +1786,14 @@ function handleUpdateIotId(params) {
 
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(20000);
   } catch (e) {
-    return errorResponse("Hệ thống đang bận, vui lòng thử lại sau.");
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
   }
 
   try {
@@ -1894,9 +1963,14 @@ function handleAssignProject(params) {
 
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(20000);
   } catch (e) {
-    return errorResponse("Hệ thống đang bận, vui lòng thử lại sau.");
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
   }
 
   try {
@@ -2004,9 +2078,14 @@ function handleCreateTask(params) {
 
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(20000);
   } catch (e) {
-    return errorResponse("Hệ thống đang bận, vui lòng thử lại sau.");
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
   }
 
   try {
@@ -2075,9 +2154,14 @@ function handleSaveTemplate(params) {
 
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
+    lock.waitLock(20000);
   } catch (e) {
-    return errorResponse("Hệ thống đang bận, vui lòng thử lại sau.");
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
   }
 
   try {
@@ -2118,7 +2202,7 @@ function handleGetDevices(params) {
     if (lock.tryLock(600)) {
       try {
         cache.put(LAST_FLUSH_TS_KEY, String(nowMs), 3600);
-        flushCachedHeartbeatsToSheet();
+        flushCachedHeartbeatsToSheet({ hasLock: true });
       } catch (e) {} finally {
         lock.releaseLock();
       }
@@ -2467,7 +2551,7 @@ function handleBatchImportDevices(params) {
 
   try {
     try {
-      flushCachedHeartbeatsToSheet({ skipIngest: true, skipSync: true });
+      flushCachedHeartbeatsToSheet({ skipIngest: true, skipSync: true, hasLock: true });
     } catch (fe) {}
 
     var devicesSheet = getSheet("Devices");
@@ -3111,6 +3195,161 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual) {
     row: targetRow,
     updated: matchedRow > 0
   };
+}
+
+/**
+ * Ghi gộp hàng loạt thiết bị sang Google Sheet đích ngoài trong 1 lần mở file & 1 lần flush duy nhất,
+ * tránh giữ ScriptLock quá lâu khi flushCachedHeartbeatsToSheet chạy.
+ */
+function syncDevicesBatchToExternalSheet(devicesList, forceManual) {
+  if (!Array.isArray(devicesList) || devicesList.length === 0) {
+    return { synced: 0 };
+  }
+  var cfg = getExternalSheetConfigObj();
+  if (!cfg || !cfg.spreadsheet_id) {
+    return { synced: 0, reason: "not_configured" };
+  }
+  if (!forceManual && !cfg.enabled) {
+    return { synced: 0, reason: "disabled" };
+  }
+
+  var cAd = columnLetterToIndex(cfg.col_anydesk);
+  var cMac = columnLetterToIndex(cfg.col_mac);
+  var cIot = columnLetterToIndex(cfg.col_iot);
+  var cIcs = columnLetterToIndex(cfg.col_ics);
+  var activeCols = [];
+  if (cAd > 0) activeCols.push(cAd);
+  if (cMac > 0) activeCols.push(cMac);
+  if (cIot > 0) activeCols.push(cIot);
+  if (cIcs > 0) activeCols.push(cIcs);
+  if (activeCols.length === 0) return { synced: 0, reason: "no_columns" };
+
+  var maxCol = Math.max.apply(null, activeCols);
+  var startRow = parseInt(cfg.start_row || 2, 10);
+  if (isNaN(startRow) || startRow < 1) startRow = 2;
+
+  var allowedProjects = null;
+  if (!forceManual) {
+    var filterRaw = String(cfg.filter_projects || "").trim();
+    if (filterRaw) {
+      allowedProjects = filterRaw.split(",").map(function(p) { return p.trim().toLowerCase(); }).filter(Boolean);
+      if (allowedProjects.length === 0) allowedProjects = null;
+    }
+  }
+
+  // Lọc các thiết bị hợp lệ trước khi mở Google Sheet ngoài
+  var byTab = {};
+  var hasAnyCandidate = false;
+  for (var i = 0; i < devicesList.length; i++) {
+    var dev = devicesList[i] || {};
+    if (!forceManual) {
+      if (allowedProjects) {
+        var devProj = String(dev.project || "Kho thiết bị").trim().toLowerCase();
+        if (allowedProjects.indexOf(devProj) === -1) continue;
+      }
+      if (cfg.require_iot) {
+        var iotCheck = String(dev.iot_id || "").trim();
+        if (!iotCheck || iotCheck === "-") continue;
+      }
+    }
+    var cleanAd = normalizeAnydeskId(dev.anydesk_id);
+    var rawMac = String(dev.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+    var realMac = (rawMac && !isPlaceholderMac(rawMac)) ? rawMac : "";
+    var cleanIot = String(dev.iot_id || "").trim();
+    if (cleanIot === "-") cleanIot = "";
+    var cleanIcs = String(dev.mac_ics || "").trim();
+    if (cleanIcs === "-") cleanIcs = "";
+    if (!cleanAd && !realMac && !cleanIot && !cleanIcs) continue;
+
+    var tabKey = String(cfg.sheet_name || "").trim();
+    if (!tabKey && dev.project) tabKey = String(dev.project).trim();
+    var bucketKey = tabKey || "__FIRST_TAB__";
+    if (!byTab[bucketKey]) byTab[bucketKey] = { tabName: tabKey, items: [] };
+    byTab[bucketKey].items.push({
+      cleanAd: cleanAd,
+      realMac: realMac,
+      cleanIot: cleanIot,
+      cleanIcs: cleanIcs
+    });
+    hasAnyCandidate = true;
+  }
+
+  if (!hasAnyCandidate) return { synced: 0 };
+
+  var targetSs = SpreadsheetApp.openById(cfg.spreadsheet_id);
+  var syncedCount = 0;
+
+  for (var bKey in byTab) {
+    var bucket = byTab[bKey];
+    var sheet = bucket.tabName ? targetSs.getSheetByName(bucket.tabName) : targetSs.getSheets()[0];
+    if (!sheet) continue;
+
+    var lastRow = Math.max(sheet.getLastRow(), startRow);
+    var numRows = lastRow - startRow + 1;
+    var values = numRows > 0 ? sheet.getRange(startRow, 1, numRows, maxCol).getValues() : [];
+
+    for (var k = 0; k < bucket.items.length; k++) {
+      var item = bucket.items[k];
+      var matchedIdx = -1;
+      var firstEmptyIdx = -1;
+
+      for (var r = 0; r < values.length; r++) {
+        var rowVals = values[r];
+        var rowAd = cAd > 0 ? normalizeAnydeskId(rowVals[cAd - 1]) : "";
+        var rowMac = cMac > 0 ? String(rowVals[cMac - 1] || "").trim().replace(/[:\-]/g, "").toUpperCase() : "";
+        var rowIot = cIot > 0 ? String(rowVals[cIot - 1] || "").trim() : "";
+
+        if (matchedIdx === -1) {
+          if ((item.cleanAd && rowAd && rowAd === item.cleanAd) ||
+              (item.realMac && rowMac && rowMac === item.realMac) ||
+              (item.cleanIot && rowIot && rowIot === item.cleanIot)) {
+            matchedIdx = r;
+          }
+        }
+        if (firstEmptyIdx === -1) {
+          var allEmpty = true;
+          for (var ac = 0; ac < activeCols.length; ac++) {
+            if (String(rowVals[activeCols[ac] - 1] || "").trim() !== "") {
+              allEmpty = false;
+              break;
+            }
+          }
+          if (allEmpty) firstEmptyIdx = r;
+        }
+      }
+
+      var targetIdx = matchedIdx !== -1 ? matchedIdx : (firstEmptyIdx !== -1 ? firstEmptyIdx : values.length);
+      if (targetIdx === values.length) {
+        var blankRow = [];
+        for (var c = 0; c < maxCol; c++) blankRow.push("");
+        values.push(blankRow);
+      }
+      var targetRow = startRow + targetIdx;
+
+      if (cAd > 0 && item.cleanAd) {
+        sheet.getRange(targetRow, cAd).setValue(String(item.cleanAd));
+        values[targetIdx][cAd - 1] = String(item.cleanAd);
+      }
+      if (cMac > 0 && item.realMac) {
+        sheet.getRange(targetRow, cMac).setValue(String(item.realMac));
+        values[targetIdx][cMac - 1] = String(item.realMac);
+      }
+      if (cIot > 0 && item.cleanIot) {
+        sheet.getRange(targetRow, cIot).setValue(String(item.cleanIot));
+        values[targetIdx][cIot - 1] = String(item.cleanIot);
+      }
+      if (cIcs > 0 && item.cleanIcs) {
+        sheet.getRange(targetRow, cIcs).setValue(String(item.cleanIcs));
+        values[targetIdx][cIcs - 1] = String(item.cleanIcs);
+      }
+      syncedCount++;
+    }
+  }
+
+  if (syncedCount > 0) {
+    SpreadsheetApp.flush();
+  }
+  return { synced: syncedCount };
 }
 
 /**
