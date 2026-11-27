@@ -18,6 +18,9 @@ let state = {
   selectedMacs: new Set(),
   filteredDevices: [],
   recentlyAddedKeys: new Set(),
+  syncedMergeKeys: new Set(),
+  refreshSeq: 0,
+  isAddingDevice: false,
   iotStatusMap: {},
   cmsIotConfigured: false,
   localTokenSynced: false
@@ -542,9 +545,56 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 // ============================================================================
-// API CLIENT (CORS-SAFE FOR GOOGLE APPS SCRIPT + AUTO ADMIN TOKEN)
+// API CLIENT (CORS-SAFE FOR GOOGLE APPS SCRIPT + AUTO ADMIN TOKEN + TIMEOUT/RETRY)
 // ============================================================================
-async function apiGet(params) {
+function parseApiJsonResponse(rawText, statusCode) {
+  let data = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch (parseErr) {
+    const snippet = String(rawText || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    const err = new Error(
+      statusCode && statusCode >= 400
+        ? `Google Apps Script trả về lỗi HTTP ${statusCode} (máy chủ đang bận hoặc quá tải).`
+        : `Google Apps Script trả về phản hồi không hợp lệ${snippet ? `: ${snippet}` : "."}`
+    );
+    err.retryable = true;
+    err.httpStatus = statusCode || 0;
+    throw err;
+  }
+  if (!data || typeof data !== "object") {
+    const err = new Error("Phản hồi từ Google Sheet trống hoặc không hợp lệ.");
+    err.retryable = true;
+    throw err;
+  }
+  return data;
+}
+
+function classifyFetchError(err) {
+  if (err && err.name === "AbortError") {
+    const e = new Error("Hết thời gian chờ phản hồi từ Google Sheet (quá 35 giây).");
+    e.retryable = true;
+    e.code = "TIMEOUT";
+    return e;
+  }
+  const msg = String((err && err.message) || err || "");
+  if (/failed to fetch|networkerror|load failed|fetch/i.test(msg)) {
+    const e = new Error("Không thể kết nối tới Google Apps Script (mạng chập chờn hoặc Server đang quá tải).");
+    e.retryable = true;
+    e.code = "NETWORK_ERROR";
+    return e;
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
+function isRetryableApiResult(res) {
+  if (!res || res.status === "ok") return false;
+  if (res.retryable === true || res.code === "LOCK_BUSY") return true;
+  const msg = String(res.message || "").toLowerCase();
+  return msg.includes("đang bận") || msg.includes("thử lại sau") || msg.includes("service invoked too many times") || msg.includes("lock");
+}
+
+async function apiGet(params, options = {}) {
   const sess = getStoredAuthSession();
   const url = new URL(state.webhookUrl);
   Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
@@ -552,11 +602,23 @@ async function apiGet(params) {
     if (sess.token) url.searchParams.set("auth_token", sess.token);
     if (sess.legacyToken) url.searchParams.set("legacy_token", sess.legacyToken);
   }
-  const resp = await fetch(url.toString(), {
-    method: "GET",
-    redirect: "follow"
-  });
-  const data = await resp.json();
+  const timeoutMs = options.timeoutMs || 25000;
+  const ctrl = new AbortController();
+  const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(url.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: ctrl.signal
+    });
+  } catch (err) {
+    throw classifyFetchError(err);
+  } finally {
+    clearTimeout(timerId);
+  }
+  const rawText = await resp.text();
+  const data = parseApiJsonResponse(rawText, resp.status);
   if (data && data.code === "UNAUTHORIZED") {
     handleLogout("🔒 Từ chối truy cập: Vui lòng đăng nhập lại tài khoản Quản trị viên!");
     throw new Error(data.message || "UNAUTHORIZED");
@@ -564,23 +626,35 @@ async function apiGet(params) {
   return data;
 }
 
-async function apiPost(payload) {
+async function apiPost(payload, options = {}) {
   const sess = getStoredAuthSession();
   const bodyObj = Object.assign({}, payload);
   if (sess) {
     if (!bodyObj.auth_token && sess.token) bodyObj.auth_token = sess.token;
     if (!bodyObj.legacy_token && sess.legacyToken) bodyObj.legacy_token = sess.legacyToken;
   }
-  // Dùng Content-Type text/plain để tránh lỗi CORS OPTIONS preflight trên Google Apps Script
-  const resp = await fetch(state.webhookUrl, {
-    method: "POST",
-    redirect: "follow",
-    headers: {
-      "Content-Type": "text/plain;charset=utf-8"
-    },
-    body: JSON.stringify(bodyObj)
-  });
-  const data = await resp.json();
+  const timeoutMs = options.timeoutMs || 35000;
+  const ctrl = new AbortController();
+  const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
+  let resp;
+  try {
+    // Dùng Content-Type text/plain để tránh lỗi CORS OPTIONS preflight trên Google Apps Script
+    resp = await fetch(state.webhookUrl, {
+      method: "POST",
+      redirect: "follow",
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8"
+      },
+      body: JSON.stringify(bodyObj),
+      signal: ctrl.signal
+    });
+  } catch (err) {
+    throw classifyFetchError(err);
+  } finally {
+    clearTimeout(timerId);
+  }
+  const rawText = await resp.text();
+  const data = parseApiJsonResponse(rawText, resp.status);
   if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth") {
     handleLogout("🔒 Từ chối truy cập: Vui lòng đăng nhập lại tài khoản Quản trị viên!");
     throw new Error(data.message || "UNAUTHORIZED");
@@ -588,18 +662,160 @@ async function apiPost(payload) {
   return data;
 }
 
-function showToast(msg, isError = false) {
-  const container = document.getElementById("toastContainer");
-  const el = document.createElement("div");
-  el.className = "toast";
-  if (isError) {
-    el.style.borderLeftColor = "var(--accent-red)";
+async function apiPostWithRetry(payload, options = {}) {
+  const maxAttempts = options.maxAttempts || 3;
+  const baseDelayMs = options.baseDelayMs || 1500;
+  const onRetry = typeof options.onRetry === "function" ? options.onRetry : null;
+  let lastError = null;
+  let lastRes = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await apiPost(payload, options);
+      lastRes = res;
+      if (res && res.status === "ok") {
+        return res;
+      }
+      if (!isRetryableApiResult(res) || attempt === maxAttempts) {
+        return res;
+      }
+      const waitMs = baseDelayMs * attempt;
+      if (onRetry) {
+        onRetry(attempt + 1, maxAttempts, (res && res.message) || "Google Sheet đang bận");
+      }
+      await new Promise(r => setTimeout(r, waitMs));
+    } catch (err) {
+      lastError = err;
+      if (!err || !err.retryable || attempt === maxAttempts) {
+        throw err;
+      }
+      const waitMs = baseDelayMs * attempt;
+      if (onRetry) {
+        onRetry(attempt + 1, maxAttempts, err.message || "Lỗi kết nối tạm thời");
+      }
+      await new Promise(r => setTimeout(r, waitMs));
+    }
   }
-  el.textContent = msg;
-  container.appendChild(el);
-  setTimeout(() => {
+  if (lastRes) return lastRes;
+  throw lastError || new Error("Không nhận được phản hồi từ máy chủ.");
+}
+
+function syncToastPopoverState(container) {
+  if (!container) return;
+  const hasPopover = typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+  if (!hasPopover) return;
+  try {
+    if (container.children.length > 0) {
+      if (!container.matches(":popover-open")) {
+        container.showPopover();
+      }
+    } else if (container.matches(":popover-open")) {
+      container.hidePopover();
+    }
+  } catch (e) {}
+}
+
+function announceToastMessage(msg) {
+  if (typeof document.ariaNotify === "function") {
+    try {
+      document.ariaNotify(String(msg || ""));
+      return;
+    } catch (e) {}
+  }
+  const liveEl = document.getElementById("toastLiveRegion");
+  if (liveEl) {
+    liveEl.textContent = "";
+    setTimeout(() => {
+      liveEl.textContent = String(msg || "");
+    }, 30);
+  }
+}
+
+function showToast(msg, isError = false, options = {}) {
+  const container = document.getElementById("toastContainer");
+  if (!container) return null;
+
+  const el = document.createElement("div");
+  el.className = isError ? "toast toast-error" : "toast";
+  el.setAttribute("role", isError ? "alert" : "status");
+
+  const body = document.createElement("div");
+  body.className = "toast-body";
+  body.textContent = msg;
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close";
+  closeBtn.setAttribute("aria-label", "Đóng thông báo");
+  closeBtn.textContent = "×";
+
+  let dismissTimer = null;
+  const removeToast = (fromKeyboardOrClick = false) => {
+    if (dismissTimer) {
+      clearTimeout(dismissTimer);
+      dismissTimer = null;
+    }
+    const wasFocused = el.contains(document.activeElement);
+    const nextToast = el.nextElementSibling || el.previousElementSibling;
     el.remove();
-  }, 4000);
+    syncToastPopoverState(container);
+    if (fromKeyboardOrClick && wasFocused && nextToast) {
+      const nextClose = nextToast.querySelector(".toast-close");
+      if (nextClose) nextClose.focus();
+    }
+  };
+
+  closeBtn.addEventListener("click", () => removeToast(true));
+
+  el.appendChild(body);
+  el.appendChild(closeBtn);
+  container.appendChild(el);
+  syncToastPopoverState(container);
+  announceToastMessage(msg);
+
+  // Thông báo LỖI giữ hiển thị cho đến khi người dùng bấm đóng (tránh mất lỗi sau 4 giây không kịp đọc)
+  const persistent = options.persistent !== undefined ? options.persistent : isError;
+  const durationMs = options.durationMs || 5000;
+
+  if (!persistent) {
+    const startTimer = () => {
+      if (dismissTimer) clearTimeout(dismissTimer);
+      dismissTimer = setTimeout(() => {
+        if (el.contains(document.activeElement)) return;
+        removeToast(false);
+      }, durationMs);
+    };
+    const pauseTimer = () => {
+      if (dismissTimer) {
+        clearTimeout(dismissTimer);
+        dismissTimer = null;
+      }
+    };
+    el.addEventListener("mouseenter", pauseTimer);
+    el.addEventListener("mouseleave", startTimer);
+    el.addEventListener("focusin", pauseTimer);
+    el.addEventListener("focusout", startTimer);
+    startTimer();
+  }
+
+  return el;
+}
+
+function showAddResultBanner(type, htmlContent) {
+  const banner = document.getElementById("lastAddResultBanner");
+  if (!banner) return;
+  banner.className = "inline-status-banner" + (type === "error" ? " is-error" : type === "warning" ? " is-warning" : "");
+  banner.setAttribute("role", type === "error" ? "alert" : "status");
+  banner.innerHTML = `
+    <div style="flex:1; min-width:0;">${htmlContent}</div>
+    <button type="button" class="banner-close-btn" aria-label="Đóng thông báo" onclick="hideAddResultBanner()">×</button>
+  `;
+  banner.hidden = false;
+}
+
+function hideAddResultBanner() {
+  const banner = document.getElementById("lastAddResultBanner");
+  if (banner) banner.hidden = true;
 }
 
 // ============================================================================
@@ -625,6 +841,7 @@ function switchTab(tabId) {
 // DATA LOADING & STATUS EVALUATION
 // ============================================================================
 async function refreshAllData() {
+  const mySeq = ++state.refreshSeq;
   const lblSync = document.getElementById("lblLastSync");
   lblSync.textContent = "⏳ Đang đồng bộ...";
 
@@ -633,6 +850,11 @@ async function refreshAllData() {
       apiGet({ action: "get_devices" }),
       apiGet({ action: "get_templates" })
     ]);
+
+    // Bỏ qua phản hồi cũ nếu trong lúc chờ đã có thao tác thêm/sửa Box hoặc lần đồng bộ mới hơn
+    if (mySeq !== state.refreshSeq) {
+      return;
+    }
 
     if (devRes && Array.isArray(devRes.devices)) {
       devRes.devices.forEach((d, idx) => {
@@ -743,16 +965,22 @@ function mergeDuplicateAnydeskRows(rawDevices) {
         needSync = true;
       }
       if (needSync) {
-        apiPost({
-          action: "register_device",
-          mac: realDev.mac,
-          anydesk_id: ad,
-          project: realDev.project,
-          software: realDev.software || d.software || "Radio 3.6",
-          iot_id: realDev.iot_id || "",
-          imei_sim: realDev.imei_sim || "",
-          notes: realDev.notes || ""
-        }).catch(() => {});
+        const mergeKey = `${realDev.mac}|${ad}|${realDev.project || ""}|${realDev.iot_id || ""}`;
+        if (!state.syncedMergeKeys.has(mergeKey)) {
+          state.syncedMergeKeys.add(mergeKey);
+          apiPost({
+            action: "register_device",
+            mac: realDev.mac,
+            anydesk_id: ad,
+            project: realDev.project,
+            software: realDev.software || d.software || "Radio 3.6",
+            iot_id: realDev.iot_id || "",
+            imei_sim: realDev.imei_sim || "",
+            notes: realDev.notes || ""
+          }).catch(() => {
+            state.syncedMergeKeys.delete(mergeKey);
+          });
+        }
       }
       return; // Bỏ qua dòng CHUA_MAC_ trùng lặp
     }
@@ -1172,7 +1400,11 @@ function quickAssignSingle(mac) {
 }
 
 function closeModal(modalId) {
-  document.getElementById(modalId).classList.remove("open");
+  if (modalId === "modalAddDevice" && state.isAddingDevice) {
+    return; // Không cho đóng modal khi đang gửi dữ liệu lưu lên Sheet
+  }
+  const el = document.getElementById(modalId);
+  if (el) el.classList.remove("open");
 }
 
 async function confirmAssignProject() {
@@ -1316,15 +1548,54 @@ async function confirmSaveEditIot() {
 }
 
 // ============================================================================
-// ADD DEVICE MODAL
+// ADD DEVICE MODAL (KEEP OPEN UNTIL CONFIRMED + INLINE FEEDBACK + AUTO RETRY)
 // ============================================================================
+function setAddDeviceFeedback(mode, message) {
+  const box = document.getElementById("addDeviceFeedback");
+  if (!box) return;
+  if (!mode || !message) {
+    box.hidden = true;
+    box.textContent = "";
+    box.className = "modal-feedback";
+    return;
+  }
+  box.hidden = false;
+  box.className = `modal-feedback is-${mode}`;
+  box.setAttribute("role", mode === "error" ? "alert" : "status");
+  box.textContent = message;
+}
+
+function setAddDeviceSavingState(isSaving, buttonText) {
+  state.isAddingDevice = isSaving;
+  const saveBtn = document.getElementById("btnConfirmAddDevice");
+  const cancelBtn = document.getElementById("btnCancelAddDevice");
+  const cmsBtn = document.getElementById("btnAddLookupCms");
+  if (saveBtn) {
+    saveBtn.disabled = isSaving;
+    saveBtn.textContent = buttonText || (isSaving ? "⏳ Đang lưu lên Sheet..." : "➕ Lưu Thiết Bị");
+  }
+  if (cancelBtn) cancelBtn.disabled = isSaving;
+  if (cmsBtn) cmsBtn.disabled = isSaving;
+}
+
 function openAddDeviceModal() {
+  if (state.isAddingDevice) return;
   document.getElementById("txtAddMac").value = "";
   document.getElementById("txtAddAnydesk").value = "";
   document.getElementById("txtAddIot").value = "";
   document.getElementById("txtAddIcs").value = "";
   document.getElementById("txtAddImei").value = "";
   document.getElementById("txtAddNotes").value = "";
+  const adInput = document.getElementById("txtAddAnydesk");
+  if (adInput) adInput.removeAttribute("aria-invalid");
+
+  // Nếu đang lọc một Dự án cụ thể, tự điền sẵn tên Dự án đó khi ô Dự án đang là mặc định
+  const curFilterProj = document.getElementById("selFilterProject") ? document.getElementById("selFilterProject").value : "ALL";
+  const projInput = document.getElementById("txtAddProject");
+  if (projInput && curFilterProj && curFilterProj !== "ALL" && (!projInput.value || projInput.value === "Kho thiết bị")) {
+    projInput.value = curFilterProj;
+  }
+
   const cmsRes = document.getElementById("lblAddCmsLookupResult");
   if (cmsRes) cmsRes.innerHTML = "";
   const hint = document.getElementById("lblAutoMacHint");
@@ -1332,11 +1603,23 @@ function openAddDeviceModal() {
     hint.style.color = "var(--accent-cyan)";
     hint.textContent = "⚡ Chỉ cần nhập Mã AnyDesk & Mã IoT, hệ thống sẽ tự động lấy MAC thật ngay lần đầu Box kết nối!";
   }
+  setAddDeviceFeedback(null, "");
+  setAddDeviceSavingState(false, "➕ Lưu Thiết Bị");
   document.getElementById("modalAddDevice").classList.add("open");
+  setTimeout(() => {
+    if (adInput) adInput.focus();
+  }, 60);
 }
 
 function onAddAnydeskInput(val) {
-  const cleanAd = String(val || "").replace(/[\s\-]/g, "").trim();
+  const adInput = document.getElementById("txtAddAnydesk");
+  if (adInput) adInput.removeAttribute("aria-invalid");
+  const fb = document.getElementById("addDeviceFeedback");
+  if (fb && fb.classList.contains("is-error")) {
+    setAddDeviceFeedback(null, "");
+  }
+
+  const cleanAd = String(val || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
   const macInput = document.getElementById("txtAddMac");
   const hint = document.getElementById("lblAutoMacHint");
   if (!cleanAd) {
@@ -1348,7 +1631,7 @@ function onAddAnydeskInput(val) {
   }
 
   const found = state.devices.find(d => {
-    const dAd = String(d.anydesk_id || "").replace(/[\s\-]/g, "").trim();
+    const dAd = String(d.anydesk_id || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
     return dAd === cleanAd && !isPlaceholderMac(d.mac);
   });
 
@@ -1369,34 +1652,103 @@ function onAddAnydeskInput(val) {
   }
 }
 
+function upsertDeviceIntoLocalState(deviceObj) {
+  const newMac = String(deviceObj.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+  const newAd = String(deviceObj.anydesk_id || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
+  let maxRawIdx = 0;
+  let existingIdx = -1;
+
+  state.devices.forEach((d, idx) => {
+    if (typeof d._rawIndex === "number" && d._rawIndex > maxRawIdx) {
+      maxRawIdx = d._rawIndex;
+    }
+    const dMac = String(d.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+    const dAd = String(d.anydesk_id || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
+    if (existingIdx === -1) {
+      if (newMac && !isPlaceholderMac(newMac) && dMac === newMac) {
+        existingIdx = idx;
+      } else if (newAd && dAd === newAd) {
+        existingIdx = idx;
+      }
+    }
+  });
+
+  const merged = Object.assign(
+    existingIdx >= 0 ? Object.assign({}, state.devices[existingIdx]) : {},
+    {
+      mac: newMac || (existingIdx >= 0 ? state.devices[existingIdx].mac : ""),
+      anydesk_id: newAd || (existingIdx >= 0 ? state.devices[existingIdx].anydesk_id : ""),
+      iot_id: deviceObj.iot_id !== undefined && deviceObj.iot_id !== "" ? deviceObj.iot_id : (existingIdx >= 0 ? state.devices[existingIdx].iot_id || "" : ""),
+      project: deviceObj.project || (existingIdx >= 0 ? state.devices[existingIdx].project : "Kho thiết bị"),
+      software: deviceObj.software || (existingIdx >= 0 ? state.devices[existingIdx].software : "Radio 3.6"),
+      mac_ics: deviceObj.mac_ics || (existingIdx >= 0 ? state.devices[existingIdx].mac_ics || "" : ""),
+      imei_sim: deviceObj.imei_sim || (existingIdx >= 0 ? state.devices[existingIdx].imei_sim || "" : ""),
+      notes: deviceObj.notes || (existingIdx >= 0 ? state.devices[existingIdx].notes || "" : ""),
+      status: deviceObj.status || (existingIdx >= 0 ? state.devices[existingIdx].status : "offline"),
+      last_seen: deviceObj.last_seen !== undefined && deviceObj.last_seen !== "" ? deviceObj.last_seen : (existingIdx >= 0 ? state.devices[existingIdx].last_seen || "" : ""),
+      _rawIndex: maxRawIdx + 1
+    }
+  );
+
+  if (existingIdx >= 0) {
+    state.devices[existingIdx] = merged;
+  } else {
+    state.devices.push(merged);
+  }
+  return merged;
+}
+
+function handleAddDeviceSubmit(event) {
+  if (event) event.preventDefault();
+  confirmAddDevice();
+}
+
 async function confirmAddDevice() {
+  if (state.isAddingDevice) return;
+
+  const adInput = document.getElementById("txtAddAnydesk");
   let mac = (document.getElementById("txtAddMac").value || "").trim().replace(/[:\-]/g, "").toUpperCase();
-  const adId = (document.getElementById("txtAddAnydesk").value || "").replace(/[\s\-]/g, "").trim();
+  const adId = (adInput.value || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
   const iotId = (document.getElementById("txtAddIot").value || "").trim();
-  const proj = (document.getElementById("txtAddProject").value || "Kho thiết bị").trim();
+  const proj = (document.getElementById("txtAddProject").value || "Kho thiết bị").trim() || "Kho thiết bị";
   const soft = document.getElementById("selAddSoftware").value;
   const ics = (document.getElementById("txtAddIcs").value || "").trim();
   const imei = (document.getElementById("txtAddImei").value || "").trim();
   const notes = (document.getElementById("txtAddNotes").value || "").trim();
 
   if (!adId && !mac) {
-    showToast("Vui lòng nhập Mã AnyDesk ID!", true);
+    setAddDeviceFeedback("error", "❌ Vui lòng nhập Mã AnyDesk ID (hoặc Địa chỉ MAC) trước khi lưu!");
+    if (adInput) {
+      adInput.setAttribute("aria-invalid", "true");
+      adInput.focus();
+    }
     return;
   }
+  if (adId && !/^\d{8,11}$/.test(adId)) {
+    setAddDeviceFeedback("error", `❌ Mã AnyDesk ID "${adId}" không hợp lệ (cần 8–11 chữ số, không chứa chữ hoặc ký tự lạ)!`);
+    if (adInput) {
+      adInput.setAttribute("aria-invalid", "true");
+      adInput.focus();
+      adInput.select();
+    }
+    return;
+  }
+
   if (!mac && adId) {
     // Kiểm tra xem Box có mã AnyDesk này đã từng gửi MAC thật lên hệ thống chưa
     const existing = state.devices.find(d => {
-      const dAd = String(d.anydesk_id || "").replace(/[\s\-]/g, "").trim();
+      const dAd = String(d.anydesk_id || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
       return dAd === adId && !isPlaceholderMac(d.mac);
     });
     mac = existing ? existing.mac : `CHUA_MAC_${adId}`;
   }
 
-  closeModal("modalAddDevice");
-  showToast(`⏳ Đang đăng ký thiết bị ${adId || mac}...`);
+  // GIỮ MODAL MỞ trong suốt quá trình gửi để người dùng luôn thấy trạng thái & không mất dữ liệu nếu lỗi
+  setAddDeviceSavingState(true, "⏳ Đang lưu lên Sheet...");
+  setAddDeviceFeedback("loading", `⏳ Đang lưu thiết bị AnyDesk ${adId || mac} lên Google Sheet... Vui lòng chờ vài giây.`);
 
   try {
-    const res = await apiPost({
+    const res = await apiPostWithRetry({
       action: "register_device",
       mac: mac,
       anydesk_id: adId,
@@ -1406,21 +1758,114 @@ async function confirmAddDevice() {
       mac_ics: ics,
       imei_sim: imei,
       notes: notes
-    });
-    if (res && res.status === "ok") {
-      if (mac) state.recentlyAddedKeys.add(mac.toUpperCase());
-      if (adId) state.recentlyAddedKeys.add(adId.replace(/\D/g, ""));
-      const returnedMac = res.mac && !isPlaceholderMac(res.mac) ? ` | MAC: ${res.mac}` : " (Sẽ tự điền MAC khi Box kết nối)";
-      showToast(`✔ Đã lưu AnyDesk ${adId}${returnedMac} lên Google Sheet!`);
-      if (proj && proj !== "ALL") {
-        setProjectFilter(proj);
+    }, {
+      maxAttempts: 3,
+      baseDelayMs: 1500,
+      timeoutMs: 35000,
+      onRetry: (nextAttempt, maxAttempts, reason) => {
+        setAddDeviceSavingState(true, `⏳ Đang thử lại (${nextAttempt}/${maxAttempts})...`);
+        setAddDeviceFeedback(
+          "loading",
+          `⏳ ${reason} — Hệ thống đang tự động thử lưu lại (lần ${nextAttempt}/${maxAttempts})...`
+        );
       }
+    });
+
+    if (res && res.status === "ok") {
+      const confirmedMac = String(res.mac || mac || "").trim().toUpperCase();
+      const confirmedAd = String(res.anydesk_id || adId || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
+      const confirmedProj = String(res.project || proj || "Kho thiết bị").trim();
+      const confirmedSoft = String(res.software || soft || "Radio 3.6").trim();
+      const confirmedIot = res.iot_id !== undefined && res.iot_id !== "" ? String(res.iot_id).trim() : iotId;
+      const confirmedIcs = res.mac_ics !== undefined && res.mac_ics !== "" ? String(res.mac_ics).trim() : ics;
+
+      // Vô hiệu hóa mọi luồng refreshAllData() cũ đang chạy ngầm trước đó để không ghi đè mất Box vừa thêm
+      state.refreshSeq++;
+
+      if (confirmedMac) state.recentlyAddedKeys.add(confirmedMac);
+      if (mac) state.recentlyAddedKeys.add(mac.toUpperCase());
+      if (confirmedAd) state.recentlyAddedKeys.add(confirmedAd.replace(/\D/g, ""));
+      if (adId) state.recentlyAddedKeys.add(adId.replace(/\D/g, ""));
+
+      const savedDevice = upsertDeviceIntoLocalState({
+        mac: confirmedMac,
+        anydesk_id: confirmedAd,
+        iot_id: confirmedIot,
+        project: confirmedProj,
+        software: confirmedSoft,
+        mac_ics: confirmedIcs,
+        imei_sim: res.imei_sim || imei,
+        notes: res.notes || notes,
+        status: res.device_status || (isPlaceholderMac(confirmedMac) ? "offline" : "online"),
+        last_seen: res.last_seen || ""
+      });
+
+      // Xóa bộ lọc đang che mất Box mới thêm (ô tìm kiếm, lọc trạng thái/phần mềm không khớp)
+      const searchEl = document.getElementById("txtSearch");
+      if (searchEl && searchEl.value.trim()) {
+        searchEl.value = "";
+      }
+      const statusSel = document.getElementById("selFilterStatus");
+      const savedStatusTag = evaluateDeviceStatus(savedDevice).tag;
+      if (statusSel && statusSel.value !== "ALL" && statusSel.value !== savedStatusTag) {
+        statusSel.value = "ALL";
+      }
+      const softSel = document.getElementById("selFilterSoftware");
+      if (softSel && softSel.value !== "ALL" && !confirmedSoft.toLowerCase().includes(softSel.value.toLowerCase())) {
+        softSel.value = "ALL";
+      }
+
+      // Cập nhật dropdown dự án TRƯỚC khi chọn filter (hỗ trợ cả Dự án mới tạo lần đầu)
+      updateProjectFiltersAndPills();
+      if (confirmedProj && confirmedProj !== "ALL") {
+        const selProj = document.getElementById("selFilterProject");
+        if (selProj) {
+          selProj.value = confirmedProj;
+        }
+        updateProjectFiltersAndPills();
+      }
+      renderDeviceTable();
+
+      const tableScroll = document.querySelector(".table-scroll");
+      if (tableScroll) tableScroll.scrollTop = 0;
+
+      // Chỉ đóng modal SAU KHI server đã xác nhận lưu thành công
+      setAddDeviceSavingState(false, "➕ Lưu Thiết Bị");
+      setAddDeviceFeedback(null, "");
+      closeModal("modalAddDevice");
+
+      const macLabel = confirmedMac && !isPlaceholderMac(confirmedMac)
+        ? `MAC: <code>${escapeHtml(confirmedMac)}</code>`
+        : "Sẽ tự điền MAC khi Box kết nối";
+      const iotLabel = confirmedIot ? ` · IoT: <code>${escapeHtml(confirmedIot)}</code>` : "";
+      const actionVerb = res.is_new === false ? "Đã cập nhật" : "Đã thêm mới";
+      const extWarn = res.external_sync && res.external_sync.error
+        ? `<div style="margin-top:4px; color:var(--accent-amber);">⚠️ Lưu Sheet chính thành công, nhưng chưa đẩy được sang Sheet ngoài: ${escapeHtml(res.external_sync.error)}</div>`
+        : "";
+
+      showAddResultBanner(
+        extWarn ? "warning" : "success",
+        `<strong>✅ ${actionVerb} thành công Box AnyDesk <code>${escapeHtml(confirmedAd || confirmedMac)}</code></strong>${iotLabel} · Dự án: <strong>${escapeHtml(confirmedProj)}</strong> · ${macLabel}. <span style="opacity:0.9;">(Đang hiển thị ngay ở dòng #1 bên dưới)</span>${extWarn}`
+      );
+      showToast(`✔ ${actionVerb} AnyDesk ${confirmedAd || confirmedMac} (${confirmedProj}) lên Google Sheet!`);
+
+      // Đồng bộ lại nền từ Cloud Sheet để đảm bảo nhất quán tuyệt đối
       refreshAllData();
     } else {
-      showToast(`❌ Lỗi: ${(res && res.message) || "Không thể lưu thiết bị"}`, true);
+      const errMsg = (res && res.message) || "Google Sheet không trả về xác nhận lưu thành công.";
+      setAddDeviceSavingState(false, "🔄 Thử Lưu Lại");
+      setAddDeviceFeedback(
+        "error",
+        `❌ CHƯA LƯU ĐƯỢC THIẾT BỊ: ${errMsg} — Thông tin bạn nhập vẫn được giữ nguyên, hãy kiểm tra và bấm "🔄 Thử Lưu Lại".`
+      );
     }
   } catch (err) {
-    showToast(`❌ Lỗi kết nối: ${err.message}`, true);
+    const errMsg = (err && err.message) || "Không thể kết nối máy chủ Google Sheet";
+    setAddDeviceSavingState(false, "🔄 Thử Lưu Lại");
+    setAddDeviceFeedback(
+      "error",
+      `❌ CHƯA XÁC NHẬN LƯU ĐƯỢC (đã tự động thử 3 lần): ${errMsg} — Dữ liệu vừa nhập vẫn còn nguyên, bạn có thể bấm "🔄 Thử Lưu Lại" ngay (an toàn, không bị trùng dòng).`
+    );
   }
 }
 
