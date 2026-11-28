@@ -807,9 +807,14 @@
           <input type="month" id="inpQaStatsMonth" class="input-control mono" style="width:auto;" onchange="renderQaStatsModal()" />
           <button type="button" class="btn btn-outline btn-sm" onclick="shiftQaStatsMonth(1)" title="Xem tháng sau">Tháng sau ▶</button>
         </div>
-        <button type="button" class="btn btn-success btn-sm" id="btnExportQaCsv" onclick="exportQaMonthCsv()">
-          📥 Xuất Báo Cáo QA (CSV)
-        </button>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-cyan btn-sm" id="btnSyncDashboardSheet" onclick="syncDashboardSheetOnCloud()" title="Tạo hoặc cập nhật ngay tab DASHBOARD tổng quan trên Google Sheet">
+            📊 Cập Nhật Sheet DASHBOARD
+          </button>
+          <button type="button" class="btn btn-success btn-sm" id="btnExportQaCsv" onclick="exportQaMonthCsv()">
+            📥 Xuất Báo Cáo QA (CSV)
+          </button>
+        </div>
       </div>
 
       <div class="qa-summary-grid">
