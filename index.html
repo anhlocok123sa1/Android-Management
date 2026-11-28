@@ -794,11 +794,11 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 5: THỐNG KÊ SỐ LƯỢNG BOX ĐÃ QA THEO THÁNG                       -->
+  <!-- MODAL 5: THỐNG KÊ SỐ LƯỢT QA THEO THÁNG (TÍNH LƯƠNG — QA_LOGS)        -->
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="modalQaStats" role="dialog" aria-modal="true" aria-labelledby="modalQaStatsTitle">
     <div class="modal-box modal-box-wide">
-      <div class="modal-title" id="modalQaStatsTitle">📊 Thống Kê Sản Lượng Box Đã QA Theo Tháng</div>
+      <div class="modal-title" id="modalQaStatsTitle">📊 Thống Kê Số Lượt QA Theo Tháng (Tính Lương)</div>
 
       <div class="qa-controls-bar">
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -812,53 +812,93 @@
             📊 Cập Nhật Sheet DASHBOARD
           </button>
           <button type="button" class="btn btn-success btn-sm" id="btnExportQaCsv" onclick="exportQaMonthCsv()">
-            📥 Xuất Báo Cáo QA (CSV)
+            📥 Xuất Bảng Lương QA (CSV)
           </button>
         </div>
       </div>
 
-      <div class="qa-summary-grid">
+      <div class="qa-summary-grid qa-summary-grid-4">
         <div class="qa-stat-card is-total">
-          <div class="qa-stat-label">Tổng Đã QA Trong Tháng</div>
+          <div class="qa-stat-label">Tổng Lượt QA (Tính Lương)</div>
           <div class="qa-stat-value mono" id="qaStatTotal">0</div>
-          <div class="qa-stat-sub">Gồm cả Box Đạt &amp; Box Lỗi</div>
+          <div class="qa-stat-sub" id="qaStatUniqueSub">0 Box duy nhất</div>
         </div>
         <div class="qa-stat-card is-pass">
-          <div class="qa-stat-label">Box Đạt (Các Dự Án)</div>
+          <div class="qa-stat-label">Lượt Đạt (Dự Án)</div>
           <div class="qa-stat-value mono" id="qaStatPass">0</div>
           <div class="qa-stat-sub">Có Mã IoT &amp; thuộc Dự án</div>
         </div>
         <div class="qa-stat-card is-error">
-          <div class="qa-stat-label">Box Lỗi (Dự Án Lỗi)</div>
+          <div class="qa-stat-label">Lượt Lỗi (Trả Sửa)</div>
           <div class="qa-stat-value mono" id="qaStatError">0</div>
-          <div class="qa-stat-sub">Đã chuyển sang Dự án lỗi</div>
+          <div class="qa-stat-sub">Chuyển sang Dự án lỗi</div>
+        </div>
+        <div class="qa-stat-card is-retest">
+          <div class="qa-stat-label">Lượt QA Lại (Lần 2+)</div>
+          <div class="qa-stat-value mono" id="qaStatRetest">0</div>
+          <div class="qa-stat-sub">Box lỗi sửa xong QA lại</div>
         </div>
       </div>
 
-      <div class="qa-breakdown-wrap">
-        <table class="data-table qa-breakdown-table">
-          <thead>
-            <tr>
-              <th>Dự Án</th>
-              <th>Phân Loại</th>
-              <th style="text-align:right;">Số Box Đã QA</th>
-              <th style="text-align:right;">Xem Nhanh</th>
-            </tr>
-          </thead>
-          <tbody id="qaStatsProjectBody">
-            <tr>
-              <td colspan="4" style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có dữ liệu QA trong tháng này.</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="qa-subtabs" role="tablist" aria-label="Chế độ xem thống kê QA">
+        <button type="button" class="qa-subtab active" id="btnQaSubtabSummary" role="tab" aria-selected="true" onclick="switchQaModalTab('summary')">
+          📁 Tổng Hợp Theo Dự Án
+        </button>
+        <button type="button" class="qa-subtab" id="btnQaSubtabLogs" role="tab" aria-selected="false" onclick="switchQaModalTab('logs')">
+          📋 Nhật Ký Từng Lượt QA (<span id="lblQaLogsCount">0</span>)
+        </button>
+      </div>
+
+      <div id="qaPanelSummary">
+        <div class="qa-breakdown-wrap">
+          <table class="data-table qa-breakdown-table">
+            <thead>
+              <tr>
+                <th>Dự Án</th>
+                <th>Phân Loại</th>
+                <th style="text-align:right;">Số Lượt QA</th>
+                <th style="text-align:right;">Box / QA Lại</th>
+                <th style="text-align:right;">Xem Nhanh</th>
+              </tr>
+            </thead>
+            <tbody id="qaStatsProjectBody">
+              <tr>
+                <td colspan="5" style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có dữ liệu QA trong tháng này.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="qaPanelLogs" hidden>
+        <div class="qa-breakdown-wrap">
+          <table class="data-table qa-breakdown-table">
+            <thead>
+              <tr>
+                <th>Ngày QA</th>
+                <th>AnyDesk</th>
+                <th>Mã IoT</th>
+                <th>Dự Án</th>
+                <th>Lần</th>
+                <th>Kết Quả</th>
+                <th style="text-align:right;">Xóa</th>
+              </tr>
+            </thead>
+            <tbody id="qaLogsTableBody">
+              <tr>
+                <td colspan="7" style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có lượt QA nào trong tháng này.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <details id="qaMissingDateDetails" class="qa-backfill-details">
         <summary id="qaMissingDateSummary">🗓️ Dữ liệu cũ chưa có ngày QA (0 box)</summary>
         <div class="qa-backfill-body">
           <p style="font-size:12px; color:var(--text-secondary); margin-bottom:10px; line-height:1.45;">
-            Các Box đã thêm trước khi bật tính năng đếm QA theo tháng chưa có <code>qa_date</code>.
-            Nếu dự án nào bạn đã QA trong tháng đang chọn ở trên, hãy bấm nút <b>Gán vào tháng này</b> để cộng vào tổng sản lượng tháng.
+            Các Box đã thêm trước khi bật tính năng đếm lượt QA chưa có <code>qa_date</code>.
+            Nếu dự án nào bạn đã QA trong tháng đang chọn ở trên, hãy bấm nút <b>Gán vào tháng này</b> để ghi nhận Lần 1 vào bảng lương tháng.
           </p>
           <div id="qaMissingDateList" class="qa-backfill-list"></div>
         </div>
