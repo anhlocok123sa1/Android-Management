@@ -278,6 +278,333 @@ function shouldAutoStampQaDate(projectName, iotId) {
   return hasValidIotId(iotId);
 }
 
+var QA_LOGS_HEADERS = [
+  "log_id", "qa_date", "qa_month", "timestamp",
+  "anydesk_id", "mac", "iot_id", "project",
+  "result", "qa_round", "source", "notes"
+];
+
+function generateQaLogId() {
+  return "QA_" + new Date().getTime() + "_" + Math.floor(Math.random() * 10000);
+}
+
+/**
+ * Lấy hoặc tạo Sheet "QA_Logs" (nhật ký từng lượt QA dùng để tính lương theo lượt).
+ */
+function getOrCreateQaLogsSheet() {
+  var ss = getSpreadsheet();
+  var sheet = ss.getSheetByName("QA_Logs");
+  if (!sheet) {
+    sheet = ss.insertSheet("QA_Logs");
+    try {
+      if (typeof sheet.setTabColor === "function") sheet.setTabColor("#0EA5E9");
+    } catch (e) {}
+  }
+  ensureHeaders(sheet, QA_LOGS_HEADERS);
+  return sheet;
+}
+
+/**
+ * Nếu QA_Logs đang hoàn toàn trống (lần đầu nâng cấp lên hệ thống đếm theo lượt),
+ * tự động tạo Lần 1 từ các Box đã có qa_date hợp lệ trên bảng Devices để không bị hụt số liệu cũ.
+ */
+var QA_LOGS_BOOTSTRAPPED_PROP = "SGL_QA_LOGS_BOOTSTRAPPED_V1";
+
+function bootstrapQaLogsFromDevicesIfEmpty(qaSheet) {
+  var props = null;
+  try {
+    props = PropertiesService.getScriptProperties();
+    if (props.getProperty(QA_LOGS_BOOTSTRAPPED_PROP) === "1") return 0;
+  } catch (e) {}
+
+  qaSheet = qaSheet || getOrCreateQaLogsSheet();
+  if (qaSheet.getLastRow() > 1) {
+    try { if (props) props.setProperty(QA_LOGS_BOOTSTRAPPED_PROP, "1"); } catch (e) {}
+    return 0;
+  }
+
+  var devicesSheet = null;
+  try {
+    devicesSheet = getSheet("Devices");
+  } catch (e) {
+    return 0;
+  }
+  var devRows = getSheetRowsAsObjects(devicesSheet);
+  if (!devRows || devRows.length === 0) {
+    try { if (props) props.setProperty(QA_LOGS_BOOTSTRAPPED_PROP, "1"); } catch (e) {}
+    return 0;
+  }
+
+  var headers = getSheetHeaders(qaSheet);
+  var nowIso = new Date().toISOString();
+  var batchRows = [];
+  var seenKey = {};
+
+  for (var i = 0; i < devRows.length; i++) {
+    var d = devRows[i];
+    var proj = String(d.project || "").trim();
+    var iotId = String(d.iot_id || "").trim();
+    var qaDate = normalizeQaDateValue(d.qa_date);
+    if (!qaDate || !shouldAutoStampQaDate(proj, iotId)) continue;
+
+    var cleanAd = normalizeAnydeskId(d.anydesk_id);
+    var cleanMac = String(d.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+    var dedupeKey = cleanAd || cleanMac;
+    if (!dedupeKey || seenKey[dedupeKey]) continue;
+    seenKey[dedupeKey] = true;
+
+    var rec = {
+      log_id: "QA_BOOT_" + (i + 1) + "_" + new Date().getTime(),
+      qa_date: qaDate,
+      qa_month: qaDate.slice(0, 7),
+      timestamp: nowIso,
+      anydesk_id: cleanAd,
+      mac: cleanMac,
+      iot_id: iotId,
+      project: proj,
+      result: isErrorProjectName(proj) ? "ERROR" : "PASS",
+      qa_round: 1,
+      source: "bootstrap",
+      notes: String(d.notes || "").trim()
+    };
+    var arr = [];
+    for (var h = 0; h < headers.length; h++) {
+      var hk = headers[h].toLowerCase();
+      arr.push(rec[hk] !== undefined ? rec[hk] : "");
+    }
+    batchRows.push(arr);
+  }
+
+  if (batchRows.length > 0) {
+    qaSheet.getRange(2, 1, batchRows.length, headers.length).setValues(batchRows);
+  }
+  try { if (props) props.setProperty(QA_LOGS_BOOTSTRAPPED_PROP, "1"); } catch (e) {}
+  return batchRows.length;
+}
+
+/**
+ * Đọc toàn bộ danh sách lượt QA từ Sheet QA_Logs dưới dạng mảng Object chuẩn hóa.
+ */
+function getAllQaLogsObjects() {
+  var qaSheet = getOrCreateQaLogsSheet();
+  bootstrapQaLogsFromDevicesIfEmpty(qaSheet);
+  var raw = getSheetRowsAsObjects(qaSheet);
+  var logs = [];
+  for (var i = 0; i < raw.length; i++) {
+    var r = raw[i];
+    var qDate = normalizeQaDateValue(r.qa_date);
+    var qMonth = String(r.qa_month || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(qMonth) && qDate) qMonth = qDate.slice(0, 7);
+    var resVal = String(r.result || "").trim().toUpperCase();
+    if (resVal !== "ERROR" && resVal !== "PASS") {
+      resVal = isErrorProjectName(r.project) ? "ERROR" : "PASS";
+    }
+    var rnd = parseInt(r.qa_round || "1", 10);
+    if (isNaN(rnd) || rnd < 1) rnd = 1;
+    logs.push({
+      log_id: String(r.log_id || ""),
+      qa_date: qDate,
+      qa_month: qMonth,
+      timestamp: String(r.timestamp || ""),
+      anydesk_id: normalizeAnydeskId(r.anydesk_id),
+      mac: String(r.mac || "").trim().replace(/[:\-]/g, "").toUpperCase(),
+      iot_id: String(r.iot_id || "").trim(),
+      project: String(r.project || "").trim(),
+      result: resVal,
+      qa_round: rnd,
+      source: String(r.source || ""),
+      notes: String(r.notes || "")
+    });
+  }
+  return logs;
+}
+
+/**
+ * State Machine ghi nhận 1 lượt QA vào Sheet QA_Logs (phục vụ tính lương theo lượt):
+ * - Chưa có log -> ghi Lần 1 (PASS hoặc ERROR).
+ * - Lần gần nhất là PASS:
+ *   + Chuyển sang Dự án lỗi cùng tháng -> đổi dòng gần nhất thành ERROR (không tính oan thành 2 lượt trong cùng 1 lần test).
+ *   + Chuyển sang Dự án lỗi ở tháng mới (bảo hành quay lại) -> ghi Lần N+1 ERROR ở tháng mới (không đụng tháng cũ).
+ *   + Thao tác lại trên Dự án thường -> không cộng trùng, chỉ cập nhật project/iot/mac nếu cùng tháng.
+ * - Lần gần nhất là ERROR (đã trả lắp ráp sửa):
+ *   + Thêm Box Lẻ / Gán Dự Án vào Dự án thường -> ghi Lần N+1 PASS!
+ *   + Thêm Box Lẻ thẳng vào Dự án lỗi (cách lần trước > 5 phút hoặc khác ngày) -> ghi Lần N+1 ERROR!
+ */
+function recordQaEventIfNeeded(opts) {
+  opts = opts || {};
+  var proj = String(opts.project || "").trim();
+  var iotId = String(opts.iot_id || "").trim();
+  if (!shouldAutoStampQaDate(proj, iotId)) {
+    return { action: "skipped_ineligible", qa_round: 0 };
+  }
+
+  var qaSheet = getOrCreateQaLogsSheet();
+  bootstrapQaLogsFromDevicesIfEmpty(qaSheet);
+  var headers = getSheetHeaders(qaSheet);
+
+  var colLogId = headers.indexOf("log_id");
+  var colDate = headers.indexOf("qa_date");
+  var colMonth = headers.indexOf("qa_month");
+  var colTs = headers.indexOf("timestamp");
+  var colAd = headers.indexOf("anydesk_id");
+  var colMac = headers.indexOf("mac");
+  var colIot = headers.indexOf("iot_id");
+  var colProj = headers.indexOf("project");
+  var colRes = headers.indexOf("result");
+  var colRound = headers.indexOf("qa_round");
+  var colSrc = headers.indexOf("source");
+  var colNotes = headers.indexOf("notes");
+
+  var cleanAd = normalizeAnydeskId(opts.anydesk_id);
+  var cleanMac = String(opts.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+  var hasRealMac = !!(cleanMac && !isPlaceholderMac(cleanMac));
+  var targetResult = isErrorProjectName(proj) ? "ERROR" : "PASS";
+  var eventDate = normalizeQaDateValue(opts.qa_date) || getVietnamDateString();
+  var eventMonth = eventDate.slice(0, 7);
+  var nowMs = new Date().getTime();
+  var nowIso = new Date(nowMs).toISOString();
+  var srcTag = String(opts.source || "register_device");
+  var notesStr = String(opts.notes || "").trim();
+
+  var lastRow = qaSheet.getLastRow();
+  var existingCount = 0;
+  var lastMatchRowIdx = -1;
+  var lastMatchRow = null;
+
+  if (lastRow > 1) {
+    var vals = qaSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+    for (var i = 0; i < vals.length; i++) {
+      var rAd = colAd !== -1 ? normalizeAnydeskId(vals[i][colAd]) : "";
+      var rMac = colMac !== -1 ? String(vals[i][colMac] || "").trim().replace(/[:\-]/g, "").toUpperCase() : "";
+      var isSameBox = false;
+      if (cleanAd && rAd && rAd === cleanAd) {
+        isSameBox = true;
+      } else if (hasRealMac && rMac && rMac === cleanMac) {
+        isSameBox = true;
+      } else if (!cleanAd && cleanMac && rMac && rMac === cleanMac) {
+        isSameBox = true;
+      }
+      if (isSameBox) {
+        existingCount++;
+        lastMatchRowIdx = i + 2;
+        lastMatchRow = vals[i];
+      }
+    }
+  }
+
+  function appendNewQaRow(roundNum) {
+    var logId = generateQaLogId();
+    var rec = {
+      log_id: logId,
+      qa_date: eventDate,
+      qa_month: eventMonth,
+      timestamp: nowIso,
+      anydesk_id: cleanAd,
+      mac: cleanMac,
+      iot_id: iotId,
+      project: proj,
+      result: targetResult,
+      qa_round: roundNum,
+      source: srcTag,
+      notes: notesStr
+    };
+    var rowArr = [];
+    for (var h = 0; h < headers.length; h++) {
+      var hk = headers[h].toLowerCase();
+      rowArr.push(rec[hk] !== undefined ? rec[hk] : "");
+    }
+    qaSheet.appendRow(rowArr);
+    return {
+      action: "created",
+      log_id: logId,
+      qa_date: eventDate,
+      qa_month: eventMonth,
+      result: targetResult,
+      qa_round: roundNum
+    };
+  }
+
+  // Trường hợp 1: Chưa có lượt QA nào -> tạo Lần 1
+  if (existingCount === 0 || !lastMatchRow) {
+    return appendNewQaRow(1);
+  }
+
+  var lastRes = colRes !== -1 ? String(lastMatchRow[colRes] || "").trim().toUpperCase() : "PASS";
+  var lastDate = colDate !== -1 ? normalizeQaDateValue(lastMatchRow[colDate]) : "";
+  var lastMonth = colMonth !== -1 ? String(lastMatchRow[colMonth] || "").trim() : (lastDate ? lastDate.slice(0, 7) : "");
+  if (!/^\d{4}-\d{2}$/.test(lastMonth) && lastDate) lastMonth = lastDate.slice(0, 7);
+  var lastRound = colRound !== -1 ? (parseInt(lastMatchRow[colRound] || existingCount, 10) || existingCount) : existingCount;
+  var lastTsStr = colTs !== -1 ? String(lastMatchRow[colTs] || "").trim() : "";
+  var lastTsMs = lastTsStr ? new Date(lastTsStr).getTime() : 0;
+
+  // Trường hợp 2: Lần gần nhất đang là PASS
+  if (lastRes === "PASS") {
+    if (targetResult === "ERROR") {
+      if (lastMonth === eventMonth) {
+        // Cùng tháng: vừa thêm vào dự án thường rồi test ra lỗi -> đổi lượt PASS đó sang ERROR (vẫn là 1 lượt, không tính oan 2 lượt)
+        var flippedRow = lastMatchRow.slice();
+        if (colRes !== -1) flippedRow[colRes] = "ERROR";
+        if (colProj !== -1) flippedRow[colProj] = proj;
+        if (colAd !== -1 && cleanAd) flippedRow[colAd] = cleanAd;
+        if (colMac !== -1 && hasRealMac) flippedRow[colMac] = cleanMac;
+        if (colIot !== -1 && hasValidIotId(iotId)) flippedRow[colIot] = iotId;
+        if (colNotes !== -1 && notesStr) flippedRow[colNotes] = notesStr;
+        qaSheet.getRange(lastMatchRowIdx, 1, 1, headers.length).setValues([flippedRow]);
+        return {
+          action: "flipped_pass_to_error",
+          log_id: colLogId !== -1 ? String(flippedRow[colLogId] || "") : "",
+          qa_date: lastDate || eventDate,
+          qa_month: lastMonth || eventMonth,
+          result: "ERROR",
+          qa_round: lastRound
+        };
+      } else {
+        // Khác tháng (bảo hành quay lại ở tháng mới) -> giữ nguyên tháng cũ, ghi lượt mới ở tháng hiện tại
+        return appendNewQaRow(existingCount + 1);
+      }
+    } else {
+      // Đang PASS -> vẫn thao tác trên Dự án thường (sửa thông tin hoặc đổi tên dự án) -> KHÔNG cộng trùng lượt
+      if (lastMonth === eventMonth) {
+        var updatedPass = lastMatchRow.slice();
+        if (colProj !== -1 && proj) updatedPass[colProj] = proj;
+        if (colAd !== -1 && cleanAd) updatedPass[colAd] = cleanAd;
+        if (colMac !== -1 && hasRealMac) updatedPass[colMac] = cleanMac;
+        if (colIot !== -1 && hasValidIotId(iotId)) updatedPass[colIot] = iotId;
+        if (colNotes !== -1 && notesStr) updatedPass[colNotes] = notesStr;
+        qaSheet.getRange(lastMatchRowIdx, 1, 1, headers.length).setValues([updatedPass]);
+      }
+      return {
+        action: "updated_existing_pass",
+        log_id: colLogId !== -1 ? String(lastMatchRow[colLogId] || "") : "",
+        qa_date: lastDate || eventDate,
+        qa_month: lastMonth || eventMonth,
+        result: "PASS",
+        qa_round: lastRound
+      };
+    }
+  }
+
+  // Trường hợp 3: Lần gần nhất đang là ERROR (đã trả về lắp ráp sửa)
+  if (targetResult === "PASS") {
+    // Sửa xong quay lại QA và đạt -> TỰ ĐỘNG CỘNG THÊM +1 LƯỢT QA (Lần N+1 · PASS)!
+    return appendNewQaRow(existingCount + 1);
+  } else {
+    // Sửa xong bấm Thêm Box Lẻ thẳng vào Dự án lỗi (vẫn lỗi tiếp) -> cộng lượt mới nếu khác ngày hoặc cách > 5 phút
+    var isDistinctRetest = srcTag === "register_device" && (lastDate !== eventDate || (lastTsMs > 0 && (nowMs - lastTsMs) > 5 * 60 * 1000));
+    if (isDistinctRetest) {
+      return appendNewQaRow(existingCount + 1);
+    }
+    return {
+      action: "skipped_duplicate_error",
+      log_id: colLogId !== -1 ? String(lastMatchRow[colLogId] || "") : "",
+      qa_date: lastDate || eventDate,
+      qa_month: lastMonth || eventMonth,
+      result: "ERROR",
+      qa_round: lastRound
+    };
+  }
+}
+
 /**
  * Chuẩn hóa mã AnyDesk (loại bỏ dấu cách, gạch ngang).
  */
@@ -320,6 +647,7 @@ function ingestProjectSheetsToMaster() {
     "tasks": true,
     "templates": true,
     "heartbeat": true,
+    "qa_logs": true,
     "dashboard": true,
     "dashboard - tổng quan": true,
     "final - tất cả dự án": true,
@@ -982,6 +1310,8 @@ function routeAction(action, params) {
     "assign_project": true,
     "update_iot_id": true,
     "set_qa_date": true,
+    "get_qa_logs": true,
+    "delete_qa_log": true,
     "create_task": true,
     "save_template": true,
     "batch_import_devices": true,
@@ -1026,6 +1356,10 @@ function routeAction(action, params) {
       return handleAssignProject(params);
     case "set_qa_date":
       return handleSetQaDate(params);
+    case "get_qa_logs":
+      return handleGetQaLogs(params);
+    case "delete_qa_log":
+      return handleDeleteQaLog(params);
     case "create_task":
       return handleCreateTask(params);
     case "save_template":
@@ -1795,6 +2129,9 @@ function handleRegisterDevice(params) {
     // KHÔNG quét toàn bộ tab dự án (ingestProjectSheetsToMaster) hay flush 2000+ heartbeat trong luồng thêm 1 Box lẻ.
     // upsertDeviceByMacOrAnydesk đã tự đọc trực tiếp RAM Cache (hbad_/hb_) của chính Box này trong ~5ms!
     var devicesSheet = getSheet("Devices");
+    if (isAdmin) {
+      try { bootstrapQaLogsFromDevicesIfEmpty(); } catch (bootErr) {}
+    }
     var nowIso = new Date().toISOString();
     var isPlaceholder = isPlaceholderMac(mac);
 
@@ -1819,7 +2156,34 @@ function handleRegisterDevice(params) {
     }
 
     var upsertRes = upsertDeviceByMacOrAnydesk(devicesSheet, mac, anydeskId, deviceData);
-    // Commit chắc chắn dữ liệu bảng Devices trước khi chạy các đồng bộ phụ để tránh lỗi flush cuối request gây CORS error
+    // Ghi nhận lượt QA vào Sheet QA_Logs (phục vụ tính lương theo lượt, tự nhận diện box lỗi sửa xong QA lại!)
+    var qaEventInfo = null;
+    if (isAdmin) {
+      try {
+        qaEventInfo = recordQaEventIfNeeded({
+          anydesk_id: upsertRes.anydesk_id || anydeskId,
+          mac: upsertRes.mac,
+          iot_id: upsertRes.iot_id || "",
+          project: upsertRes.project || "",
+          qa_date: params.qa_date ? normalizeQaDateValue(params.qa_date) : "",
+          source: "register_device",
+          notes: upsertRes.notes || ""
+        });
+        // Nếu vừa tạo lượt QA mới (VD: Lần 2 sau khi sửa box lỗi), cập nhật qa_date mới nhất trên Devices
+        if (qaEventInfo && qaEventInfo.action === "created" && qaEventInfo.qa_date && upsertRes.row > 1) {
+          var devHeadersNow = getSheetHeaders(devicesSheet);
+          var qaIdxNow = devHeadersNow.indexOf("qa_date");
+          if (qaIdxNow !== -1) {
+            devicesSheet.getRange(upsertRes.row, qaIdxNow + 1).setValue(qaEventInfo.qa_date);
+            upsertRes.qa_date = qaEventInfo.qa_date;
+          }
+        }
+      } catch (qaErr) {
+        Logger.log("recordQaEventIfNeeded error in register_device: " + qaErr.message);
+      }
+    }
+
+    // Commit chắc chắn dữ liệu bảng Devices & QA_Logs trước khi chạy các đồng bộ phụ để tránh lỗi flush cuối request gây CORS error
     try {
       SpreadsheetApp.flush();
     } catch (primaryFlushErr) {
@@ -1875,6 +2239,7 @@ function handleRegisterDevice(params) {
       imei_sim: upsertRes.imei_sim || "",
       notes: upsertRes.notes || "",
       qa_date: upsertRes.qa_date || "",
+      qa_event: qaEventInfo,
       device_status: upsertRes.status || (isPlaceholderMac(upsertRes.mac) ? "offline" : "online"),
       last_seen: upsertRes.last_seen || "",
       external_sync: extSyncInfo
@@ -1981,10 +2346,23 @@ function handleUpdateIotId(params) {
         }
       }
 
-      // Nếu Box đã nằm trong một Dự án và vừa được bổ sung Mã IoT nhưng chưa có ngày QA -> tự đóng dấu ngày QA hôm nay
+      // Nếu Box đã nằm trong một Dự án và vừa được bổ sung Mã IoT nhưng chưa có ngày QA -> tự đóng dấu ngày QA hôm nay & ghi QA_Logs
       if (qaDateColIdx !== -1 && !finalQaDate && shouldAutoStampQaDate(currentProjInRow, newIotId)) {
         finalQaDate = getVietnamDateString();
         devicesSheet.getRange(targetRowIdx, qaDateColIdx + 1).setValue(finalQaDate);
+      }
+      try {
+        recordQaEventIfNeeded({
+          anydesk_id: anydeskId || currentAdInRow,
+          mac: currentMacInRow || mac,
+          iot_id: newIotId,
+          project: currentProjInRow,
+          qa_date: finalQaDate || "",
+          source: "update_iot_id",
+          notes: ""
+        });
+      } catch (qaIotErr) {
+        Logger.log("recordQaEventIfNeeded error in handleUpdateIotId: " + qaIotErr.message);
       }
     } else {
       // Nếu chưa có dòng nào, tự động thêm mới với AnyDesk / MAC và Mã IoT này
@@ -2105,12 +2483,15 @@ function handleAssignProject(params) {
 
   try {
     var devicesSheet = getSheet("Devices");
+    try { bootstrapQaLogsFromDevicesIfEmpty(); } catch (bootErr) {}
     ensureHeaders(devicesSheet, DEVICES_REQUIRED_HEADERS);
     var headers = getSheetHeaders(devicesSheet);
     var macColIdx = headers.indexOf("mac");
+    var adColIdx = headers.indexOf("anydesk_id");
     var projColIdx = headers.indexOf("project");
     var softColIdx = headers.indexOf("software");
     var iotColIdx = headers.indexOf("iot_id");
+    var notesColIdx = headers.indexOf("notes");
     var qaDateColIdx = headers.indexOf("qa_date");
 
     if (macColIdx === -1 || projColIdx === -1) {
@@ -2120,6 +2501,7 @@ function handleAssignProject(params) {
     var lastRow = devicesSheet.getLastRow();
     var updatedCount = 0;
     var qaStampedCount = 0;
+    var qaEventsRecorded = 0;
     var todayStr = getVietnamDateString();
 
     if (lastRow > 1) {
@@ -2138,11 +2520,32 @@ function handleAssignProject(params) {
           if (softColIdx !== -1 && software) {
             devicesSheet.getRange(rowNum, softColIdx + 1).setValue(software);
           }
+          var rowAd = adColIdx !== -1 ? normalizeAnydeskId(values[i][adColIdx]) : "";
+          var rowIot = iotColIdx !== -1 ? String(values[i][iotColIdx] || "").trim() : "";
+          var rowNote = notesColIdx !== -1 ? String(values[i][notesColIdx] || "").trim() : "";
+          var curQa = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
+
+          var evRes = null;
+          try {
+            evRes = recordQaEventIfNeeded({
+              anydesk_id: rowAd,
+              mac: String(values[i][macColIdx] || "").trim().toUpperCase(),
+              iot_id: rowIot,
+              project: projectName,
+              qa_date: todayStr,
+              source: "assign_project",
+              notes: rowNote
+            });
+            if (evRes && (evRes.action === "created" || evRes.action === "flipped_pass_to_error")) {
+              qaEventsRecorded++;
+            }
+          } catch (qaAssErr) {
+            Logger.log("recordQaEventIfNeeded error in assign_project: " + qaAssErr.message);
+          }
+
           if (qaDateColIdx !== -1) {
-            var curQa = normalizeQaDateValue(values[i][qaDateColIdx]);
-            var rowIot = iotColIdx !== -1 ? String(values[i][iotColIdx] || "").trim() : "";
-            // Chỉ tự động đóng dấu qa_date nếu chưa có (giữ nguyên qa_date cũ khi chuyển Box sang dự án lỗi)
-            if (!curQa && shouldAutoStampQaDate(projectName, rowIot)) {
+            // Nếu chưa có qa_date hoặc vừa tạo lượt QA mới (VD: chuyển từ Dự án lỗi sang Dự án thường sau khi sửa) -> cập nhật ngày QA
+            if ((!curQa && shouldAutoStampQaDate(projectName, rowIot)) || (evRes && evRes.action === "created" && evRes.qa_date)) {
               devicesSheet.getRange(rowNum, qaDateColIdx + 1).setValue(todayStr);
               qaStampedCount++;
             }
@@ -2163,6 +2566,7 @@ function handleAssignProject(params) {
       status: "ok",
       updated_count: updatedCount,
       qa_stamped_count: qaStampedCount,
+      qa_events_recorded: qaEventsRecorded,
       project: projectName,
       software: software
     };
@@ -2214,8 +2618,10 @@ function handleSetQaDate(params) {
     ensureHeaders(devicesSheet, DEVICES_REQUIRED_HEADERS);
     var headers = getSheetHeaders(devicesSheet);
     var macColIdx = headers.indexOf("mac");
+    var adColIdx = headers.indexOf("anydesk_id");
     var projColIdx = headers.indexOf("project");
     var iotColIdx = headers.indexOf("iot_id");
+    var notesColIdx = headers.indexOf("notes");
     var qaDateColIdx = headers.indexOf("qa_date");
 
     if (qaDateColIdx === -1) {
@@ -2224,6 +2630,7 @@ function handleSetQaDate(params) {
 
     var lastRow = devicesSheet.getLastRow();
     var updatedCount = 0;
+    var backfilledForLogs = [];
 
     if (lastRow > 1) {
       var values = devicesSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
@@ -2254,6 +2661,15 @@ function handleSetQaDate(params) {
         if (matched && (!onlyMissing || !curQa)) {
           qaColValues.push([qaDate]);
           updatedCount++;
+          if (qaDate) {
+            backfilledForLogs.push({
+              anydesk_id: adColIdx !== -1 ? normalizeAnydeskId(values[i][adColIdx]) : "",
+              mac: String(values[i][macColIdx] || "").trim().toUpperCase(),
+              iot_id: rowIot,
+              project: rowProj,
+              notes: notesColIdx !== -1 ? String(values[i][notesColIdx] || "").trim() : ""
+            });
+          }
         } else {
           qaColValues.push([values[i][qaDateColIdx]]);
         }
@@ -2261,6 +2677,56 @@ function handleSetQaDate(params) {
 
       if (updatedCount > 0) {
         devicesSheet.getRange(2, qaDateColIdx + 1, qaColValues.length, 1).setValues(qaColValues);
+        // Ghi gộp các lượt backfill vào QA_Logs (chỉ cho những box chưa có log)
+        if (backfilledForLogs.length > 0) {
+          try {
+            var qaSheet = getOrCreateQaLogsSheet();
+            bootstrapQaLogsFromDevicesIfEmpty(qaSheet);
+            var existingLogs = getAllQaLogsObjects();
+            var loggedKeys = {};
+            for (var el = 0; el < existingLogs.length; el++) {
+              if (existingLogs[el].anydesk_id) loggedKeys["ad:" + existingLogs[el].anydesk_id] = true;
+              if (existingLogs[el].mac && !isPlaceholderMac(existingLogs[el].mac)) loggedKeys["mac:" + existingLogs[el].mac] = true;
+            }
+            var qaHdrs = getSheetHeaders(qaSheet);
+            var nowIso = new Date().toISOString();
+            var toAppend = [];
+            for (var bf = 0; bf < backfilledForLogs.length; bf++) {
+              var bItem = backfilledForLogs[bf];
+              if ((bItem.anydesk_id && loggedKeys["ad:" + bItem.anydesk_id]) ||
+                  (bItem.mac && !isPlaceholderMac(bItem.mac) && loggedKeys["mac:" + bItem.mac])) {
+                continue;
+              }
+              if (bItem.anydesk_id) loggedKeys["ad:" + bItem.anydesk_id] = true;
+              if (bItem.mac && !isPlaceholderMac(bItem.mac)) loggedKeys["mac:" + bItem.mac] = true;
+              var rec = {
+                log_id: generateQaLogId() + "_" + bf,
+                qa_date: qaDate,
+                qa_month: qaDate.slice(0, 7),
+                timestamp: nowIso,
+                anydesk_id: bItem.anydesk_id,
+                mac: bItem.mac,
+                iot_id: bItem.iot_id,
+                project: bItem.project,
+                result: isErrorProjectName(bItem.project) ? "ERROR" : "PASS",
+                qa_round: 1,
+                source: "backfill",
+                notes: bItem.notes
+              };
+              var arr = [];
+              for (var qh = 0; qh < qaHdrs.length; qh++) {
+                var qk = qaHdrs[qh].toLowerCase();
+                arr.push(rec[qk] !== undefined ? rec[qk] : "");
+              }
+              toAppend.push(arr);
+            }
+            if (toAppend.length > 0) {
+              qaSheet.getRange(qaSheet.getLastRow() + 1, 1, toAppend.length, qaHdrs.length).setValues(toAppend);
+            }
+          } catch (bfLogErr) {
+            Logger.log("backfill QA_Logs error in handleSetQaDate: " + bfLogErr.message);
+          }
+        }
         SpreadsheetApp.flush();
         try {
           updateDashboardSheet();
@@ -2276,6 +2742,85 @@ function handleSetQaDate(params) {
       updated_count: updatedCount,
       qa_date: qaDate,
       project: targetProject
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * GET action=get_qa_logs
+ * Trả về danh sách nhật ký lượt QA (QA_Logs) dùng cho thống kê tính lương theo lượt.
+ */
+function handleGetQaLogs(params) {
+  var logs = getAllQaLogsObjects();
+  var filterMonth = params && params.month ? String(params.month).trim() : "";
+  if (filterMonth && /^\d{4}-\d{2}$/.test(filterMonth)) {
+    logs = logs.filter(function(l) { return l.qa_month === filterMonth; });
+  }
+  return {
+    status: "ok",
+    logs: logs
+  };
+}
+
+/**
+ * POST action=delete_qa_log
+ * Cho phép Quản trị viên xóa 1 dòng nhật ký QA nếu lỡ thao tác nhầm.
+ */
+function handleDeleteQaLog(params) {
+  var logId = params && params.log_id ? String(params.log_id).trim() : "";
+  if (!logId) {
+    return errorResponse("Thiếu tham số log_id cần xóa.");
+  }
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (e) {
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
+  }
+
+  try {
+    var qaSheet = getOrCreateQaLogsSheet();
+    var headers = getSheetHeaders(qaSheet);
+    var idIdx = headers.indexOf("log_id");
+    if (idIdx === -1) return errorResponse("Sheet QA_Logs thiếu cột log_id.");
+
+    var lastRow = qaSheet.getLastRow();
+    var foundRow = -1;
+    if (lastRow > 1) {
+      var vals = qaSheet.getRange(2, idIdx + 1, lastRow - 1, 1).getValues();
+      for (var i = 0; i < vals.length; i++) {
+        if (String(vals[i][0] || "").trim() === logId) {
+          foundRow = i + 2;
+          break;
+        }
+      }
+    }
+    if (foundRow === -1) {
+      return errorResponse("Không tìm thấy dòng QA log cần xóa: " + logId);
+    }
+
+    qaSheet.deleteRow(foundRow);
+    SpreadsheetApp.flush();
+
+    try {
+      updateDashboardSheet();
+      SpreadsheetApp.flush();
+    } catch (dashErr) {
+      Logger.log("updateDashboardSheet error in handleDeleteQaLog: " + dashErr.message);
+    }
+
+    return {
+      status: "ok",
+      deleted_log_id: logId,
+      message: "Đã xóa lượt QA khỏi bảng nhật ký thành công."
     };
   } finally {
     lock.releaseLock();
@@ -2644,6 +3189,10 @@ function setupSheets() {
     {
       name: "Heartbeat",
       headers: ["mac", "timestamp", "ram_mb", "storage_mb", "current_task", "app_version", "ip"]
+    },
+    {
+      name: "QA_Logs",
+      headers: QA_LOGS_HEADERS
     }
   ];
 
@@ -3076,6 +3625,7 @@ function syncProjectSheets(options) {
       "tasks": true,
       "templates": true,
       "heartbeat": true,
+      "qa_logs": true,
       "dashboard": true,
       "dashboard - tổng quan": true,
       "final - tất cả dự án": true,
@@ -3309,7 +3859,7 @@ function updateDashboardSheet(preloadedRows, options) {
     }
   }
 
-  // Tổng hợp dữ liệu
+  // Tổng hợp dữ liệu thiết bị
   var totalDevices = rows.length;
   var cntOnline = 0;
   var cntSlow = 0;
@@ -3317,18 +3867,22 @@ function updateDashboardSheet(preloadedRows, options) {
   var cntPendingMac = 0;
   var cntMissingQaDate = 0;
 
-  var qaCurMonthTotal = 0;
+  var qaCurMonthTotal = 0;   // Tổng LƯỢT QA tháng hiện tại (tính lương)
   var qaCurMonthPass = 0;
   var qaCurMonthError = 0;
+  var qaCurMonthRetest = 0;  // Số lượt QA lại (Lần 2+)
+  var qaCurUniqueBoxMap = {};
 
   var projStats = {};     // project -> { project, isError, isKho, total, online, slow, offline, hasIot, pendingMac, qaMonthCount }
-  var qaCurProjStats = {}; // project -> { project, isError, count, realMac, pendingMac, latestDate, softCounts }
-  var monthlyStats = {};   // YYYY-MM -> { monthKey, total, pass, error, projCounts }
+  var qaCurProjStats = {}; // project -> { project, isError, count, passCount, errorCount, retestCount, uniqueBoxes, latestDate }
+  var monthlyStats = {};   // YYYY-MM -> { monthKey, total, pass, error, retest, uniqueBoxes, projCounts }
   var softStats = {};      // software -> { software, total, online, slow, offline, hasIot, pendingMac, qaMonthCount }
+  var softByBoxKey = {};
 
   for (var i = 0; i < rows.length; i++) {
     var d = rows[i];
     var mac = String(d.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+    var adClean = normalizeAnydeskId(d.anydesk_id);
     var proj = String(d.project || "").trim() || "Kho thiết bị";
     var soft = String(d.software || "").trim() || "Radio 3.6";
     var iotId = String(d.iot_id || "").trim();
@@ -3338,6 +3892,9 @@ function updateDashboardSheet(preloadedRows, options) {
     var isKho = proj.toLowerCase() === "kho thiết bị";
     var hasIot = hasValidIotId(iotId);
     var qaEligible = shouldAutoStampQaDate(proj, iotId);
+
+    if (adClean) softByBoxKey["ad:" + adClean] = soft;
+    if (mac && !isPending) softByBoxKey["mac:" + mac] = soft;
 
     // Đánh giá trạng thái giống Web Dashboard (<=8p Online, <=12p Chậm, >12p Offline)
     var stTag = "offline";
@@ -3385,43 +3942,69 @@ function updateDashboardSheet(preloadedRows, options) {
     if (hasIot) ssItem.hasIot++;
     if (isPending) ssItem.pendingMac++;
 
-    if (qaEligible) {
-      if (!qaDate) {
-        cntMissingQaDate++;
-      } else {
-        var mKey = qaDate.slice(0, 7);
-        if (!monthlyStats[mKey]) {
-          monthlyStats[mKey] = { monthKey: mKey, total: 0, pass: 0, error: 0, projCounts: {} };
-        }
-        var ms = monthlyStats[mKey];
-        ms.total++;
-        if (isErrProj) ms.error++;
-        else ms.pass++;
-        ms.projCounts[proj] = (ms.projCounts[proj] || 0) + 1;
-
-        if (mKey === curMonthKey) {
-          qaCurMonthTotal++;
-          if (isErrProj) qaCurMonthError++;
-          else qaCurMonthPass++;
-          ps.qaMonthCount++;
-          ssItem.qaMonthCount++;
-
-          if (!qaCurProjStats[proj]) {
-            qaCurProjStats[proj] = {
-              project: proj, isError: isErrProj, count: 0,
-              realMac: 0, pendingMac: 0, latestDate: "", softCounts: {}
-            };
-          }
-          var qcp = qaCurProjStats[proj];
-          qcp.count++;
-          if (isPending) qcp.pendingMac++;
-          else qcp.realMac++;
-          if (!qcp.latestDate || qaDate > qcp.latestDate) qcp.latestDate = qaDate;
-          qcp.softCounts[soft] = (qcp.softCounts[soft] || 0) + 1;
-        }
-      }
+    if (qaEligible && !qaDate) {
+      cntMissingQaDate++;
     }
   }
+
+  // Tổng hợp LƯỢT QA (tính lương) từ Sheet QA_Logs (tự động bootstrap từ Devices nếu trống)
+  var qaLogs = [];
+  try {
+    qaLogs = getAllQaLogsObjects();
+  } catch (qlErr) {
+    Logger.log("getAllQaLogsObjects error in updateDashboardSheet: " + qlErr.message);
+  }
+
+  for (var li = 0; li < qaLogs.length; li++) {
+    var log = qaLogs[li];
+    if (!log.qa_month || !/^\d{4}-\d{2}$/.test(log.qa_month)) continue;
+    var lMonth = log.qa_month;
+    var lProj = String(log.project || "").trim() || "Khác";
+    var lIsErr = log.result === "ERROR" || isErrorProjectName(lProj);
+    var lRound = log.qa_round || 1;
+    var lBoxKey = log.anydesk_id || log.mac || log.log_id;
+
+    if (!monthlyStats[lMonth]) {
+      monthlyStats[lMonth] = {
+        monthKey: lMonth, total: 0, pass: 0, error: 0, retest: 0,
+        uniqueBoxes: {}, projCounts: {}
+      };
+    }
+    var ms = monthlyStats[lMonth];
+    ms.total++;
+    if (lIsErr) ms.error++;
+    else ms.pass++;
+    if (lRound >= 2) ms.retest++;
+    if (lBoxKey) ms.uniqueBoxes[lBoxKey] = true;
+    ms.projCounts[lProj] = (ms.projCounts[lProj] || 0) + 1;
+
+    if (lMonth === curMonthKey) {
+      qaCurMonthTotal++;
+      if (lIsErr) qaCurMonthError++;
+      else qaCurMonthPass++;
+      if (lRound >= 2) qaCurMonthRetest++;
+      if (lBoxKey) qaCurUniqueBoxMap[lBoxKey] = true;
+
+      if (projStats[lProj]) projStats[lProj].qaMonthCount++;
+      var boxSoft = (log.anydesk_id && softByBoxKey["ad:" + log.anydesk_id]) || (log.mac && softByBoxKey["mac:" + log.mac]) || "";
+      if (boxSoft && softStats[boxSoft]) softStats[boxSoft].qaMonthCount++;
+
+      if (!qaCurProjStats[lProj]) {
+        qaCurProjStats[lProj] = {
+          project: lProj, isError: lIsErr, count: 0, passCount: 0, errorCount: 0,
+          retestCount: 0, uniqueBoxes: {}, latestDate: ""
+        };
+      }
+      var qcp = qaCurProjStats[lProj];
+      qcp.count++;
+      if (lIsErr) qcp.errorCount++;
+      else qcp.passCount++;
+      if (lRound >= 2) qcp.retestCount++;
+      if (lBoxKey) qcp.uniqueBoxes[lBoxKey] = true;
+      if (log.qa_date && (!qcp.latestDate || log.qa_date > qcp.latestDate)) qcp.latestDate = log.qa_date;
+    }
+  }
+  var qaCurMonthUniqueBoxes = Object.keys(qaCurUniqueBoxMap).length;
 
   // Sắp xếp danh sách
   var allProjectsList = Object.keys(projStats).map(function(k) { return projStats[k]; }).sort(function(a, b) {
@@ -3509,24 +4092,24 @@ function updateDashboardSheet(preloadedRows, options) {
   pushBlank();
 
   // --- MỤC 1: KPI TỔNG QUAN ---
-  pushSectionHeader("1. CHỈ SỐ TỔNG QUAN HỆ THỐNG & QA THÁNG " + curMonthVi);
+  pushSectionHeader("1. CHỈ SỐ TỔNG QUAN HỆ THỐNG & LƯỢT QA TÍNH LƯƠNG THÁNG " + curMonthVi);
   pushRow(
     [
       "TỔNG BOX", "ĐANG ONLINE", "MẠNG CHẬM", "ĐANG OFFLINE", "SỐ DỰ ÁN",
-      "TỔNG QA THÁNG " + curMonthVi, "QA ĐẠT THÁNG NÀY", "BOX LỖI THÁNG NÀY", "CHƯA MAC THẬT", "CHƯA NGÀY QA (CŨ)"
+      "TỔNG LƯỢT QA " + curMonthVi, "LƯỢT ĐẠT", "LƯỢT LỖI", "LƯỢT QA LẠI (L2+)", "CHƯA NGÀY QA (CŨ)"
     ],
-    ["#E0F2FE", "#DCFCE7", "#FEF3C7", "#FEE2E2", "#F3E8FF", "#CCFBF1", "#DCFCE7", "#FEE2E2", "#F1F5F9", "#FEF3C7"],
-    ["#0369A1", "#15803D", "#B45309", "#B91C1C", "#6D28D9", "#0F766E", "#15803D", "#B91C1C", "#475569", "#B45309"],
+    ["#E0F2FE", "#DCFCE7", "#FEF3C7", "#FEE2E2", "#F3E8FF", "#CCFBF1", "#DCFCE7", "#FEE2E2", "#EDE9FE", "#FEF3C7"],
+    ["#0369A1", "#15803D", "#B45309", "#B91C1C", "#6D28D9", "#0F766E", "#15803D", "#B91C1C", "#6D28D9", "#B45309"],
     "bold",
     "center"
   );
   var rKpiVal = pushRow(
     [
       totalDevices, cntOnline, cntSlow, cntOffline, allProjectsList.length,
-      qaCurMonthTotal, qaCurMonthPass, qaCurMonthError, cntPendingMac, cntMissingQaDate
+      qaCurMonthTotal, qaCurMonthPass, qaCurMonthError, qaCurMonthRetest, cntMissingQaDate
     ],
-    ["#F0F9FF", "#F0FDF4", "#FFFBEB", "#FEF2F2", "#FAF5FF", "#F0FDFA", "#F0FDF4", "#FEF2F2", "#F8FAFC", "#FFFBEB"],
-    ["#0284C7", "#16A34A", "#D97706", "#DC2626", "#7C3AED", "#0D9488", "#16A34A", "#DC2626", "#334155", "#D97706"],
+    ["#F0F9FF", "#F0FDF4", "#FFFBEB", "#FEF2F2", "#FAF5FF", "#F0FDFA", "#F0FDF4", "#FEF2F2", "#F5F3FF", "#FFFBEB"],
+    ["#0284C7", "#16A34A", "#D97706", "#DC2626", "#7C3AED", "#0D9488", "#16A34A", "#DC2626", "#7C3AED", "#D97706"],
     "bold",
     "center"
   );
@@ -3534,76 +4117,65 @@ function updateDashboardSheet(preloadedRows, options) {
 
   pushBlank();
 
-  // --- MỤC 2: CHI TIẾT QA THÁNG HIỆN TẠI ---
-  pushSectionHeader("2. CHI TIẾT BOX ĐÃ QA TRONG THÁNG " + curMonthVi + " (TÍNH CẢ BOX LỖI)");
+  // --- MỤC 2: CHI TIẾT LƯỢT QA THÁNG HIỆN TẠI (TÍNH LƯƠNG) ---
+  pushSectionHeader("2. CHI TIẾT SỐ LƯỢT QA TRONG THÁNG " + curMonthVi + " (TÍNH LƯƠNG — GỒM CẢ BOX LỖI & QA LẠI)");
   pushRow(
-    ["STT", "DỰ ÁN", "PHÂN LOẠI", "SỐ BOX ĐÃ QA", "TỶ TRỌNG (%)", "CÓ MAC THẬT", "CHƯA MAC", "NGÀY QA GẦN NHẤT", "PHẦN MỀM CHỦ YẾU", "GHI CHÚ"],
+    ["STT", "DỰ ÁN", "PHÂN LOẠI", "SỐ LƯỢT QA", "TỶ TRỌNG (%)", "BOX DUY NHẤT", "LƯỢT QA LẠI (L2+)", "NGÀY QA GẦN NHẤT", "NGUỒN DỮ LIỆU", "GHI CHÚ"],
     "#334155", "#F8FAFC", "bold",
-    ["center", "left", "center", "right", "right", "right", "right", "center", "left", "left"]
+    ["center", "left", "center", "right", "right", "right", "right", "center", "center", "left"]
   );
 
   if (qaCurProjectsList.length === 0) {
-    var rEmptyQa = pushRow(["Chưa có Box nào có ngày QA trong tháng " + curMonthVi + ". (Nếu đã làm từ đầu tháng, vào Web -> Thống Kê QA Tháng -> Gán ngày QA cho dữ liệu cũ)"], "#F8FAFC", "#64748B", "normal", "left");
+    var rEmptyQa = pushRow(["Chưa có lượt QA nào trong tháng " + curMonthVi + ". (Nếu đã làm từ đầu tháng, vào Web -> Thống Kê QA Tháng -> Gán ngày QA cho dữ liệu cũ)"], "#F8FAFC", "#64748B", "normal", "left");
     merges.push({ row: rEmptyQa, col: 1, numCols: COLS });
   } else {
-    var sumCurRealMac = 0;
-    var sumCurPendingMac = 0;
     for (var qi = 0; qi < qaCurProjectsList.length; qi++) {
       var qp = qaCurProjectsList[qi];
-      sumCurRealMac += qp.realMac;
-      sumCurPendingMac += qp.pendingMac;
-      var topSoft = "";
-      var topSoftCnt = -1;
-      for (var sk in qp.softCounts) {
-        if (qp.softCounts[sk] > topSoftCnt) {
-          topSoftCnt = qp.softCounts[sk];
-          topSoft = sk;
-        }
-      }
+      var qpUniqueCnt = Object.keys(qp.uniqueBoxes).length;
       var rowBg = qp.isError ? "#FEF2F2" : (qi % 2 === 1 ? "#F8FAFC" : "#FFFFFF");
       var rowFg = qp.isError ? "#991B1B" : "#0F172A";
       pushRow(
         [
           qi + 1,
           qp.project,
-          qp.isError ? "⚠️ Box lỗi" : "✅ Đạt QA",
+          qp.isError ? "⚠️ Lượt lỗi" : "✅ Lượt đạt",
           qp.count,
           formatPct(qp.count, qaCurMonthTotal),
-          qp.realMac,
-          qp.pendingMac,
+          qpUniqueCnt,
+          qp.retestCount,
           formatDateViSimple(qp.latestDate),
-          topSoft,
-          qp.isError ? "Đã cộng vào tổng QA tháng" : ""
+          "QA_Logs",
+          qp.isError ? "Tính vào tổng lượt QA tháng" : (qp.retestCount > 0 ? ("Có " + qp.retestCount + " lượt QA lại sau sửa") : "")
         ],
         rowBg, rowFg,
-        ["normal", "bold", "bold", "bold", "normal", "normal", "normal", "normal", "normal", "normal"],
-        ["center", "left", "center", "right", "right", "right", "right", "center", "left", "left"]
+        ["normal", "bold", "bold", "bold", "normal", "normal", qp.retestCount > 0 ? "bold" : "normal", "normal", "normal", "normal"],
+        ["center", "left", "center", "right", "right", "right", "right", "center", "center", "left"]
       );
     }
     pushRow(
       [
         "",
-        "TỔNG CỘNG QA THÁNG " + curMonthVi,
+        "TỔNG CỘNG LƯỢT QA THÁNG " + curMonthVi,
         qaCurMonthPass + " đạt · " + qaCurMonthError + " lỗi",
         qaCurMonthTotal,
         "100.0%",
-        sumCurRealMac,
-        sumCurPendingMac,
+        qaCurMonthUniqueBoxes,
+        qaCurMonthRetest,
         "",
         qaCurProjectsList.length + " dự án",
-        "Tổng Đạt + Lỗi"
+        "Con số tính lương tháng " + curMonthVi
       ],
       "#CCFBF1", "#0F766E", "bold",
-      ["center", "left", "center", "right", "right", "right", "right", "center", "left", "left"]
+      ["center", "left", "center", "right", "right", "right", "right", "center", "center", "left"]
     );
   }
 
   pushBlank();
 
-  // --- MỤC 3: LỊCH SỬ SẢN LƯỢNG QA THEO TỪNG THÁNG ---
-  pushSectionHeader("3. LỊCH SỬ SẢN LƯỢNG BOX ĐÃ QA THEO TỪNG THÁNG");
+  // --- MỤC 3: LỊCH SỬ SẢN LƯỢNG LƯỢT QA THEO TỪNG THÁNG (TÍNH LƯƠNG) ---
+  pushSectionHeader("3. LỊCH SỬ SỐ LƯỢT QA THEO TỪNG THÁNG (BẢNG ĐỐI SOÁT LƯƠNG)");
   var monthlyHeaderRow = pushRow(
-    ["THÁNG", "TỔNG ĐÃ QA", "BOX ĐẠT", "BOX LỖI", "TỶ LỆ LỖI (%)", "SỐ DỰ ÁN", "CHI TIẾT SỐ LƯỢNG THEO TỪNG DỰ ÁN TRONG THÁNG", "", "", ""],
+    ["THÁNG", "TỔNG LƯỢT QA", "LƯỢT ĐẠT", "LƯỢT LỖI", "BOX DUY NHẤT", "QA LẠI (L2+)", "CHI TIẾT SỐ LƯỢT THEO TỪNG DỰ ÁN TRONG THÁNG", "", "", ""],
     "#334155", "#F8FAFC", "bold",
     ["center", "right", "right", "right", "right", "right", "left", "left", "left", "left"]
   );
@@ -3613,24 +4185,27 @@ function updateDashboardSheet(preloadedRows, options) {
   var monthlyDataCount = 0;
 
   if (monthlyList.length === 0) {
-    var rEmptyM = pushRow(["Chưa có dữ liệu lịch sử QA theo tháng."], "#F8FAFC", "#64748B", "normal", "left");
+    var rEmptyM = pushRow(["Chưa có dữ liệu lịch sử lượt QA theo tháng."], "#F8FAFC", "#64748B", "normal", "left");
     merges.push({ row: rEmptyM, col: 1, numCols: COLS });
   } else {
     var allMonthsTotal = 0;
     var allMonthsPass = 0;
     var allMonthsError = 0;
+    var allMonthsRetest = 0;
     for (var mi = 0; mi < monthlyList.length; mi++) {
       var mItem = monthlyList[mi];
       allMonthsTotal += mItem.total;
       allMonthsPass += mItem.pass;
       allMonthsError += mItem.error;
+      allMonthsRetest += mItem.retest;
+      var mUniqueCnt = Object.keys(mItem.uniqueBoxes).length;
       var mLabel = mItem.monthKey.slice(5, 7) + "/" + mItem.monthKey.slice(0, 4);
       var projKeys = Object.keys(mItem.projCounts).sort(function(a, b) {
         return mItem.projCounts[b] - mItem.projCounts[a];
       });
       var detailParts = [];
       for (var pk = 0; pk < projKeys.length; pk++) {
-        detailParts.push(projKeys[pk] + " (" + mItem.projCounts[projKeys[pk]] + ")");
+        detailParts.push(projKeys[pk] + " (" + mItem.projCounts[projKeys[pk]] + " lượt)");
       }
       var mBg = mItem.monthKey === curMonthKey ? "#F0FDFA" : (mi % 2 === 1 ? "#F8FAFC" : "#FFFFFF");
       var rMonth = pushRow(
@@ -3639,13 +4214,13 @@ function updateDashboardSheet(preloadedRows, options) {
           mItem.total,
           mItem.pass,
           mItem.error,
-          formatPct(mItem.error, mItem.total),
-          projKeys.length,
+          mUniqueCnt,
+          mItem.retest,
           detailParts.join(" · "),
           "", "", ""
         ],
         mBg, "#0F172A",
-        ["bold", "bold", "normal", mItem.error > 0 ? "bold" : "normal", "normal", "normal", "normal", "normal", "normal", "normal"],
+        ["bold", "bold", "normal", mItem.error > 0 ? "bold" : "normal", "normal", mItem.retest > 0 ? "bold" : "normal", "normal", "normal", "normal", "normal"],
         ["center", "right", "right", "right", "right", "right", "left", "left", "left", "left"]
       );
       merges.push({ row: rMonth, col: 7, numCols: 4 });
@@ -3657,9 +4232,9 @@ function updateDashboardSheet(preloadedRows, options) {
         allMonthsTotal,
         allMonthsPass,
         allMonthsError,
-        formatPct(allMonthsError, allMonthsTotal),
-        monthlyList.length + " tháng",
-        "Tổng sản lượng QA đã ghi nhận trên toàn hệ thống",
+        "",
+        allMonthsRetest,
+        "Tổng số lượt QA đã ghi nhận trên toàn hệ thống (" + monthlyList.length + " tháng)",
         "", "", ""
       ],
       "#E0F2FE", "#0369A1", "bold",
@@ -3843,6 +4418,8 @@ function updateDashboardSheet(preloadedRows, options) {
     qa_month_total: qaCurMonthTotal,
     qa_month_pass: qaCurMonthPass,
     qa_month_error: qaCurMonthError,
+    qa_month_retest: qaCurMonthRetest,
+    qa_month_unique_boxes: qaCurMonthUniqueBoxes,
     missing_qa_date: cntMissingQaDate,
     months_count: monthlyList.length,
     rows_written: totalRows

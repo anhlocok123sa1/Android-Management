@@ -280,7 +280,7 @@ async function runBackendQaTests() {
     assert.ok(dashSheet, "DASHBOARD sheet must be created");
     const flatText = dashSheet.rows.map(r => r.join(" | ")).join("\n");
     assert.match(flatText, /DASHBOARD TỔNG QUAN/);
-    assert.match(flatText, /TỔNG CỘNG QA THÁNG 11\/2026/);
+    assert.match(flatText, /TỔNG CỘNG LƯỢT QA THÁNG 11\/2026/);
     assert.match(flatText, /11\/2026/);
     assert.match(flatText, /10\/2026/);
     assert.match(flatText, /Dự án lỗi/);
