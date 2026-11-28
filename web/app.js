@@ -3173,6 +3173,29 @@ async function backfillProjectQaDate(projName, btnEl) {
   }
 }
 
+async function syncDashboardSheetOnCloud() {
+  const btn = document.getElementById("btnSyncDashboardSheet");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Đang cập nhật Sheet DASHBOARD...";
+  }
+  try {
+    const res = await apiPostWithRetry({ action: "sync_dashboard" }, { maxAttempts: 3, baseDelayMs: 1200 });
+    if (res && res.status === "ok") {
+      showToast(`✅ ${res.message || "Đã cập nhật Sheet DASHBOARD thành công!"}`);
+    } else {
+      showToast(`❌ Lỗi cập nhật Sheet DASHBOARD: ${(res && res.message) || "Không xác định"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi cập nhật Sheet DASHBOARD: ${err.message}`, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "📊 Cập Nhật Sheet DASHBOARD";
+    }
+  }
+}
+
 function exportQaMonthCsv() {
   const inp = document.getElementById("inpQaStatsMonth");
   const monthKey = (inp && /^\d{4}-\d{2}$/.test(inp.value)) ? inp.value : getCurrentVietnamMonth();

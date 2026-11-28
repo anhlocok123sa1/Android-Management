@@ -320,6 +320,8 @@ function ingestProjectSheetsToMaster() {
     "tasks": true,
     "templates": true,
     "heartbeat": true,
+    "dashboard": true,
+    "dashboard - tổng quan": true,
     "final - tất cả dự án": true,
     "config_radio20": true,
     "android mới": true,
@@ -984,6 +986,7 @@ function routeAction(action, params) {
     "save_template": true,
     "batch_import_devices": true,
     "sync_project_sheets": true,
+    "sync_dashboard": true,
     "get_devices": true,
     "get_templates": true,
     "get_tasks": true,
@@ -1031,6 +1034,8 @@ function routeAction(action, params) {
       return handleBatchImportDevices(params);
     case "sync_project_sheets":
       return handleSyncProjectSheets(params);
+    case "sync_dashboard":
+      return handleSyncDashboard(params);
 
     // GET Actions (Admin)
     case "get_devices":
@@ -1834,7 +1839,8 @@ function handleRegisterDevice(params) {
         skipIngest: true,
         skipFinal: true,
         targetProjects: Object.keys(targetProjMap),
-        cleanupDrafts: !!upsertRes.matchedByAnydesk
+        cleanupDrafts: !!upsertRes.matchedByAnydesk,
+        updateDashboard: isAdmin
       });
       SpreadsheetApp.flush();
     } catch (syncErr) {
@@ -2256,6 +2262,12 @@ function handleSetQaDate(params) {
       if (updatedCount > 0) {
         devicesSheet.getRange(2, qaDateColIdx + 1, qaColValues.length, 1).setValues(qaColValues);
         SpreadsheetApp.flush();
+        try {
+          updateDashboardSheet();
+          SpreadsheetApp.flush();
+        } catch (dashErr) {
+          Logger.log("updateDashboardSheet error in handleSetQaDate: " + dashErr.message);
+        }
       }
     }
 
@@ -2716,6 +2728,7 @@ function setupSheets() {
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu("🚀 SGL Quản Trị")
+    .addItem("📊 Cập nhật Sheet DASHBOARD Tổng Quan", "updateDashboardSheet")
     .addItem("🔄 Đồng bộ & Tách Sheet theo từng Dự án", "syncProjectSheets")
     .addItem("🚀 Ghi gộp RAM Cache xuống Sheet ngay (Batch Flush)", "flushCachedHeartbeatsToSheet")
     .addItem("⚡ Bật Chế Độ Chịu Tải Cao (Tự động Flush 5 phút/lần)", "setupHighLoadTrigger")
@@ -2752,13 +2765,45 @@ function setupHighLoadTrigger() {
 function handleSyncProjectSheets(params) {
   try {
     try { flushCachedHeartbeatsToSheet({ skipIngest: true, skipSync: true }); } catch (fe) {}
-    syncProjectSheets();
+    syncProjectSheets({ updateDashboard: true, rebuildCharts: true });
     return {
       status: "ok",
-      message: "Đã phân tách và đồng bộ các Sheet dự án thành công."
+      message: "Đã phân tách Sheet dự án và cập nhật Sheet DASHBOARD thành công."
     };
   } catch (e) {
     return errorResponse("Lỗi đồng bộ Sheet: " + e.message);
+  }
+}
+
+/**
+ * POST action=sync_dashboard
+ * Cập nhật nhanh riêng Sheet DASHBOARD Tổng Quan (kèm biểu đồ).
+ */
+function handleSyncDashboard(params) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (e) {
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
+  }
+  try {
+    var summary = updateDashboardSheet(null, { rebuildCharts: true });
+    SpreadsheetApp.flush();
+    return {
+      status: "ok",
+      sheet_name: "DASHBOARD",
+      summary: summary,
+      message: "Đã cập nhật Sheet DASHBOARD Tổng Quan (" + summary.total_devices + " box, QA tháng " + summary.current_month_vi + ": " + summary.qa_month_total + " box)!"
+    };
+  } catch (e) {
+    return errorResponse("Lỗi cập nhật Sheet DASHBOARD: " + e.message);
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -2915,11 +2960,7 @@ function syncProjectSheets(options) {
 
   var ss = getSpreadsheet();
   var masterSheet = getSheet("Devices");
-  ensureHeaders(masterSheet, [
-    "mac", "anydesk_id", "project", "software", "mac_ics", 
-    "status", "last_seen", "app_version", "storage_mb", "task_id", 
-    "iot_id", "imei_sim", "notes"
-  ]);
+  ensureHeaders(masterSheet, DEVICES_REQUIRED_HEADERS);
 
   // 0. Trước khi xóa/vẽ lại các Sheet dự án, tự động quét xem người dùng có vừa tạo Sheet dự án mới
   // và paste danh sách mã AnyDesk vào đó không để gom về bảng Devices tổng trước.
@@ -3035,6 +3076,8 @@ function syncProjectSheets(options) {
       "tasks": true,
       "templates": true,
       "heartbeat": true,
+      "dashboard": true,
+      "dashboard - tổng quan": true,
       "final - tất cả dự án": true,
       "config_radio20": true,
       "sheet1": true,
@@ -3157,7 +3200,7 @@ function syncProjectSheets(options) {
     var finalHeaders = [
       "STT", "DỰ ÁN (ĐỊA BÀN)", "MÃ ANYDESK", "MÃ IOT", "MAC ANDROID", "MÃ ICS", 
       "TRẠNG THÁI", "PHẦN MỀM", "APP VER", "PING CUỐI (HEARTBEAT)", 
-      "IMEI SIM", "TASK HIỆN TẠI", "GHI CHÚ"
+      "IMEI SIM", "TASK HIỆN TẠI", "GHI CHÚ", "NGÀY QA"
     ];
 
     var globalStt = 1;
@@ -3179,13 +3222,631 @@ function syncProjectSheets(options) {
           String(itm.last_seen || ""),
           String(itm.imei_sim || ""),
           String(itm.task_id || ""),
-          String(itm.notes || "")
+          String(itm.notes || ""),
+          normalizeQaDateValue(itm.qa_date)
         ]);
       }
     }
 
     writeStyledTableNoClear(fSheet, finalHeaders, finalData, "#0F172A", "#38BDF8");
   }
+
+  // 3. CẬP NHẬT SHEET "DASHBOARD" TỔNG QUAN (khi đồng bộ đầy đủ hoặc được yêu cầu)
+  if (!isPartial || options.updateDashboard) {
+    try {
+      updateDashboardSheet(dedupedRows, { rebuildCharts: !isPartial || !!options.rebuildCharts });
+    } catch (dashErr) {
+      Logger.log("updateDashboardSheet error in syncProjectSheets: " + dashErr.message);
+    }
+  }
+}
+
+/**
+ * Tạo / cập nhật tự động Sheet "DASHBOARD" ở vị trí đầu tiên của Google Sheet:
+ * - Khối KPI Tổng quan toàn hệ thống & Sản lượng QA tháng hiện tại (tính cả Box lỗi)
+ * - Bảng 1: Chi tiết số lượng Box đã QA theo từng Dự án trong tháng hiện tại
+ * - Bảng 2: Lịch sử sản lượng QA theo từng tháng (Đạt / Lỗi / Tỷ lệ lỗi / Chi tiết dự án)
+ * - Bảng 3: Tổng hợp toàn bộ số lượng Box theo từng Dự án (Online / Chậm / Offline / Mã IoT / Chưa MAC / QA tháng này)
+ * - Bảng 4: Phân bổ theo Phần mềm cài đặt
+ * - Biểu đồ cột sản lượng QA theo tháng (tự tạo ở cột L khi có dữ liệu)
+ */
+function updateDashboardSheet(preloadedRows, options) {
+  options = options || {};
+  var ss = getSpreadsheet();
+  var now = new Date();
+  var nowMs = now.getTime();
+  var todayStr = getVietnamDateString();
+  var curMonthKey = todayStr.slice(0, 7); // YYYY-MM
+  var curMonthVi = curMonthKey.slice(5, 7) + "/" + curMonthKey.slice(0, 4);
+  var updatedAtStr = "";
+  try {
+    updatedAtStr = Utilities.formatDate(now, "Asia/Ho_Chi_Minh", "dd/MM/yyyy HH:mm:ss");
+  } catch (e) {
+    updatedAtStr = now.toISOString();
+  }
+
+  var rows = preloadedRows;
+  if (!Array.isArray(rows)) {
+    var masterSheet = getSheet("Devices");
+    ensureHeaders(masterSheet, DEVICES_REQUIRED_HEADERS);
+    var rawRows = getSheetRowsAsObjects(masterSheet);
+
+    // Ghép trạng thái Heartbeat mới nhất từ RAM Cache để số Online/Offline chính xác tức thì
+    var cache = CacheService.getScriptCache();
+    var cacheKeysObj = {};
+    for (var rk = 0; rk < rawRows.length; rk++) {
+      var cMac = String(rawRows[rk].mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+      var cAd = normalizeAnydeskId(rawRows[rk].anydesk_id);
+      if (cMac) cacheKeysObj["hb_" + cMac] = true;
+      if (cAd) cacheKeysObj["hbad_" + cAd] = true;
+    }
+    var cachedMap = getCacheBatch(cache, Object.keys(cacheKeysObj));
+
+    var seenMac = {};
+    var seenAd = {};
+    rows = [];
+    for (var ri = 0; ri < rawRows.length; ri++) {
+      var item = rawRows[ri];
+      var iMac = String(item.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+      var iAd = normalizeAnydeskId(item.anydesk_id);
+      var hbStr = cachedMap["hb_" + iMac] || (iAd ? cachedMap["hbad_" + iAd] : null);
+      if (hbStr) {
+        try {
+          var hb = JSON.parse(hbStr);
+          if (hb.mac && isPlaceholderMac(iMac)) iMac = String(hb.mac).trim().replace(/[:\-]/g, "").toUpperCase();
+          if (hb.last_seen) item.last_seen = hb.last_seen;
+          if (hb.software) item.software = hb.software;
+        } catch (pe) {}
+      }
+      var hasReal = iMac && !isPlaceholderMac(iMac);
+      if (hasReal && seenMac[iMac]) continue;
+      if (iAd && seenAd[iAd]) continue;
+      if (hasReal) seenMac[iMac] = true;
+      if (iAd) seenAd[iAd] = true;
+      item.mac = iMac;
+      item.anydesk_id = iAd;
+      rows.push(item);
+    }
+  }
+
+  // Tổng hợp dữ liệu
+  var totalDevices = rows.length;
+  var cntOnline = 0;
+  var cntSlow = 0;
+  var cntOffline = 0;
+  var cntPendingMac = 0;
+  var cntMissingQaDate = 0;
+
+  var qaCurMonthTotal = 0;
+  var qaCurMonthPass = 0;
+  var qaCurMonthError = 0;
+
+  var projStats = {};     // project -> { project, isError, isKho, total, online, slow, offline, hasIot, pendingMac, qaMonthCount }
+  var qaCurProjStats = {}; // project -> { project, isError, count, realMac, pendingMac, latestDate, softCounts }
+  var monthlyStats = {};   // YYYY-MM -> { monthKey, total, pass, error, projCounts }
+  var softStats = {};      // software -> { software, total, online, slow, offline, hasIot, pendingMac, qaMonthCount }
+
+  for (var i = 0; i < rows.length; i++) {
+    var d = rows[i];
+    var mac = String(d.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+    var proj = String(d.project || "").trim() || "Kho thiết bị";
+    var soft = String(d.software || "").trim() || "Radio 3.6";
+    var iotId = String(d.iot_id || "").trim();
+    var qaDate = normalizeQaDateValue(d.qa_date);
+    var isPending = isPlaceholderMac(mac);
+    var isErrProj = isErrorProjectName(proj);
+    var isKho = proj.toLowerCase() === "kho thiết bị";
+    var hasIot = hasValidIotId(iotId);
+    var qaEligible = shouldAutoStampQaDate(proj, iotId);
+
+    // Đánh giá trạng thái giống Web Dashboard (<=8p Online, <=12p Chậm, >12p Offline)
+    var stTag = "offline";
+    var ls = String(d.last_seen || "").trim();
+    if (ls) {
+      var seenMs = new Date(ls).getTime();
+      if (!isNaN(seenMs)) {
+        var diffMin = Math.max(0, (nowMs - seenMs) / 60000);
+        if (diffMin <= 8) stTag = "online";
+        else if (diffMin <= 12) stTag = "slow";
+      }
+    }
+
+    if (stTag === "online") cntOnline++;
+    else if (stTag === "slow") cntSlow++;
+    else cntOffline++;
+    if (isPending) cntPendingMac++;
+
+    if (!projStats[proj]) {
+      projStats[proj] = {
+        project: proj, isError: isErrProj, isKho: isKho,
+        total: 0, online: 0, slow: 0, offline: 0,
+        hasIot: 0, pendingMac: 0, qaMonthCount: 0
+      };
+    }
+    var ps = projStats[proj];
+    ps.total++;
+    if (stTag === "online") ps.online++;
+    else if (stTag === "slow") ps.slow++;
+    else ps.offline++;
+    if (hasIot) ps.hasIot++;
+    if (isPending) ps.pendingMac++;
+
+    if (!softStats[soft]) {
+      softStats[soft] = {
+        software: soft, total: 0, online: 0, slow: 0, offline: 0,
+        hasIot: 0, pendingMac: 0, qaMonthCount: 0
+      };
+    }
+    var ssItem = softStats[soft];
+    ssItem.total++;
+    if (stTag === "online") ssItem.online++;
+    else if (stTag === "slow") ssItem.slow++;
+    else ssItem.offline++;
+    if (hasIot) ssItem.hasIot++;
+    if (isPending) ssItem.pendingMac++;
+
+    if (qaEligible) {
+      if (!qaDate) {
+        cntMissingQaDate++;
+      } else {
+        var mKey = qaDate.slice(0, 7);
+        if (!monthlyStats[mKey]) {
+          monthlyStats[mKey] = { monthKey: mKey, total: 0, pass: 0, error: 0, projCounts: {} };
+        }
+        var ms = monthlyStats[mKey];
+        ms.total++;
+        if (isErrProj) ms.error++;
+        else ms.pass++;
+        ms.projCounts[proj] = (ms.projCounts[proj] || 0) + 1;
+
+        if (mKey === curMonthKey) {
+          qaCurMonthTotal++;
+          if (isErrProj) qaCurMonthError++;
+          else qaCurMonthPass++;
+          ps.qaMonthCount++;
+          ssItem.qaMonthCount++;
+
+          if (!qaCurProjStats[proj]) {
+            qaCurProjStats[proj] = {
+              project: proj, isError: isErrProj, count: 0,
+              realMac: 0, pendingMac: 0, latestDate: "", softCounts: {}
+            };
+          }
+          var qcp = qaCurProjStats[proj];
+          qcp.count++;
+          if (isPending) qcp.pendingMac++;
+          else qcp.realMac++;
+          if (!qcp.latestDate || qaDate > qcp.latestDate) qcp.latestDate = qaDate;
+          qcp.softCounts[soft] = (qcp.softCounts[soft] || 0) + 1;
+        }
+      }
+    }
+  }
+
+  // Sắp xếp danh sách
+  var allProjectsList = Object.keys(projStats).map(function(k) { return projStats[k]; }).sort(function(a, b) {
+    if (a.isKho !== b.isKho) return a.isKho ? 1 : -1;
+    if (a.isError !== b.isError) return a.isError ? 1 : -1;
+    if (b.total !== a.total) return b.total - a.total;
+    return a.project.localeCompare(b.project);
+  });
+
+  var qaCurProjectsList = Object.keys(qaCurProjStats).map(function(k) { return qaCurProjStats[k]; }).sort(function(a, b) {
+    if (a.isError !== b.isError) return a.isError ? 1 : -1;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.project.localeCompare(b.project);
+  });
+
+  var monthlyList = Object.keys(monthlyStats).map(function(k) { return monthlyStats[k]; }).sort(function(a, b) {
+    return b.monthKey.localeCompare(a.monthKey); // Mới nhất lên đầu
+  });
+
+  var softList = Object.keys(softStats).map(function(k) { return softStats[k]; }).sort(function(a, b) {
+    return b.total - a.total;
+  });
+
+  // Dựng ma trận 10 cột (A:J) để ghi hàng loạt cực nhanh
+  var COLS = 10;
+  var gridValues = [];
+  var gridBgs = [];
+  var gridFColors = [];
+  var gridFWeights = [];
+  var gridHAligns = [];
+  var merges = [];       // { row (1-based), col (1-based), numCols }
+  var bigValueRows = []; // 1-based row indices for larger font size
+  var sectionTitleRows = [];
+
+  function fillArr(val, len) {
+    var a = [];
+    for (var x = 0; x < len; x++) a.push(val);
+    return a;
+  }
+
+  function pushRow(vals, bg, fg, weight, align) {
+    var rowV = [];
+    for (var c = 0; c < COLS; c++) {
+      rowV.push(vals[c] !== undefined ? vals[c] : "");
+    }
+    gridValues.push(rowV);
+    gridBgs.push(Array.isArray(bg) ? bg : fillArr(bg || "#FFFFFF", COLS));
+    gridFColors.push(Array.isArray(fg) ? fg : fillArr(fg || "#0F172A", COLS));
+    gridFWeights.push(Array.isArray(weight) ? weight : fillArr(weight || "normal", COLS));
+    gridHAligns.push(Array.isArray(align) ? align : fillArr(align || "left", COLS));
+    return gridValues.length; // 1-based row number
+  }
+
+  function pushBlank() {
+    return pushRow([], "#FFFFFF", "#0F172A", "normal", "left");
+  }
+
+  function pushSectionHeader(title) {
+    var rIdx = pushRow([title], "#0F172A", "#38BDF8", "bold", "left");
+    merges.push({ row: rIdx, col: 1, numCols: COLS });
+    sectionTitleRows.push(rIdx);
+    return rIdx;
+  }
+
+  function formatPct(num, den) {
+    if (!den || den <= 0) return "0.0%";
+    return ((num * 100) / den).toFixed(1) + "%";
+  }
+
+  function formatDateViSimple(isoDate) {
+    if (!isoDate || isoDate.length < 10) return "";
+    return isoDate.slice(8, 10) + "/" + isoDate.slice(5, 7) + "/" + isoDate.slice(0, 4);
+  }
+
+  // --- BANNER TIÊU ĐỀ ---
+  var rTitle = pushRow(["📊 SGL SMART BROADCAST — DASHBOARD TỔNG QUAN THIẾT BỊ & SẢN LƯỢNG QA"], "#0B1120", "#FFFFFF", "bold", "left");
+  merges.push({ row: rTitle, col: 1, numCols: COLS });
+  bigValueRows.push({ row: rTitle, size: 14 });
+
+  var rSub = pushRow([
+    "Cập nhật: " + updatedAtStr + " (GMT+7)   |   Kỳ QA hiện tại: Tháng " + curMonthVi + "   |   Tự động đồng bộ từ Sheet Devices"
+  ], "#1E293B", "#CBD5E1", "normal", "left");
+  merges.push({ row: rSub, col: 1, numCols: COLS });
+
+  pushBlank();
+
+  // --- MỤC 1: KPI TỔNG QUAN ---
+  pushSectionHeader("1. CHỈ SỐ TỔNG QUAN HỆ THỐNG & QA THÁNG " + curMonthVi);
+  pushRow(
+    [
+      "TỔNG BOX", "ĐANG ONLINE", "MẠNG CHẬM", "ĐANG OFFLINE", "SỐ DỰ ÁN",
+      "TỔNG QA THÁNG " + curMonthVi, "QA ĐẠT THÁNG NÀY", "BOX LỖI THÁNG NÀY", "CHƯA MAC THẬT", "CHƯA NGÀY QA (CŨ)"
+    ],
+    ["#E0F2FE", "#DCFCE7", "#FEF3C7", "#FEE2E2", "#F3E8FF", "#CCFBF1", "#DCFCE7", "#FEE2E2", "#F1F5F9", "#FEF3C7"],
+    ["#0369A1", "#15803D", "#B45309", "#B91C1C", "#6D28D9", "#0F766E", "#15803D", "#B91C1C", "#475569", "#B45309"],
+    "bold",
+    "center"
+  );
+  var rKpiVal = pushRow(
+    [
+      totalDevices, cntOnline, cntSlow, cntOffline, allProjectsList.length,
+      qaCurMonthTotal, qaCurMonthPass, qaCurMonthError, cntPendingMac, cntMissingQaDate
+    ],
+    ["#F0F9FF", "#F0FDF4", "#FFFBEB", "#FEF2F2", "#FAF5FF", "#F0FDFA", "#F0FDF4", "#FEF2F2", "#F8FAFC", "#FFFBEB"],
+    ["#0284C7", "#16A34A", "#D97706", "#DC2626", "#7C3AED", "#0D9488", "#16A34A", "#DC2626", "#334155", "#D97706"],
+    "bold",
+    "center"
+  );
+  bigValueRows.push({ row: rKpiVal, size: 16 });
+
+  pushBlank();
+
+  // --- MỤC 2: CHI TIẾT QA THÁNG HIỆN TẠI ---
+  pushSectionHeader("2. CHI TIẾT BOX ĐÃ QA TRONG THÁNG " + curMonthVi + " (TÍNH CẢ BOX LỖI)");
+  pushRow(
+    ["STT", "DỰ ÁN", "PHÂN LOẠI", "SỐ BOX ĐÃ QA", "TỶ TRỌNG (%)", "CÓ MAC THẬT", "CHƯA MAC", "NGÀY QA GẦN NHẤT", "PHẦN MỀM CHỦ YẾU", "GHI CHÚ"],
+    "#334155", "#F8FAFC", "bold",
+    ["center", "left", "center", "right", "right", "right", "right", "center", "left", "left"]
+  );
+
+  if (qaCurProjectsList.length === 0) {
+    var rEmptyQa = pushRow(["Chưa có Box nào có ngày QA trong tháng " + curMonthVi + ". (Nếu đã làm từ đầu tháng, vào Web -> Thống Kê QA Tháng -> Gán ngày QA cho dữ liệu cũ)"], "#F8FAFC", "#64748B", "normal", "left");
+    merges.push({ row: rEmptyQa, col: 1, numCols: COLS });
+  } else {
+    var sumCurRealMac = 0;
+    var sumCurPendingMac = 0;
+    for (var qi = 0; qi < qaCurProjectsList.length; qi++) {
+      var qp = qaCurProjectsList[qi];
+      sumCurRealMac += qp.realMac;
+      sumCurPendingMac += qp.pendingMac;
+      var topSoft = "";
+      var topSoftCnt = -1;
+      for (var sk in qp.softCounts) {
+        if (qp.softCounts[sk] > topSoftCnt) {
+          topSoftCnt = qp.softCounts[sk];
+          topSoft = sk;
+        }
+      }
+      var rowBg = qp.isError ? "#FEF2F2" : (qi % 2 === 1 ? "#F8FAFC" : "#FFFFFF");
+      var rowFg = qp.isError ? "#991B1B" : "#0F172A";
+      pushRow(
+        [
+          qi + 1,
+          qp.project,
+          qp.isError ? "⚠️ Box lỗi" : "✅ Đạt QA",
+          qp.count,
+          formatPct(qp.count, qaCurMonthTotal),
+          qp.realMac,
+          qp.pendingMac,
+          formatDateViSimple(qp.latestDate),
+          topSoft,
+          qp.isError ? "Đã cộng vào tổng QA tháng" : ""
+        ],
+        rowBg, rowFg,
+        ["normal", "bold", "bold", "bold", "normal", "normal", "normal", "normal", "normal", "normal"],
+        ["center", "left", "center", "right", "right", "right", "right", "center", "left", "left"]
+      );
+    }
+    pushRow(
+      [
+        "",
+        "TỔNG CỘNG QA THÁNG " + curMonthVi,
+        qaCurMonthPass + " đạt · " + qaCurMonthError + " lỗi",
+        qaCurMonthTotal,
+        "100.0%",
+        sumCurRealMac,
+        sumCurPendingMac,
+        "",
+        qaCurProjectsList.length + " dự án",
+        "Tổng Đạt + Lỗi"
+      ],
+      "#CCFBF1", "#0F766E", "bold",
+      ["center", "left", "center", "right", "right", "right", "right", "center", "left", "left"]
+    );
+  }
+
+  pushBlank();
+
+  // --- MỤC 3: LỊCH SỬ SẢN LƯỢNG QA THEO TỪNG THÁNG ---
+  pushSectionHeader("3. LỊCH SỬ SẢN LƯỢNG BOX ĐÃ QA THEO TỪNG THÁNG");
+  var monthlyHeaderRow = pushRow(
+    ["THÁNG", "TỔNG ĐÃ QA", "BOX ĐẠT", "BOX LỖI", "TỶ LỆ LỖI (%)", "SỐ DỰ ÁN", "CHI TIẾT SỐ LƯỢNG THEO TỪNG DỰ ÁN TRONG THÁNG", "", "", ""],
+    "#334155", "#F8FAFC", "bold",
+    ["center", "right", "right", "right", "right", "right", "left", "left", "left", "left"]
+  );
+  merges.push({ row: monthlyHeaderRow, col: 7, numCols: 4 });
+
+  var monthlyDataStartRow = monthlyHeaderRow + 1;
+  var monthlyDataCount = 0;
+
+  if (monthlyList.length === 0) {
+    var rEmptyM = pushRow(["Chưa có dữ liệu lịch sử QA theo tháng."], "#F8FAFC", "#64748B", "normal", "left");
+    merges.push({ row: rEmptyM, col: 1, numCols: COLS });
+  } else {
+    var allMonthsTotal = 0;
+    var allMonthsPass = 0;
+    var allMonthsError = 0;
+    for (var mi = 0; mi < monthlyList.length; mi++) {
+      var mItem = monthlyList[mi];
+      allMonthsTotal += mItem.total;
+      allMonthsPass += mItem.pass;
+      allMonthsError += mItem.error;
+      var mLabel = mItem.monthKey.slice(5, 7) + "/" + mItem.monthKey.slice(0, 4);
+      var projKeys = Object.keys(mItem.projCounts).sort(function(a, b) {
+        return mItem.projCounts[b] - mItem.projCounts[a];
+      });
+      var detailParts = [];
+      for (var pk = 0; pk < projKeys.length; pk++) {
+        detailParts.push(projKeys[pk] + " (" + mItem.projCounts[projKeys[pk]] + ")");
+      }
+      var mBg = mItem.monthKey === curMonthKey ? "#F0FDFA" : (mi % 2 === 1 ? "#F8FAFC" : "#FFFFFF");
+      var rMonth = pushRow(
+        [
+          mLabel,
+          mItem.total,
+          mItem.pass,
+          mItem.error,
+          formatPct(mItem.error, mItem.total),
+          projKeys.length,
+          detailParts.join(" · "),
+          "", "", ""
+        ],
+        mBg, "#0F172A",
+        ["bold", "bold", "normal", mItem.error > 0 ? "bold" : "normal", "normal", "normal", "normal", "normal", "normal", "normal"],
+        ["center", "right", "right", "right", "right", "right", "left", "left", "left", "left"]
+      );
+      merges.push({ row: rMonth, col: 7, numCols: 4 });
+      monthlyDataCount++;
+    }
+    var rMonthSum = pushRow(
+      [
+        "TỔNG CỘNG",
+        allMonthsTotal,
+        allMonthsPass,
+        allMonthsError,
+        formatPct(allMonthsError, allMonthsTotal),
+        monthlyList.length + " tháng",
+        "Tổng sản lượng QA đã ghi nhận trên toàn hệ thống",
+        "", "", ""
+      ],
+      "#E0F2FE", "#0369A1", "bold",
+      ["center", "right", "right", "right", "right", "right", "left", "left", "left", "left"]
+    );
+    merges.push({ row: rMonthSum, col: 7, numCols: 4 });
+  }
+
+  pushBlank();
+
+  // --- MỤC 4: THỐNG KÊ TOÀN BỘ SỐ LƯỢNG BOX THEO TỪNG DỰ ÁN ---
+  pushSectionHeader("4. THỐNG KÊ SỐ LƯỢNG BOX THEO TỪNG DỰ ÁN (TOÀN BỘ HỆ THỐNG)");
+  pushRow(
+    ["STT", "DỰ ÁN", "PHÂN LOẠI", "TỔNG BOX", "ONLINE", "CHẬM", "OFFLINE", "CÓ MÃ IOT", "CHƯA MAC", "ĐÃ QA THÁNG " + curMonthVi],
+    "#334155", "#F8FAFC", "bold",
+    ["center", "left", "center", "right", "right", "right", "right", "right", "right", "right"]
+  );
+
+  var sumAllIot = 0;
+  for (var pi = 0; pi < allProjectsList.length; pi++) {
+    var pRow = allProjectsList[pi];
+    sumAllIot += pRow.hasIot;
+    var pType = pRow.isError ? "⚠️ Box lỗi" : (pRow.isKho ? "📦 Kho" : "📁 Dự án");
+    var pBg = pRow.isError ? "#FEF2F2" : (pRow.isKho ? "#FFFBEB" : (pi % 2 === 1 ? "#F8FAFC" : "#FFFFFF"));
+    var pFg = pRow.isError ? "#991B1B" : "#0F172A";
+    pushRow(
+      [
+        pi + 1,
+        pRow.project,
+        pType,
+        pRow.total,
+        pRow.online,
+        pRow.slow,
+        pRow.offline,
+        pRow.hasIot,
+        pRow.pendingMac,
+        pRow.qaMonthCount
+      ],
+      pBg, pFg,
+      ["normal", "bold", "normal", "bold", "normal", "normal", "normal", "normal", "normal", pRow.qaMonthCount > 0 ? "bold" : "normal"],
+      ["center", "left", "center", "right", "right", "right", "right", "right", "right", "right"]
+    );
+  }
+  pushRow(
+    [
+      "", "TỔNG CỘNG TOÀN HỆ THỐNG", allProjectsList.length + " dự án",
+      totalDevices, cntOnline, cntSlow, cntOffline, sumAllIot, cntPendingMac, qaCurMonthTotal
+    ],
+    "#DBEAFE", "#1E3A8A", "bold",
+    ["center", "left", "center", "right", "right", "right", "right", "right", "right", "right"]
+  );
+
+  pushBlank();
+
+  // --- MỤC 5: PHÂN BỔ THEO PHẦN MỀM CÀI ĐẶT ---
+  pushSectionHeader("5. PHÂN BỔ THIẾT BỊ THEO PHẦN MỀM CÀI ĐẶT");
+  pushRow(
+    ["STT", "PHẦN MỀM", "TỔNG BOX", "ONLINE", "CHẬM", "OFFLINE", "TỶ LỆ (%)", "CÓ MÃ IOT", "CHƯA MAC", "ĐÃ QA THÁNG " + curMonthVi],
+    "#334155", "#F8FAFC", "bold",
+    ["center", "left", "right", "right", "right", "right", "right", "right", "right", "right"]
+  );
+  for (var si = 0; si < softList.length; si++) {
+    var sf = softList[si];
+    pushRow(
+      [
+        si + 1, sf.software, sf.total, sf.online, sf.slow, sf.offline,
+        formatPct(sf.total, totalDevices), sf.hasIot, sf.pendingMac, sf.qaMonthCount
+      ],
+      si % 2 === 1 ? "#F8FAFC" : "#FFFFFF", "#0F172A",
+      ["normal", "bold", "bold", "normal", "normal", "normal", "normal", "normal", "normal", "normal"],
+      ["center", "left", "right", "right", "right", "right", "right", "right", "right", "right"]
+    );
+  }
+  pushRow(
+    ["", "TỔNG CỘNG", totalDevices, cntOnline, cntSlow, cntOffline, "100.0%", sumAllIot, cntPendingMac, qaCurMonthTotal],
+    "#F1F5F9", "#0F172A", "bold",
+    ["center", "left", "right", "right", "right", "right", "right", "right", "right", "right"]
+  );
+
+  // Ghi toàn bộ Dashboard xuống Sheet "DASHBOARD" ở tab đầu tiên
+  var dashName = "DASHBOARD";
+  var dSheet = ss.getSheetByName(dashName);
+  var isNewSheet = false;
+  if (!dSheet) {
+    dSheet = ss.insertSheet(dashName, 0);
+    isNewSheet = true;
+  }
+
+  var prevRows = dSheet.getLastRow();
+  var prevCols = dSheet.getLastColumn();
+  if (prevRows > 0 && prevCols > 0) {
+    try {
+      dSheet.getRange(1, 1, Math.max(prevRows, gridValues.length), Math.max(prevCols, COLS)).breakApart();
+    } catch (baErr) {}
+  }
+
+  var totalRows = gridValues.length;
+  var mainRange = dSheet.getRange(1, 1, totalRows, COLS);
+  mainRange.setValues(gridValues);
+  mainRange.setBackgrounds(gridBgs);
+  mainRange.setFontColors(gridFColors);
+  mainRange.setFontWeights(gridFWeights);
+  mainRange.setHorizontalAlignments(gridHAligns);
+  mainRange.setVerticalAlignment("middle");
+  mainRange.setFontSize(10);
+
+  if (prevRows > totalRows) {
+    dSheet.getRange(totalRows + 1, 1, prevRows - totalRows, Math.max(prevCols, COLS)).clearContent().setBackground(null);
+  }
+  if (prevCols > COLS && prevRows > 0) {
+    dSheet.getRange(1, COLS + 1, Math.max(prevRows, totalRows), prevCols - COLS).clearContent().setBackground(null);
+  }
+
+  // Merge tiêu đề mục & chi tiết tháng
+  for (var mg = 0; mg < merges.length; mg++) {
+    try {
+      dSheet.getRange(merges[mg].row, merges[mg].col, 1, merges[mg].numCols).merge();
+    } catch (mErr) {}
+  }
+
+  // Cỡ chữ nổi bật cho Banner & hàng giá trị KPI
+  for (var bv = 0; bv < bigValueRows.length; bv++) {
+    try {
+      dSheet.getRange(bigValueRows[bv].row, 1, 1, COLS).setFontSize(bigValueRows[bv].size);
+    } catch (fErr) {}
+  }
+
+  // Thiết lập chiều rộng cột & màu tab 1 lần khi tạo mới hoặc khi đồng bộ đầy đủ
+  if (isNewSheet || options.rebuildCharts) {
+    try {
+      if (typeof dSheet.setTabColor === "function") dSheet.setTabColor("#10B981");
+      if (dSheet.getFrozenRows() < 2) dSheet.setFrozenRows(2);
+      var colWidths = [95, 230, 125, 115, 110, 130, 120, 130, 150, 155];
+      for (var cw = 0; cw < colWidths.length; cw++) {
+        if (typeof dSheet.setColumnWidth === "function") {
+          dSheet.setColumnWidth(cw + 1, colWidths[cw]);
+        }
+      }
+      if (typeof dSheet.setRowHeight === "function") {
+        dSheet.setRowHeight(rTitle, 34);
+        dSheet.setRowHeight(rKpiVal, 34);
+      }
+    } catch (styleErr) {}
+  }
+
+  // Tạo/cập nhật biểu đồ cột Sản lượng QA theo tháng (đặt ở cột L để không đè dữ liệu)
+  if (options.rebuildCharts && typeof dSheet.newChart === "function") {
+    try {
+      var existingCharts = dSheet.getCharts ? dSheet.getCharts() : [];
+      for (var ec = 0; ec < existingCharts.length; ec++) {
+        dSheet.removeChart(existingCharts[ec]);
+      }
+      if (monthlyDataCount > 0) {
+        var chart = dSheet.newChart()
+          .setChartType(Charts.ChartType.COLUMN)
+          .addRange(dSheet.getRange(monthlyHeaderRow, 1, monthlyDataCount + 1, 1))
+          .addRange(dSheet.getRange(monthlyHeaderRow, 3, monthlyDataCount + 1, 2))
+          .setPosition(4, 12, 0, 0)
+          .setOption("title", "Sản lượng Box đã QA theo tháng (Đạt vs Lỗi)")
+          .setOption("isStacked", true)
+          .setOption("colors", ["#10B981", "#EF4444"])
+          .setOption("legend", { position: "bottom" })
+          .setOption("width", 520)
+          .setOption("height", 320)
+          .build();
+        dSheet.insertChart(chart);
+      }
+    } catch (chartErr) {
+      Logger.log("Dashboard chart error: " + chartErr.message);
+    }
+  }
+
+  return {
+    total_devices: totalDevices,
+    online: cntOnline,
+    slow: cntSlow,
+    offline: cntOffline,
+    projects_count: allProjectsList.length,
+    current_month: curMonthKey,
+    current_month_vi: curMonthVi,
+    qa_month_total: qaCurMonthTotal,
+    qa_month_pass: qaCurMonthPass,
+    qa_month_error: qaCurMonthError,
+    missing_qa_date: cntMissingQaDate,
+    months_count: monthlyList.length,
+    rows_written: totalRows
+  };
 }
 
 // ==============================================================================

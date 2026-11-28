@@ -53,9 +53,17 @@ function createMockSheet(name, initialRows = []) {
         rows[rowIdx][c - 1] = val;
       },
       setFontWeight: () => {},
+      setFontWeights: () => {},
       setBackground: () => {},
+      setBackgrounds: () => {},
       setFontColor: () => {},
-      clearContent: () => {}
+      setFontColors: () => {},
+      setHorizontalAlignments: () => {},
+      setVerticalAlignment: () => {},
+      setFontSize: () => {},
+      merge: () => {},
+      breakApart: () => {},
+      clearContent: () => ({ setBackground: () => {} })
     })
   };
 }
@@ -244,7 +252,46 @@ async function runBackendQaTests() {
     assert.equal(hasDateDev.qa_date, "2026-11-02", "Date cell should normalize to Vietnam date YYYY-MM-DD");
   }
 
-  console.log("✅ Backend Monthly QA tests passed (4/4)");
+  // 5. handleSyncDashboard / updateDashboardSheet builds complete DASHBOARD tab with KPIs, QA month breakdown, monthly history, all projects & software
+  {
+    const nowIso = new Date().toISOString();
+    const { sandbox } = loadBackendSandbox([
+      ["AA11BB22CC01", "111111101", "Dự án A", "Radio 3.6", "", "online", nowIso, "", "", "", "1001", "", "", "2026-11-05"],
+      ["AA11BB22CC02", "111111102", "Dự án A", "Radio 3.6", "", "offline", "", "", "", "", "1002", "", "", "2026-11-20"],
+      ["CHUA_MAC_111111103", "111111103", "Dự án B", "VNPT ICS", "", "offline", "", "", "", "", "2001", "", "", "2026-11-27"],
+      ["AA11BB22CC04", "111111104", "Dự án lỗi", "Radio 3.6", "", "offline", "", "", "", "", "", "", "Lỗi nguồn", "2026-11-22"],
+      ["AA11BB22CC05", "111111105", "Dự án A", "Radio 2.0", "", "offline", "", "", "", "", "1005", "", "", "2026-10-15"],
+      ["AA11BB22CC06", "111111106", "Dự án Cũ", "Radio 3.6", "", "offline", "", "", "", "", "3001", "", "", ""],
+      ["AA11BB22CC07", "111111107", "Kho thiết bị", "Radio 3.6", "", "offline", "", "", "", "", "", "", "", ""]
+    ]);
+
+    const res = sandbox.handleSyncDashboard({});
+    assert.equal(res.status, "ok");
+    assert.equal(res.sheet_name, "DASHBOARD");
+    assert.equal(res.summary.total_devices, 7);
+    assert.equal(res.summary.online, 1);
+    assert.equal(res.summary.qa_month_total, 4, "Nov QA should count 2 (Dự án A) + 1 (Dự án B) + 1 (Dự án lỗi) = 4");
+    assert.equal(res.summary.qa_month_pass, 3);
+    assert.equal(res.summary.qa_month_error, 1);
+    assert.equal(res.summary.missing_qa_date, 1, "Dự án Cũ has 1 eligible box missing qa_date");
+    assert.equal(res.summary.months_count, 2, "Should have 2 months in history (11/2026 and 10/2026)");
+
+    const dashSheet = sandbox.SpreadsheetApp.getActiveSpreadsheet().getSheetByName("DASHBOARD");
+    assert.ok(dashSheet, "DASHBOARD sheet must be created");
+    const flatText = dashSheet.rows.map(r => r.join(" | ")).join("\n");
+    assert.match(flatText, /DASHBOARD TỔNG QUAN/);
+    assert.match(flatText, /TỔNG CỘNG QA THÁNG 11\/2026/);
+    assert.match(flatText, /11\/2026/);
+    assert.match(flatText, /10\/2026/);
+    assert.match(flatText, /Dự án lỗi/);
+    assert.match(flatText, /PHÂN BỔ THIẾT BỊ THEO PHẦN MỀM/);
+
+    // Verify syncProjectSheets protects DASHBOARD and does NOT delete or ingest it
+    sandbox.syncProjectSheets();
+    assert.ok(sandbox.SpreadsheetApp.getActiveSpreadsheet().getSheetByName("DASHBOARD"), "DASHBOARD must stay protected during syncProjectSheets");
+  }
+
+  console.log("✅ Backend Monthly QA & Dashboard tests passed (5/5)");
 }
 
 function createMockElement(tag, id = "") {
