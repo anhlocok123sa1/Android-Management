@@ -2,13 +2,20 @@
 // SGL SMART BROADCAST CLOUD — FRONTEND APPLICATION LOGIC
 // ============================================================================
 
-const DEFAULT_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxqawYpW8SebK0EK21Cl7C2uw6vN3-Jr7vQIHSAbNxtwXA5H7c_lYRNhXuB7104P0NN/exec";
+const DEFAULT_SUPABASE_URL = "https://ecxzwxjalcifpiuskdty.supabase.co";
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-GlsGNPcgUkdJQ9Bhmfn8g_a9f1Cd46";
+const DEFAULT_SUPABASE_WEBHOOK = `${DEFAULT_SUPABASE_URL}/rest/v1/rpc/sgl_webhook`;
+const DEFAULT_SUPABASE_DASHBOARD_URL = "https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor";
+const DEFAULT_GAS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxqawYpW8SebK0EK21Cl7C2uw6vN3-Jr7vQIHSAbNxtwXA5H7c_lYRNhXuB7104P0NN/exec";
+const DEFAULT_WEBHOOK_URL = DEFAULT_SUPABASE_WEBHOOK;
 const DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1-7ZrYTDnoL68BNB7D9QQWxhDGcGNXW3VVfdedAtejAg/edit";
+const SB_WEBHOOK_STORAGE_KEY = "sgl_sb_webhook_url";
 // Mật khẩu AnyDesk mặc định được mã hóa XOR bằng khóa dẫn xuất SHA-256 từ phiên đăng nhập Admin (không lưu plaintext trong mã nguồn)
 const ENCRYPTED_DEFAULT_AD_PASS = "dfd2a30ec67f7af35d";
 
 let state = {
-  webhookUrl: localStorage.getItem("sgl_webhook_url") || DEFAULT_WEBHOOK_URL,
+  webhookUrl: localStorage.getItem(SB_WEBHOOK_STORAGE_KEY) || DEFAULT_WEBHOOK_URL,
+  supabaseKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
   sheetUrl: localStorage.getItem("sgl_sheet_url") || DEFAULT_SHEET_URL,
   adPass: localStorage.getItem("sgl_ad_pass") || "",
   printServerUrl: localStorage.getItem("sgl_print_server_url") || "",
@@ -25,8 +32,29 @@ let state = {
   isAddingDevice: false,
   iotStatusMap: {},
   cmsIotConfigured: false,
-  localTokenSynced: false
+  localTokenSynced: false,
+  currentPage: 1,
+  pageSize: 100
 };
+
+let searchDebounceTimer = null;
+
+function isUsingSupabaseBackend() {
+  const u = String(state.webhookUrl || "");
+  return u.includes(".supabase.co") || u.includes("/rest/v1/rpc/sgl_webhook");
+}
+
+function updateTopBackendButton() {
+  const btn = document.getElementById("btnOpenSheetTop");
+  if (!btn) return;
+  if (isUsingSupabaseBackend()) {
+    btn.href = DEFAULT_SUPABASE_DASHBOARD_URL;
+    btn.textContent = "⚡ Mở Supabase Bảng";
+  } else {
+    btn.href = state.sheetUrl || DEFAULT_SHEET_URL;
+    btn.textContent = "📊 Mở Google Sheet";
+  }
+}
 
 // Đọc tham số URL chia sẻ nhanh nếu có: ?printer=https://...
 try {
@@ -430,14 +458,19 @@ function unlockApplication() {
   if (document.getElementById("txtPrintServerUrl")) {
     document.getElementById("txtPrintServerUrl").value = state.printServerUrl;
   }
-  document.getElementById("btnOpenSheetTop").href = state.sheetUrl;
+  updateTopBackendButton();
 
   refreshAllData();
   autoSyncLocalTunnel();
   loadExternalSheetConfig();
   loadCmsIotConfigStatus();
   if (syncIntervalId) clearInterval(syncIntervalId);
-  syncIntervalId = setInterval(refreshAllData, 30000);
+  // Tối ưu băng thông cho Supabase Free (5GB/tháng): chỉ đồng bộ nền 5 phút/lần và bỏ qua khi tab đang ẩn
+  const syncPeriodMs = isUsingSupabaseBackend() ? 300000 : 30000;
+  syncIntervalId = setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    refreshAllData();
+  }, syncPeriodMs);
 }
 
 async function handleLoginSubmit(event) {
@@ -596,8 +629,46 @@ function isRetryableApiResult(res) {
   return msg.includes("đang bận") || msg.includes("thử lại sau") || msg.includes("service invoked too many times") || msg.includes("lock");
 }
 
+async function apiSupabaseRpc(bodyObj, options = {}) {
+  const timeoutMs = options.timeoutMs || 25000;
+  const ctrl = new AbortController();
+  const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(state.webhookUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "apikey": state.supabaseKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY
+      },
+      body: JSON.stringify({ payload: bodyObj }),
+      signal: ctrl.signal
+    });
+  } catch (err) {
+    throw classifyFetchError(err);
+  } finally {
+    clearTimeout(timerId);
+  }
+  const rawText = await resp.text();
+  const data = parseApiJsonResponse(rawText, resp.status);
+  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth") {
+    handleLogout("🔒 Từ chối truy cập: Vui lòng đăng nhập lại tài khoản Quản trị viên!");
+    throw new Error(data.message || "UNAUTHORIZED");
+  }
+  return data;
+}
+
 async function apiGet(params, options = {}) {
   const sess = getStoredAuthSession();
+  if (isUsingSupabaseBackend()) {
+    const bodyObj = Object.assign({}, params);
+    if (sess) {
+      if (sess.token) bodyObj.auth_token = sess.token;
+      if (sess.legacyToken) bodyObj.legacy_token = sess.legacyToken;
+    }
+    return apiSupabaseRpc(bodyObj, options);
+  }
+
   const url = new URL(state.webhookUrl);
   Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
   if (sess) {
@@ -635,6 +706,10 @@ async function apiPost(payload, options = {}) {
     if (!bodyObj.auth_token && sess.token) bodyObj.auth_token = sess.token;
     if (!bodyObj.legacy_token && sess.legacyToken) bodyObj.legacy_token = sess.legacyToken;
   }
+  if (isUsingSupabaseBackend()) {
+    return apiSupabaseRpc(bodyObj, options);
+  }
+
   const timeoutMs = options.timeoutMs || 35000;
   const ctrl = new AbortController();
   const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -1115,20 +1190,49 @@ function updateProjectFiltersAndPills() {
   pillsBar.innerHTML = pillsHtml;
 }
 
+function onSearchInput() {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => {
+    state.currentPage = 1;
+    renderDeviceTable();
+  }, 180);
+}
+
+function onFilterControlChange() {
+  state.currentPage = 1;
+  renderDeviceTable();
+}
+
+function setDeviceTablePage(page) {
+  state.currentPage = Math.max(1, parseInt(page, 10) || 1);
+  renderDeviceTable();
+  const tableScroll = document.querySelector(".table-scroll");
+  if (tableScroll) tableScroll.scrollTop = 0;
+}
+
+function setDevicePageSize(size) {
+  state.pageSize = parseInt(size, 10) || 0;
+  state.currentPage = 1;
+  renderDeviceTable();
+}
+
 function setProjectFilter(projName) {
   const sel = document.getElementById("selFilterProject");
   sel.value = projName;
+  state.currentPage = 1;
   updateProjectFiltersAndPills();
   renderDeviceTable();
 }
 
 function onProjectSelectChange() {
+  state.currentPage = 1;
   updateProjectFiltersAndPills();
   renderDeviceTable();
 }
 
 function setStatusFilter(statusTag) {
   document.getElementById("selFilterStatus").value = statusTag;
+  state.currentPage = 1;
   renderDeviceTable();
 }
 
@@ -1202,6 +1306,8 @@ function renderDeviceTable() {
   state.filteredDevices = filtered;
   updateSelectedCounter();
 
+  const paginationEl = document.getElementById("deviceTablePagination");
+
   if (filtered.length === 0) {
     tbody.innerHTML = `
       <tr>
@@ -1210,11 +1316,22 @@ function renderDeviceTable() {
         </td>
       </tr>
     `;
+    if (paginationEl) paginationEl.innerHTML = "";
     return;
   }
 
+  const totalItems = filtered.length;
+  const pageSize = state.pageSize > 0 ? state.pageSize : totalItems;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  if (state.currentPage > totalPages) state.currentPage = totalPages;
+  if (state.currentPage < 1) state.currentPage = 1;
+  const startIdx = (state.currentPage - 1) * pageSize;
+  const endIdx = Math.min(totalItems, startIdx + pageSize);
+  const pageItems = filtered.slice(startIdx, endIdx);
+
   let html = "";
-  filtered.forEach((d, idx) => {
+  pageItems.forEach((d, pageOffset) => {
+    const idx = startIdx + pageOffset;
     const mac = d.mac || "";
     const adId = d.anydesk_id || "";
     const iotId = d.iot_id || d.iot || "-";
@@ -1240,7 +1357,7 @@ function renderDeviceTable() {
     html += `
       <tr class="${isChecked ? 'selected-row' : ''} ${isRecent ? 'newly-added-row' : ''}">
         <td>
-          <input type="checkbox" ${isChecked ? "checked" : ""} onchange="toggleSelectDevice('${safeMac}', this.checked)" />
+          <input type="checkbox" ${isChecked ? "checked" : ""} onchange="toggleSelectDevice('${safeMac}', this.checked, this)" />
         </td>
         <td class="mono" style="color:var(--text-muted);">${idx + 1}</td>
         <td><span class="badge ${badgeClass}">${st.label}</span></td>
@@ -1297,15 +1414,41 @@ function renderDeviceTable() {
   });
 
   tbody.innerHTML = html;
+
+  if (paginationEl) {
+    paginationEl.innerHTML = `
+      <div>
+        Hiển thị <strong>${startIdx + 1}–${endIdx}</strong> / <strong>${totalItems.toLocaleString("vi-VN")}</strong> thiết bị
+      </div>
+      <div class="table-pagination-controls">
+        <label style="font-size:12px;">Số dòng/trang:
+          <select onchange="setDevicePageSize(this.value)">
+            <option value="50" ${state.pageSize === 50 ? "selected" : ""}>50</option>
+            <option value="100" ${state.pageSize === 100 ? "selected" : ""}>100</option>
+            <option value="200" ${state.pageSize === 200 ? "selected" : ""}>200</option>
+            <option value="0" ${state.pageSize === 0 ? "selected" : ""}>Tất cả</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn-outline btn-sm" onclick="setDeviceTablePage(${state.currentPage - 1})" ${state.currentPage <= 1 ? "disabled" : ""}>◀ Trước</button>
+        <span class="mono">Trang ${state.currentPage} / ${totalPages}</span>
+        <button type="button" class="btn btn-outline btn-sm" onclick="setDeviceTablePage(${state.currentPage + 1})" ${state.currentPage >= totalPages ? "disabled" : ""}>Sau ▶</button>
+      </div>
+    `;
+  }
 }
 
 // ============================================================================
 // SELECTION & CLIPBOARD
 // ============================================================================
-function toggleSelectDevice(mac, checked) {
+function toggleSelectDevice(mac, checked, checkboxEl) {
   if (checked) state.selectedMacs.add(mac);
   else state.selectedMacs.delete(mac);
   updateSelectedCounter();
+  if (checkboxEl && typeof checkboxEl.closest === "function") {
+    const tr = checkboxEl.closest("tr");
+    if (tr) tr.classList.toggle("selected-row", !!checked);
+    return;
+  }
   renderDeviceTable();
 }
 
@@ -2429,21 +2572,41 @@ function saveSettings() {
     }
   }
 
-  localStorage.setItem("sgl_webhook_url", state.webhookUrl);
+  localStorage.setItem(SB_WEBHOOK_STORAGE_KEY, state.webhookUrl);
   localStorage.setItem("sgl_sheet_url", state.sheetUrl);
   if (state.adPass && state.adPass !== defaultAdPass) {
     localStorage.setItem("sgl_ad_pass", state.adPass);
   } else {
     localStorage.removeItem("sgl_ad_pass");
   }
-  document.getElementById("btnOpenSheetTop").href = state.sheetUrl;
+  updateTopBackendButton();
 
   showToast("✔ Đã lưu cấu hình hệ thống!");
   refreshAllData();
 }
 
+function useSupabaseBackend() {
+  state.webhookUrl = DEFAULT_SUPABASE_WEBHOOK;
+  localStorage.setItem(SB_WEBHOOK_STORAGE_KEY, state.webhookUrl);
+  const inp = document.getElementById("txtWebhookUrl");
+  if (inp) inp.value = state.webhookUrl;
+  updateTopBackendButton();
+  showToast("⚡ Đã chuyển sang Supabase Cloud (PostgreSQL 24/7)!");
+  refreshAllData();
+}
+
+function useGoogleSheetBackend() {
+  state.webhookUrl = DEFAULT_GAS_WEBHOOK_URL;
+  localStorage.setItem(SB_WEBHOOK_STORAGE_KEY, state.webhookUrl);
+  const inp = document.getElementById("txtWebhookUrl");
+  if (inp) inp.value = state.webhookUrl;
+  updateTopBackendButton();
+  showToast("☁️ Đã chuyển tạm sang Google Apps Script Cloud!");
+  refreshAllData();
+}
+
 function resetDefaultSettings() {
-  localStorage.removeItem("sgl_webhook_url");
+  localStorage.removeItem(SB_WEBHOOK_STORAGE_KEY);
   localStorage.removeItem("sgl_sheet_url");
   localStorage.removeItem("sgl_ad_pass");
   localStorage.removeItem("sgl_print_server_url");
@@ -2459,9 +2622,9 @@ function resetDefaultSettings() {
   if (document.getElementById("txtPrintServerUrl")) {
     document.getElementById("txtPrintServerUrl").value = "";
   }
-  document.getElementById("btnOpenSheetTop").href = state.sheetUrl;
+  updateTopBackendButton();
 
-  showToast("🔄 Đã khôi phục cấu hình mặc định!");
+  showToast("🔄 Đã khôi phục cấu hình mặc định (Supabase Cloud)!");
   refreshAllData();
 }
 

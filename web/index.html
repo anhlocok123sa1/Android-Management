@@ -97,8 +97,8 @@
     <div class="brand">
       <div class="brand-logo">SGL</div>
       <div>
-        <div class="brand-title">SGL SMART BROADCAST CLOUD</div>
-        <div class="brand-subtitle">Hệ Thống Quản Trị &amp; Điều Khiển Thiết Bị Truyền Thanh Android</div>
+        <div class="brand-title">SGL SMART BROADCAST CLOUD <span class="badge badge-online" style="font-size:10px; vertical-align:middle; margin-left:6px;">⚡ SUPABASE CLOUD</span></div>
+        <div class="brand-subtitle">Hệ Thống Quản Trị &amp; Điều Khiển Thiết Bị Truyền Thanh (PostgreSQL Cloud 24/7)</div>
       </div>
     </div>
 
@@ -118,7 +118,7 @@
     </nav>
 
     <div class="topbar-actions">
-      <div class="sync-indicator" title="Tự động đồng bộ mỗi 30 giây">
+      <div class="sync-indicator" title="Tự động đồng bộ mỗi 5 phút (tiết kiệm băng thông) hoặc bấm Làm mới">
         <span class="pulse-dot" id="syncDot"></span>
         <span id="lblLastSync">Đang kết nối...</span>
       </div>
@@ -128,8 +128,8 @@
       <button id="btnToggleTheme" class="btn btn-outline btn-sm" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối">
         ☀️ Chế độ sáng
       </button>
-      <a id="btnOpenSheetTop" href="https://docs.google.com/spreadsheets/d/1-7ZrYTDnoL68BNB7D9QQWxhDGcGNXW3VVfdedAtejAg/edit" target="_blank" class="btn btn-cyan btn-sm" style="text-decoration:none;">
-        📊 Mở Google Sheet
+      <a id="btnOpenSheetTop" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" class="btn btn-cyan btn-sm" style="text-decoration:none;">
+        ⚡ Mở Supabase Bảng
       </a>
       <button class="btn btn-danger btn-sm" onclick="handleLogout()" title="Đăng xuất khỏi phiên làm việc">
         🚪 Đăng xuất
@@ -216,15 +216,15 @@
             type="text"
             id="txtSearch"
             class="input-control search-box"
-            placeholder="🔍 Tìm kiếm MAC, AnyDesk ID, Mã ICS, Dự án, Ghi chú..."
-            oninput="renderDeviceTable()"
+            placeholder="🔍 Tìm kiếm MAC, AnyDesk ID, Mã IoT, Mã ICS, Dự án, Ghi chú..."
+            oninput="onSearchInput()"
           />
 
           <select id="selFilterProject" class="select-control" onchange="onProjectSelectChange()">
             <option value="ALL">📁 Dự án: TẤT CẢ</option>
           </select>
 
-          <select id="selFilterSoftware" class="select-control" onchange="renderDeviceTable()">
+          <select id="selFilterSoftware" class="select-control" onchange="onFilterControlChange()">
             <option value="ALL">💿 Phần mềm: TẤT CẢ</option>
             <option value="Radio 3.6">Radio 3.6</option>
             <option value="VNPT ICS">VNPT ICS</option>
@@ -232,7 +232,7 @@
             <option value="Radio 2.0">Radio 2.0</option>
           </select>
 
-          <select id="selFilterStatus" class="select-control" onchange="renderDeviceTable()">
+          <select id="selFilterStatus" class="select-control" onchange="onFilterControlChange()">
             <option value="ALL">📡 Trạng thái: TẤT CẢ</option>
             <option value="online">🟢 Đang Online</option>
             <option value="slow">🟡 Mạng Chậm</option>
@@ -306,12 +306,13 @@
             <tbody id="deviceTableBody">
               <tr>
                 <td colspan="13" style="text-align:center; padding:32px; color:var(--text-secondary);">
-                  ⏳ Đang tải danh sách thiết bị từ Google Sheet Cloud...
+                  ⏳ Đang tải danh sách thiết bị từ Supabase Cloud...
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
+        <div id="deviceTablePagination" class="table-pagination"></div>
       </div>
     </section>
 
@@ -466,8 +467,13 @@
         </div>
 
         <div class="form-row" id="rowGoogleWebhook">
-          <label>Google Apps Script Webhook URL:</label>
+          <label>Backend API URL (Mặc định: Supabase Cloud <code>/rest/v1/rpc/sgl_webhook</code>):</label>
           <input type="text" id="txtWebhookUrl" class="input-control mono" />
+          <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-success btn-sm" onclick="useSupabaseBackend()">⚡ Dùng Supabase Cloud (Nhanh 24/7)</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="useGoogleSheetBackend()">☁️ Chuyển tạm sang Google Sheet</button>
+            <a href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" class="btn btn-cyan btn-sm" style="text-decoration:none;">🗄️ Mở Supabase Table Editor</a>
+          </div>
         </div>
 
         <div class="form-row" id="rowGoogleSheet">
