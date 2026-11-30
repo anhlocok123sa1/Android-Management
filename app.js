@@ -2570,34 +2570,80 @@ async function printDeviceLabel(anydeskId, iotId) {
     }
   }
 
-  // Xác định địa chỉ máy in (Print Server)
+  // Xác định địa chỉ máy in (Print Server):
+  // 1. Nếu đang mở trực tiếp từ localhost/127.0.0.1 -> in thẳng qua chính server cục bộ (bỏ qua Cloudflare Tunnel cũ/chết).
+  // 2. Nếu đang mở từ GitHub Pages -> thử in thẳng qua máy xưởng cục bộ (127.0.0.1:8080) trước (siêu nhanh, không phụ thuộc Cloudflare 429);
+  //    nếu không có server cục bộ (đang đứng ở máy tính/điện thoại khác) -> mới dùng Cloudflare Tunnel từ xa (state.printServerUrl).
+  const isLocalPage = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const printPayload = JSON.stringify({ anydesk_id: adClean, iot_id: finalIot });
+
+  showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+
+  if (isLocalPage) {
+    try {
+      const resp = await fetch("/api/print_label", {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: printPayload
+      });
+      const result = await resp.json();
+      if (result.status === "ok") {
+        showToast(`🖨️ In tem thành công cho Box ${adClean}!`);
+        return true;
+      }
+      showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`);
+      return false;
+    } catch (err) {
+      showToast(`❌ Không thể kết nối máy in cục bộ: ${err.message}`);
+      return false;
+    }
+  }
+
+  // Đang ở GitHub Pages: ưu tiên thử 127.0.0.1:8080 trước (timeout kết nối ngắn)
+  try {
+    const localCtrl = new AbortController();
+    const localTimer = setTimeout(() => localCtrl.abort(), 4500);
+    const localResp = await fetch("http://127.0.0.1:8080/api/print_label", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: printPayload,
+      signal: localCtrl.signal
+    });
+    clearTimeout(localTimer);
+    if (localResp.ok) {
+      const localResult = await localResp.json();
+      if (localResult.status === "ok") {
+        showToast(`🖨️ In tem thành công cho Box ${adClean} (Máy in cục bộ)!`);
+        return true;
+      }
+      showToast(`❌ Lỗi máy in: ${localResult.message || "Không thể in"}`);
+      return false;
+    }
+  } catch (localErr) {
+    // Máy đang thao tác không bật CHAY_WEB_QUAN_LY.bat -> chuyển sang in từ xa qua Cloudflare Tunnel
+  }
+
   let targetServer = (state.printServerUrl || "").trim();
   if (!targetServer) {
-    if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
-      targetServer = window.location.origin;
-    } else {
-      const inputUrl = prompt(
-        "Chưa cấu hình Link Máy In Cục Bộ (Cloudflare Tunnel HTTPS)!\nVui lòng dán link Cloudflare do máy tính xưởng cung cấp (VD: https://xxxx.trycloudflare.com):",
-        ""
-      );
-      if (!inputUrl || !inputUrl.trim()) return false;
-      targetServer = inputUrl.trim().replace(/\/+$/, "");
-      state.printServerUrl = targetServer;
-      localStorage.setItem("sgl_print_server_url", targetServer);
-      if (document.getElementById("txtPrintServerUrl")) {
-        document.getElementById("txtPrintServerUrl").value = targetServer;
-      }
+    const inputUrl = prompt(
+      "Chưa cấu hình Link Máy In Cục Bộ (Cloudflare Tunnel HTTPS)!\nVui lòng dán link Cloudflare do máy tính xưởng cung cấp (VD: https://xxxx.trycloudflare.com):",
+      ""
+    );
+    if (!inputUrl || !inputUrl.trim()) return false;
+    targetServer = inputUrl.trim().replace(/\/+$/, "");
+    state.printServerUrl = targetServer;
+    localStorage.setItem("sgl_print_server_url", targetServer);
+    if (document.getElementById("txtPrintServerUrl")) {
+      document.getElementById("txtPrintServerUrl").value = targetServer;
     }
   }
   targetServer = targetServer.replace(/\/+$/, "");
 
-  showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
-
   try {
     const resp = await fetch(`${targetServer}/api/print_label`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ anydesk_id: adClean, iot_id: finalIot })
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: printPayload
     });
     const result = await resp.json();
     if (result.status === "ok") {
@@ -2747,13 +2793,13 @@ function escapeHtml(str) {
 // ============================================================================
 // AUTO-SYNC CLOUDFLARE TUNNEL TỪ MÁY CỤC BỘ LÊN CLOUD / GITHUB PAGES
 // ============================================================================
-async function autoSyncLocalTunnel() {
+async function autoSyncLocalTunnel(retryAttempt = 0) {
   const sess = getStoredAuthSession();
   if (!sess) return;
 
   const baseCandidates = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
     ? [window.location.origin]
-    : ["http://localhost:8080", "http://127.0.0.1:8080"];
+    : ["http://127.0.0.1:8080", "http://localhost:8080"];
 
   for (const baseUrl of baseCandidates) {
     try {
@@ -2768,7 +2814,7 @@ async function autoSyncLocalTunnel() {
       try {
         const tokResp = await fetch(`${baseUrl}/api/sync_admin_token`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify({
             auth_token: sess.token || "",
             legacy_token: sess.legacyToken || "",
@@ -2779,7 +2825,7 @@ async function autoSyncLocalTunnel() {
           const tokData = await tokResp.json();
           if (tokData && tokData.status === "ok" && !state.localTokenSynced) {
             state.localTokenSynced = true;
-            showToast("🔐 Đã liên kết máy xưởng — từ lần bật sau sẽ tự đẩy Cloudflare Tunnel!");
+            showToast("🔐 Đã liên kết máy xưởng — in trực tiếp & tự đồng bộ máy in đã sẵn sàng!");
           }
         }
       } catch (e) {}
@@ -2801,6 +2847,9 @@ async function autoSyncLocalTunnel() {
           }).catch(() => {});
         }
         showToast(`⚡ Đã tự động cập nhật Cloudflare Tunnel mới: ${localTunnel}`);
+      } else if (!localTunnel && retryAttempt < 3) {
+        // Cloudflare Tunnel có thể đang khởi động hoặc chờ hồi rate-limit 429 -> kiểm tra lại sau 20s
+        setTimeout(() => autoSyncLocalTunnel(retryAttempt + 1), 20000);
       }
       return;
     } catch (e) {
