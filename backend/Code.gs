@@ -1444,13 +1444,15 @@ function routeAction(action, params) {
     case "get_tasks":
       return handleGetTasks(params);
 
-    // External Google Sheet Auto-Sync Actions (Admin)
+    // External Google Sheet Auto-Sync Actions (Admin + Box Bridge)
     case "get_external_sheet_config":
       return handleGetExternalSheetConfig();
     case "save_external_sheet_config":
       return handleSaveExternalSheetConfig(params);
     case "sync_device_to_external_sheet":
       return handleSyncDeviceToExternalSheet(params);
+    case "box_external_sync":
+      return handleBoxExternalSync(params);
 
     // SaigonIoT CMS On-Demand Lookup Actions (Admin)
     case "get_cmsiot_config_status":
@@ -2293,31 +2295,45 @@ function handleRegisterDevice(params) {
       Logger.log("syncProjectSheets error in register_device: " + syncErr.message);
     }
 
+    // Chuyển tiếp đăng ký từ Box APK cũ (không có admin auth) sang Supabase Cloud
+    // và lấy lại project + iot_id thực tế từ Supabase để đẩy Sheet ngoài chính xác!
+    var supaSyncRes = null;
+    if (!isAdmin && upsertRes.mac && !isPlaceholderMac(upsertRes.mac)) {
+      try {
+        supaSyncRes = callSupabaseRpcFromGas({
+          action: "register_device",
+          mac: upsertRes.mac,
+          anydesk_id: upsertRes.anydesk_id || anydeskId,
+          software: upsertRes.software || "",
+          mac_ics: upsertRes.mac_ics || "",
+          app_version: params.app_version ? String(params.app_version) : "",
+          storage_mb: params.storage_mb ? String(params.storage_mb) : ""
+        });
+      } catch (supaFwdErr) {
+        Logger.log("register_device forward to Supabase warning: " + supaFwdErr.message);
+      }
+    }
+
+    var effectiveAnydesk = (supaSyncRes && supaSyncRes.anydesk_id) ? String(supaSyncRes.anydesk_id).trim() : (upsertRes.anydesk_id || anydeskId);
+    var effectiveIot = (supaSyncRes && supaSyncRes.iot_id) ? String(supaSyncRes.iot_id).trim() : (upsertRes.iot_id || (params.iot_id ? String(params.iot_id).trim() : ""));
+    var effectiveIcs = (supaSyncRes && supaSyncRes.mac_ics) ? String(supaSyncRes.mac_ics).trim() : (upsertRes.mac_ics || (params.mac_ics ? String(params.mac_ics).trim() : ""));
+    var effectiveProj = (supaSyncRes && supaSyncRes.project && supaSyncRes.project !== "Kho thiết bị")
+      ? String(supaSyncRes.project).trim()
+      : (upsertRes.project || "");
+
     // Tự động đẩy sang Google Sheet đích ngoài (nếu Admin đã cấu hình)
     var extSyncInfo = null;
     try {
       extSyncInfo = trySyncDeviceToExternalSheet({
         mac: upsertRes.mac,
-        anydesk_id: upsertRes.anydesk_id || anydeskId,
-        iot_id: upsertRes.iot_id || (params.iot_id ? String(params.iot_id).trim() : ""),
-        mac_ics: upsertRes.mac_ics || (params.mac_ics ? String(params.mac_ics).trim() : ""),
-        project: upsertRes.project || ""
+        anydesk_id: effectiveAnydesk,
+        iot_id: effectiveIot,
+        mac_ics: effectiveIcs,
+        project: effectiveProj
       });
     } catch (extErr) {
       Logger.log("trySyncDeviceToExternalSheet error in register_device: " + extErr.message);
       extSyncInfo = { synced: false, error: extErr.message || String(extErr) };
-    }
-
-    // Chuyển tiếp đăng ký từ Box APK cũ (không có admin auth) sang Supabase Cloud
-    if (!isAdmin && upsertRes.mac && !isPlaceholderMac(upsertRes.mac)) {
-      forwardHeartbeatsBatchToSupabase([{
-        mac: upsertRes.mac,
-        anydesk_id: upsertRes.anydesk_id || anydeskId,
-        software: upsertRes.software || "",
-        mac_ics: upsertRes.mac_ics || "",
-        app_version: params.app_version ? String(params.app_version) : "",
-        storage_mb: params.storage_mb ? String(params.storage_mb) : ""
-      }]);
     }
 
     return {
@@ -2325,11 +2341,11 @@ function handleRegisterDevice(params) {
       is_new: upsertRes.isNew,
       matched_by_anydesk: upsertRes.matchedByAnydesk,
       mac: upsertRes.mac,
-      anydesk_id: upsertRes.anydesk_id || anydeskId,
-      iot_id: upsertRes.iot_id || "",
-      project: upsertRes.project,
+      anydesk_id: effectiveAnydesk,
+      iot_id: effectiveIot,
+      project: effectiveProj || upsertRes.project,
       software: upsertRes.software,
-      mac_ics: upsertRes.mac_ics || "",
+      mac_ics: effectiveIcs,
       imei_sim: upsertRes.imei_sim || "",
       notes: upsertRes.notes || "",
       qa_date: upsertRes.qa_date || "",
@@ -5158,6 +5174,66 @@ function handleSyncDeviceToExternalSheet(params) {
     sheet_name: lastResult ? lastResult.sheet_name : "",
     message: "Đã đẩy " + syncedCount + " thiết bị sang Sheet '" + (lastResult ? lastResult.sheet_name : "") + "' (dòng " + (lastResult ? lastResult.row : "?") + ")!"
   };
+}
+
+/**
+ * POST action=box_external_sync
+ * Cầu nối gọn nhẹ cho Android Box APK (bản Supabase): sau khi Box đăng ký trực tiếp lên Supabase
+ * và nhận về thông tin dự án + IoT + MAC + Mã ICS, Box gọi action này để tự động điền sang Google Sheet ngoài.
+ */
+function handleBoxExternalSync(params) {
+  var cleanMac = String(params.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+  if (!cleanMac || !/^[0-9A-F]{12}$/.test(cleanMac) || isPlaceholderMac(cleanMac)) {
+    return {
+      status: "error",
+      code: "UNAUTHORIZED",
+      message: "Thiếu địa chỉ MAC hợp lệ (12 ký tự hex)."
+    };
+  }
+
+  try {
+    var cache = CacheService.getScriptCache();
+    var rateKey = "sgl_box_ext_sync_rate_v1";
+    var cnt = parseInt(cache.get(rateKey) || "0", 10);
+    if (cnt >= 120) {
+      return {
+        status: "error",
+        code: "RATE_LIMITED",
+        message: "Quá giới hạn tần suất đẩy Sheet ngoài, vui lòng thử lại sau."
+      };
+    }
+    cache.put(rateKey, String(cnt + 1), 60);
+  } catch (rateErr) {}
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận ghi Sheet ngoài, vui lòng thử lại."
+    };
+  }
+
+  try {
+    var extRes = trySyncDeviceToExternalSheet({
+      mac: cleanMac,
+      anydesk_id: normalizeAnydeskId(params.anydesk_id),
+      iot_id: String(params.iot_id || "").trim(),
+      mac_ics: String(params.mac_ics || "").trim(),
+      project: String(params.project || "").trim()
+    }, false);
+
+    return {
+      status: "ok",
+      mac: cleanMac,
+      external_sync: extRes
+    };
+  } catch (err) {
+    return errorResponse("Lỗi đẩy Sheet ngoài từ Box: " + err.message);
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // ==============================================================================
