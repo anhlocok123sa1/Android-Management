@@ -6,6 +6,7 @@ import re
 import socketserver
 import subprocess
 import threading
+import time
 import urllib.request
 import webbrowser
 from sgl_manager.config import DEFAULT_ANYDESK_PASS, WEBHOOK_URL, open_anydesk_session
@@ -223,38 +224,94 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def _cleanup_stale_cloudflared():
+    """Dọn các tiến trình cloudflared.exe cũ bị treo từ các lần chạy trước để tránh bị Cloudflare giới hạn 429."""
+    if os.name != "nt":
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/IM", "cloudflared.exe"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=0x08000000,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
 def start_cloudflared_tunnel(port: int = PORT):
-    """Tự động kích hoạt Cloudflare Tunnel tạo link HTTPS công khai miễn phí."""
+    """Tự động kích hoạt Cloudflare Tunnel tạo link HTTPS công khai miễn phí (có tự động thử lại nếu dính 429)."""
     global ACTIVE_TUNNEL_URL
     cf_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "cloudflared.exe")
     if not os.path.isfile(cf_bin):
         return
 
+    _cleanup_stale_cloudflared()
+    current_proc = [None]
+
+    def _kill_current():
+        p = current_proc[0]
+        if p is not None and p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    atexit.register(_kill_current)
+
     def _monitor():
         global ACTIVE_TUNNEL_URL
-        try:
-            CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-            proc = subprocess.Popen(
-                [cf_bin, "tunnel", "--url", f"http://127.0.0.1:{port}"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                creationflags=CREATE_NO_WINDOW
-            )
-            atexit.register(lambda: proc.kill() if proc.poll() is None else None)
-            for line in proc.stderr:
-                m = re.search(r"https://[a-zA-Z0-9\-]+\.trycloudflare\.com", line)
-                if m:
-                    ACTIVE_TUNNEL_URL = m.group(0)
-                    print("\n" + "=" * 64)
-                    print("  ⚡ CLOUDFLARE TUNNEL DA HOAT DONG (IN TU XA QUA WEB GITHUB)")
-                    print(f"  👉 LINK HTTPS: {ACTIVE_TUNNEL_URL}")
-                    print("=" * 64)
-                    push_tunnel_url_to_cloud(ACTIVE_TUNNEL_URL)
-                    print("")
-                    break
-        except Exception:
-            pass
+        CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+        retry_delays = [30, 60, 120, 180]
+        attempt = 0
+
+        while True:
+            got_url = False
+            hit_rate_limit = False
+            try:
+                proc = subprocess.Popen(
+                    [cf_bin, "tunnel", "--url", f"http://127.0.0.1:{port}"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                current_proc[0] = proc
+                for line in proc.stdout:
+                    if "429" in line or "Tunnelstore request failed" in line:
+                        hit_rate_limit = True
+                    m = re.search(r"https://[a-zA-Z0-9\-]+\.trycloudflare\.com", line)
+                    if m and not got_url:
+                        got_url = True
+                        attempt = 0
+                        ACTIVE_TUNNEL_URL = m.group(0)
+                        print("\n" + "=" * 64)
+                        print("  ⚡ CLOUDFLARE TUNNEL DA HOAT DONG (IN TU XA QUA WEB GITHUB)")
+                        print(f"  👉 LINK HTTPS: {ACTIVE_TUNNEL_URL}")
+                        print("=" * 64)
+                        push_tunnel_url_to_cloud(ACTIVE_TUNNEL_URL)
+                        print("")
+                proc.wait()
+            except Exception as exc:
+                print(f"  ⚠️ Lỗi tiến trình Cloudflare Tunnel: {exc}")
+
+            if got_url:
+                ACTIVE_TUNNEL_URL = ""
+                delay = 15
+                print(f"  ⚠️ Cloudflare Tunnel vừa ngắt kết nối — tự kết nối lại sau {delay}s...")
+            else:
+                delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+                attempt += 1
+                if hit_rate_limit:
+                    print(f"  ⚠️ Cloudflare tạm giới hạn tạo link từ xa (HTTP 429).")
+                    print(f"     🖨️ In tem trực tiếp trên máy tính này vẫn hoạt động bình thường (127.0.0.1:{port})!")
+                    print(f"     ⏳ Sẽ tự thử tạo lại link in từ xa sau {delay} giây...")
+                else:
+                    print(f"  ⚠️ Chưa tạo được Cloudflare Tunnel — tự thử lại sau {delay} giây...")
+
+            time.sleep(delay)
 
     t = threading.Thread(target=_monitor, daemon=True)
     t.start()
