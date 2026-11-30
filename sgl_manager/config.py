@@ -102,18 +102,17 @@ def open_anydesk_session(ad_id: str, password: str = DEFAULT_ANYDESK_PASS, clipb
     if not exe:
         return False, f"Không tìm thấy file AnyDesk.exe trên máy tính.\nĐã sao chép mật khẩu ({password}) vào Clipboard."
 
-    CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
     try:
+        # Khong truyen CREATE_NO_WINDOW cho ung dung GUI (AnyDesk.exe) de tranh an cua so/gian doan pipe tren Windows
         proc = subprocess.Popen(
             [exe, clean_id, "--with-password"],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW
         )
         if proc.stdin:
             try:
-                proc.stdin.write((str(password or "") + "\n").encode("utf-8"))
+                proc.stdin.write((str(password or "") + "\r\n").encode("utf-8"))
                 proc.stdin.flush()
             finally:
                 proc.stdin.close()
