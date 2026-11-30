@@ -29,6 +29,7 @@ CREATE INDEX IF NOT EXISTS idx_devices_anydesk ON public.devices (anydesk_id);
 CREATE INDEX IF NOT EXISTS idx_devices_project ON public.devices (project);
 CREATE INDEX IF NOT EXISTS idx_devices_iot_id  ON public.devices (iot_id);
 CREATE INDEX IF NOT EXISTS idx_devices_qa_date ON public.devices (qa_date);
+CREATE INDEX IF NOT EXISTS idx_devices_updated_at ON public.devices (updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS public.qa_logs (
   log_id      TEXT PRIMARY KEY,
@@ -512,10 +513,12 @@ DECLARE
   v_only_missing BOOLEAN;
   v_filter_month TEXT;
   v_has_log BOOLEAN;
+  v_since_ts TIMESTAMPTZ;
+  v_max_upd TEXT;
   v_admin_actions TEXT[] := ARRAY[
     'assign_project','update_iot_id','set_qa_date','get_qa_logs','delete_qa_log',
     'create_task','save_template','batch_import_devices','sync_project_sheets','sync_dashboard',
-    'get_devices','get_templates','get_tasks','verify_auth',
+    'get_devices','get_device_updates','get_templates','get_tasks','verify_auth',
     'get_external_sheet_config','save_external_sheet_config','sync_device_to_external_sheet',
     'get_cmsiot_config_status','save_cmsiot_config','get_iot_statuses'
   ];
@@ -585,7 +588,65 @@ BEGIN
     ), '[]'::JSONB) INTO v_res
     FROM public.devices d;
 
-    RETURN jsonb_build_object('status', 'ok', 'version', '4.0.0-supabase', 'backend', 'supabase', 'devices', v_res);
+    RETURN jsonb_build_object('status', 'ok', 'version', '4.1.0-supabase', 'backend', 'supabase', 'server_time', v_now_iso, 'devices', v_res);
+  END IF;
+
+  -- READ: GET_DEVICE_UPDATES (DELTA REALTIME SYNC — CHI TAI CAC BOX VUA THAY DOI, SIEU NHE < 100 BYTES KHI KHONG DOI)
+  IF v_action = 'get_device_updates' THEN
+    BEGIN
+      v_since_ts := NULLIF(trim(coalesce(payload->>'since', '')), '')::TIMESTAMPTZ;
+    EXCEPTION WHEN OTHERS THEN
+      v_since_ts := NULL;
+    END;
+    IF v_since_ts IS NULL THEN
+      v_since_ts := now() - interval '30 seconds';
+    END IF;
+
+    SELECT
+      coalesce(jsonb_agg(sub.obj ORDER BY sub.updated_at ASC), '[]'::JSONB),
+      to_char(max(sub.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    INTO v_res, v_max_upd
+    FROM (
+      SELECT d.updated_at, jsonb_build_object(
+        'mac', d.mac,
+        'anydesk_id', d.anydesk_id,
+        'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
+        'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
+        'mac_ics', d.mac_ics,
+        'iot_id', d.iot_id,
+        'imei_sim', d.imei_sim,
+        'status', CASE
+          WHEN lower(d.status) = 'busy' THEN 'busy'
+          WHEN d.last_seen <> '' AND (
+            CASE WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T' THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes' ELSE FALSE END
+          ) THEN 'online'
+          ELSE 'offline'
+        END,
+        'last_seen', d.last_seen,
+        'app_version', d.app_version,
+        'storage_mb', d.storage_mb,
+        'task_id', d.task_id,
+        'notes', d.notes,
+        'qa_date', d.qa_date,
+        'updated_at', to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      ) AS obj
+      FROM public.devices d
+      WHERE d.updated_at > v_since_ts
+      ORDER BY d.updated_at ASC
+      LIMIT 200
+    ) sub;
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'version', '4.1.0-supabase',
+      'backend', 'supabase',
+      'server_time', v_now_iso,
+      'next_cursor', coalesce(
+        v_max_upd,
+        to_char(GREATEST(v_since_ts, now() - interval '3 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      ),
+      'devices', v_res
+    );
   END IF;
 
   -- READ: GET_TEMPLATES

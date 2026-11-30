@@ -34,10 +34,15 @@ let state = {
   cmsIotConfigured: false,
   localTokenSynced: false,
   currentPage: 1,
-  pageSize: 100
+  pageSize: 100,
+  lastDeltaSyncTs: "",
+  deltaSupported: true,
+  deltaBusy: false
 };
 
 let searchDebounceTimer = null;
+let deltaIntervalId = null;
+let visibilityListenerBound = false;
 
 function isUsingSupabaseBackend() {
   const u = String(state.webhookUrl || "");
@@ -465,12 +470,27 @@ function unlockApplication() {
   loadExternalSheetConfig();
   loadCmsIotConfigStatus();
   if (syncIntervalId) clearInterval(syncIntervalId);
-  // Tối ưu băng thông cho Supabase Free (5GB/tháng): chỉ đồng bộ nền 5 phút/lần và bỏ qua khi tab đang ẩn
+  // Tối ưu băng thông cho Supabase Free (5GB/tháng): đồng bộ đầy đủ 5 phút/lần + delta siêu nhẹ mỗi 4 giây
   const syncPeriodMs = isUsingSupabaseBackend() ? 300000 : 30000;
   syncIntervalId = setInterval(() => {
     if (typeof document !== "undefined" && document.hidden) return;
     refreshAllData();
   }, syncPeriodMs);
+
+  if (deltaIntervalId) clearInterval(deltaIntervalId);
+  deltaIntervalId = setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    pollDeltaDeviceUpdates();
+  }, 4000);
+
+  if (!visibilityListenerBound && typeof document !== "undefined") {
+    visibilityListenerBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        pollDeltaDeviceUpdates();
+      }
+    });
+  }
 }
 
 async function handleLoginSubmit(event) {
@@ -1003,6 +1023,9 @@ async function refreshAllData() {
         }
       });
       state.devices = mergeDuplicateAnydeskRows(devRes.devices);
+      if (isUsingSupabaseBackend()) {
+        state.lastDeltaSyncTs = devRes.server_time || new Date(Date.now() - 5000).toISOString();
+      }
     }
 
     if (tplRes && Array.isArray(tplRes.templates) && tplRes.templates.length > 0) {
@@ -1040,6 +1063,113 @@ async function refreshAllData() {
   } catch (err) {
     console.error("refreshAllData error:", err);
     lblSync.textContent = "⚠️ Lỗi kết nối Cloud";
+  }
+}
+
+async function pollDeltaDeviceUpdates() {
+  if (!isUsingSupabaseBackend() || !state.deltaSupported || state.deltaBusy || !state.lastDeltaSyncTs) {
+    return;
+  }
+  if (state.isAddingDevice || !getStoredAuthSession()) {
+    return;
+  }
+
+  state.deltaBusy = true;
+  const seqBefore = state.refreshSeq;
+  try {
+    const res = await apiGet({
+      action: "get_device_updates",
+      since: state.lastDeltaSyncTs
+    });
+
+    if (seqBefore !== state.refreshSeq) return;
+
+    if (!res || res.status !== "ok") {
+      const msg = String((res && res.message) || "");
+      if (msg.includes("chưa hỗ trợ")) {
+        state.deltaSupported = false;
+      }
+      return;
+    }
+
+    if (res.next_cursor) {
+      state.lastDeltaSyncTs = res.next_cursor;
+    } else if (res.server_time) {
+      state.lastDeltaSyncTs = res.server_time;
+    }
+
+    const updates = Array.isArray(res.devices) ? res.devices : [];
+    if (updates.length === 0) return;
+
+    const newIcsAlerts = [];
+    let anyChanged = false;
+
+    for (const upd of updates) {
+      const uMac = String(upd.mac || "").trim().toUpperCase();
+      const uAd = String(upd.anydesk_id || "").replace(/[\s\-]/g, "").trim();
+      const uIcs = String(upd.mac_ics || "").trim();
+
+      let matchIdx = -1;
+      for (let i = 0; i < state.devices.length; i++) {
+        const d = state.devices[i];
+        const dMac = String(d.mac || "").trim().toUpperCase();
+        const dAd = String(d.anydesk_id || "").replace(/[\s\-]/g, "").trim();
+        if ((uMac && dMac === uMac) || (uAd && dAd && dAd === uAd)) {
+          matchIdx = i;
+          break;
+        }
+      }
+
+      if (matchIdx >= 0) {
+        const oldDev = state.devices[matchIdx];
+        const oldIcs = String(oldDev.mac_ics || "").trim();
+        const oldMac = String(oldDev.mac || "").trim();
+
+        // Bảo toàn trạng thái checkbox nếu box vừa nâng từ CHUA_MAC_ lên MAC thật
+        if (oldMac && uMac && oldMac !== uMac && state.selectedMacs.has(oldMac)) {
+          state.selectedMacs.delete(oldMac);
+          state.selectedMacs.add(uMac);
+        }
+
+        upd._rawIndex = oldDev._rawIndex !== undefined ? oldDev._rawIndex : matchIdx;
+        state.devices[matchIdx] = Object.assign({}, oldDev, upd);
+        anyChanged = true;
+
+        if (uIcs && uIcs !== oldIcs) {
+          newIcsAlerts.push({ ad: uAd || uMac, proj: upd.project || oldDev.project || "", ics: uIcs });
+        }
+      } else {
+        upd._rawIndex = state.devices.length;
+        state.devices.push(upd);
+        anyChanged = true;
+        if (uIcs) {
+          newIcsAlerts.push({ ad: uAd || uMac, proj: upd.project || "", ics: uIcs });
+        }
+      }
+    }
+
+    if (anyChanged) {
+      state.devices = mergeDuplicateAnydeskRows(state.devices);
+      updateProjectFiltersAndPills();
+      renderDeviceTable();
+
+      const lblSync = document.getElementById("lblLastSync");
+      if (lblSync) {
+        const nowStr = new Date().toLocaleTimeString("vi-VN");
+        lblSync.textContent = `⚡ Live: ${nowStr} (${state.devices.length} box)`;
+      }
+
+      if (newIcsAlerts.length === 1) {
+        const a = newIcsAlerts[0];
+        showToast(`⚡ Box ${a.ad}${a.proj ? ` (${a.proj})` : ""} vừa cập nhật Mã ICS: ${a.ics}`);
+      } else if (newIcsAlerts.length > 1) {
+        showToast(`⚡ ${newIcsAlerts.length} box vừa cập nhật Mã ICS mới!`);
+      }
+    }
+  } catch (err) {
+    // Bỏ qua lỗi mạng thoáng qua để không làm phiền người dùng
+  } finally {
+    state.deltaBusy = false;
   }
 }
 
