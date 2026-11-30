@@ -629,6 +629,63 @@ function isRetryableApiResult(res) {
   return msg.includes("đang bận") || msg.includes("thử lại sau") || msg.includes("service invoked too many times") || msg.includes("lock");
 }
 
+async function apiGasGet(params, options = {}) {
+  const sess = getStoredAuthSession();
+  const url = new URL(DEFAULT_GAS_WEBHOOK_URL);
+  Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
+  if (sess) {
+    if (sess.token) url.searchParams.set("auth_token", sess.token);
+    if (sess.legacyToken) url.searchParams.set("legacy_token", sess.legacyToken);
+  }
+  const timeoutMs = options.timeoutMs || 25000;
+  const ctrl = new AbortController();
+  const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(url.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: ctrl.signal
+    });
+  } catch (err) {
+    throw classifyFetchError(err);
+  } finally {
+    clearTimeout(timerId);
+  }
+  const rawText = await resp.text();
+  return parseApiJsonResponse(rawText, resp.status);
+}
+
+async function apiGasPost(payload, options = {}) {
+  const sess = getStoredAuthSession();
+  const bodyObj = Object.assign({}, payload);
+  if (sess) {
+    if (!bodyObj.auth_token && sess.token) bodyObj.auth_token = sess.token;
+    if (!bodyObj.legacy_token && sess.legacyToken) bodyObj.legacy_token = sess.legacyToken;
+  }
+  const timeoutMs = options.timeoutMs || 35000;
+  const ctrl = new AbortController();
+  const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(DEFAULT_GAS_WEBHOOK_URL, {
+      method: "POST",
+      redirect: "follow",
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8"
+      },
+      body: JSON.stringify(bodyObj),
+      signal: ctrl.signal
+    });
+  } catch (err) {
+    throw classifyFetchError(err);
+  } finally {
+    clearTimeout(timerId);
+  }
+  const rawText = await resp.text();
+  return parseApiJsonResponse(rawText, resp.status);
+}
+
 async function apiSupabaseRpc(bodyObj, options = {}) {
   const timeoutMs = options.timeoutMs || 25000;
   const ctrl = new AbortController();
@@ -1696,6 +1753,23 @@ async function confirmSaveEditIot() {
       showToast(`✔ Đã cập nhật thành công thiết bị ${newAnydeskId || oldAnydeskId || mac}!`);
       updateProjectFiltersAndPills();
       renderDeviceTable();
+
+      // Nếu đang dùng Supabase, tự động đẩy ngầm sang Google Sheet ngoài (nếu đã bật tự động)
+      if (isUsingSupabaseBackend()) {
+        const matchedDev = state.devices.find(d =>
+          (newAnydeskId && String(d.anydesk_id || "").replace(/[\s\-]/g, "") === newAnydeskId) ||
+          (mac && String(d.mac || "").toUpperCase() === mac.toUpperCase())
+        );
+        apiGasPost({
+          action: "sync_device_to_external_sheet",
+          auto: true,
+          mac: (matchedDev && matchedDev.mac) || mac,
+          anydesk_id: newAnydeskId || oldAnydeskId,
+          iot_id: newIot,
+          mac_ics: (matchedDev && matchedDev.mac_ics) || "",
+          project: (matchedDev && matchedDev.project) || "Kho thiết bị"
+        }).catch(() => {});
+      }
     } else {
       showToast(`❌ Lỗi: ${(res && res.message) || "Không thể cập nhật thiết bị"}`, true);
     }
@@ -2033,8 +2107,21 @@ async function confirmAddDevice() {
       );
       showToast(`✔ ${actionVerb} AnyDesk ${confirmedAd || confirmedMac} (${confirmedProj}) lên Google Sheet!`);
 
-      // Đồng bộ lại nền từ Cloud Sheet để đảm bảo nhất quán tuyệt đối
+      // Đồng bộ lại nền từ Cloud để đảm bảo nhất quán tuyệt đối
       refreshAllData();
+
+      // Nếu đang dùng Supabase, tự động đẩy ngầm sang Google Sheet ngoài (nếu đã bật tự động)
+      if (isUsingSupabaseBackend()) {
+        apiGasPost({
+          action: "sync_device_to_external_sheet",
+          auto: true,
+          mac: confirmedMac,
+          anydesk_id: confirmedAd,
+          iot_id: confirmedIot,
+          mac_ics: confirmedIcs,
+          project: confirmedProj
+        }).catch(() => {});
+      }
     } else {
       const errMsg = (res && res.message) || "Google Sheet không trả về xác nhận lưu thành công.";
       setAddDeviceSavingState(false, "🔄 Thử Lưu Lại");
@@ -2665,7 +2752,7 @@ async function autoSyncLocalTunnel() {
           body: JSON.stringify({
             auth_token: sess.token || "",
             legacy_token: sess.legacyToken || "",
-            webhook_url: state.webhookUrl || DEFAULT_WEBHOOK_URL
+            webhook_url: DEFAULT_GAS_WEBHOOK_URL
           })
         });
         if (tokResp.ok) {
@@ -2708,7 +2795,9 @@ async function autoSyncLocalTunnel() {
 async function loadExternalSheetConfig() {
   const badge = document.getElementById("lblExtSheetStatus");
   try {
-    const res = await apiGet({ action: "get_external_sheet_config" });
+    const res = isUsingSupabaseBackend()
+      ? await apiGasGet({ action: "get_external_sheet_config" })
+      : await apiGet({ action: "get_external_sheet_config" });
     if (res && res.status === "ok" && res.config) {
       const c = res.config;
       const chk = document.getElementById("chkExtSheetEnabled");
@@ -2763,7 +2852,7 @@ async function saveExternalSheetConfig() {
     btn.textContent = "⏳ Đang kiểm tra quyền ghi Sheet...";
   }
   try {
-    const res = await apiPost({
+    const payload = {
       action: "save_external_sheet_config",
       enabled,
       sheet_url,
@@ -2775,7 +2864,8 @@ async function saveExternalSheetConfig() {
       col_ics,
       filter_projects,
       require_iot
-    });
+    };
+    const res = isUsingSupabaseBackend() ? await apiGasPost(payload) : await apiPost(payload);
     if (res && res.status === "ok") {
       showToast(`✔ ${res.message || "Đã lưu cấu hình Google Sheet ngoài!"}`);
       loadExternalSheetConfig();
@@ -2812,10 +2902,11 @@ async function pushSelectedToExternalSheet() {
   showToast(`⏳ Đang đồng bộ ${selected.length} box sang Google Sheet ngoài...`);
 
   try {
-    const res = await apiPost({
+    const payload = {
       action: "sync_device_to_external_sheet",
       devices: selected
-    });
+    };
+    const res = isUsingSupabaseBackend() ? await apiGasPost(payload) : await apiPost(payload);
     if (res && res.status === "ok") {
       showToast(`✅ ${res.message || "Đã đồng bộ xong!"}`);
     } else {
@@ -2832,7 +2923,9 @@ async function pushSelectedToExternalSheet() {
 async function loadCmsIotConfigStatus() {
   const badge = document.getElementById("lblCmsIotStatus");
   try {
-    const res = await apiGet({ action: "get_cmsiot_config_status" });
+    const res = isUsingSupabaseBackend()
+      ? await apiGasGet({ action: "get_cmsiot_config_status" })
+      : await apiGet({ action: "get_cmsiot_config_status" });
     if (res && res.status === "ok") {
       state.cmsIotConfigured = !!res.configured;
       if (badge) {
@@ -2867,11 +2960,12 @@ async function saveCmsIotConfig() {
     btn.textContent = "⏳ Đang đăng nhập cmsiot.saigoniot.vn...";
   }
   try {
-    const res = await apiPost({
+    const payload = {
       action: "save_cmsiot_config",
       username: u,
       password: p
-    });
+    };
+    const res = isUsingSupabaseBackend() ? await apiGasPost(payload) : await apiPost(payload);
     if (res && res.status === "ok") {
       document.getElementById("txtCmsIotPass").value = "";
       state.cmsIotConfigured = true;
@@ -2947,11 +3041,12 @@ async function fetchCmsIotStatusesOnDemand(idsList, forceRefresh = true) {
   renderDeviceTable();
 
   try {
-    const res = await apiGet({
+    const params = {
       action: "get_iot_statuses",
       ids: cleanIds.join(","),
       force: forceRefresh ? "true" : "false"
-    });
+    };
+    const res = isUsingSupabaseBackend() ? await apiGasGet(params) : await apiGet(params);
     if (!res || res.status !== "ok") {
       cleanIds.forEach(id => delete state.iotStatusMap[id]);
       renderDeviceTable();
@@ -3573,7 +3668,9 @@ async function syncDashboardSheetOnCloud() {
     btn.textContent = "⏳ Đang cập nhật Sheet DASHBOARD...";
   }
   try {
-    const res = await apiPostWithRetry({ action: "sync_dashboard" }, { maxAttempts: 3, baseDelayMs: 1200 });
+    const res = isUsingSupabaseBackend()
+      ? await apiGasPost({ action: "sync_dashboard", source: "supabase" }, { timeoutMs: 45000 })
+      : await apiPostWithRetry({ action: "sync_dashboard" }, { maxAttempts: 3, baseDelayMs: 1200 });
     if (res && res.status === "ok") {
       showToast(`✅ ${res.message || "Đã cập nhật Sheet DASHBOARD thành công!"}`);
     } else {
