@@ -103,14 +103,21 @@ def open_anydesk_session(ad_id: str, password: str = DEFAULT_ANYDESK_PASS, clipb
         return False, f"Không tìm thấy file AnyDesk.exe trên máy tính.\nĐã sao chép mật khẩu ({password}) vào Clipboard."
 
     CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-    cmd = f'echo {password}| "{exe}" {clean_id} --with-password'
     try:
-        subprocess.Popen(
-            cmd,
-            shell=True,
+        proc = subprocess.Popen(
+            [exe, clean_id, "--with-password"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             creationflags=CREATE_NO_WINDOW
         )
-        return True, f"Đang kết nối AnyDesk ID: {clean_id} (Đã tự động nạp mật khẩu: {password})"
+        if proc.stdin:
+            try:
+                proc.stdin.write((str(password or "") + "\n").encode("utf-8"))
+                proc.stdin.flush()
+            finally:
+                proc.stdin.close()
+        return True, f"Đang kết nối AnyDesk ID: {clean_id} (Đã tự động nạp mật khẩu)"
     except Exception as e:
         return False, f"Lỗi khởi chạy AnyDesk: {e}"
 

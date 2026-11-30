@@ -177,9 +177,9 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             content_len = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore")
             try:
-                data = json.loads(raw_body)
+                data = json.loads(raw_body) if raw_body else {}
                 ad_id = data.get("anydesk_id", "")
-                password = data.get("password", DEFAULT_ANYDESK_PASS)
+                password = (data.get("password") or "").strip() or DEFAULT_ANYDESK_PASS
                 ok, msg = open_anydesk_session(ad_id, password=password)
                 resp = {"status": "ok" if ok else "error", "message": msg}
             except Exception as e:
@@ -260,11 +260,15 @@ def start_cloudflared_tunnel(port: int = PORT):
     t.start()
 
 
+class SGLThreadingTCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def main():
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    socketserver.TCPServer.allow_reuse_address = True
     start_cloudflared_tunnel(PORT)
-    with socketserver.TCPServer(("", PORT), SGLWebHandler) as httpd:
+    with SGLThreadingTCPServer(("", PORT), SGLWebHandler) as httpd:
         url = f"http://localhost:{PORT}"
         print("============================================================")
         print("  SGL SMART BROADCAST CLOUD — WEB SERVER QUAN TRI ANDROID")
