@@ -16,6 +16,66 @@
 // Nếu Script được tạo trực tiếp từ Sheet (Extensions -> Apps Script), CÓ THỂ ĐỂ TRỐNG "".
 var SPREADSHEET_ID = "";
 
+// Cầu nối Supabase Cloud (dùng cho Dashboard tổng quan từ Supabase & chuyển tiếp Heartbeat từ Box APK cũ)
+var SUPABASE_RPC_URL = "https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_webhook";
+var SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-GlsGNPcgUkdJQ9Bhmfn8g_a9f1Cd46";
+
+function callSupabaseRpcFromGas(payloadObj) {
+  var resp = UrlFetchApp.fetch(SUPABASE_RPC_URL, {
+    method: "post",
+    contentType: "application/json",
+    muteHttpExceptions: true,
+    headers: {
+      apikey: SUPABASE_PUBLISHABLE_KEY
+    },
+    payload: JSON.stringify({ payload: payloadObj || {} })
+  });
+  var code = resp.getResponseCode();
+  var text = resp.getContentText() || "{}";
+  if (code < 200 || code >= 300) {
+    throw new Error("Supabase HTTP " + code + ": " + text.slice(0, 180));
+  }
+  return JSON.parse(text);
+}
+
+function forwardHeartbeatsBatchToSupabase(items) {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  try {
+    var batch = items.slice(0, 30);
+    var reqs = [];
+    for (var i = 0; i < batch.length; i++) {
+      var it = batch[i];
+      if (!it || !it.mac || isPlaceholderMac(it.mac)) continue;
+      reqs.push({
+        url: SUPABASE_RPC_URL,
+        method: "post",
+        contentType: "application/json",
+        muteHttpExceptions: true,
+        headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
+        payload: JSON.stringify({
+          payload: {
+            action: "heartbeat",
+            mac: it.mac,
+            anydesk_id: it.anydesk_id || "",
+            software: it.software || "",
+            mac_ics: it.mac_ics || "",
+            app_version: it.app_version || "",
+            storage_mb: it.storage_mb || "",
+            current_task: it.current_task || ""
+          }
+        })
+      });
+    }
+    if (reqs.length > 0) {
+      UrlFetchApp.fetchAll(reqs);
+    }
+    return reqs.length;
+  } catch (e) {
+    Logger.log("forwardHeartbeatsBatchToSupabase warning: " + e.message);
+    return 0;
+  }
+}
+
 /**
  * Lấy tham chiếu đến Spreadsheet hiện tại hoặc theo SPREADSHEET_ID.
  */
@@ -1589,6 +1649,7 @@ function flushCachedHeartbeatsToSheet(options) {
   var handledMacs = {};
   var changedRowIndices = [];
   var extSyncQueue = [];
+  var supabaseForwardQueue = [];
 
   for (var r = 0; r < values.length; r++) {
     var row = values[r];
@@ -1662,6 +1723,17 @@ function flushCachedHeartbeatsToSheet(options) {
           rowChanged = true;
         }
         handledMacs[rowMac] = true;
+        if (rowChanged && rowMac && !isPlaceholderMac(rowMac)) {
+          supabaseForwardQueue.push({
+            mac: rowMac,
+            anydesk_id: rowAd,
+            software: softIdx !== -1 ? String(row[softIdx] || "") : "",
+            mac_ics: icsIdx !== -1 ? String(row[icsIdx] || "") : "",
+            app_version: appVerIdx !== -1 ? String(row[appVerIdx] || "") : "",
+            storage_mb: storageIdx !== -1 ? String(row[storageIdx] || "") : "",
+            current_task: taskIdx !== -1 ? String(row[taskIdx] || "") : ""
+          });
+        }
       } catch (parseErr) {}
     }
 
@@ -1749,6 +1821,11 @@ function flushCachedHeartbeatsToSheet(options) {
     } catch (extErr) {
       Logger.log("syncDevicesBatchToExternalSheet error in flushCachedHeartbeatsToSheet: " + extErr.message);
     }
+  }
+
+  // Chuyển tiếp Heartbeat của các Box APK cũ sang Supabase Cloud để giữ trạng thái Online đồng nhất
+  if (supabaseForwardQueue.length > 0) {
+    forwardHeartbeatsBatchToSupabase(supabaseForwardQueue);
   }
 
   try {
@@ -2224,6 +2301,18 @@ function handleRegisterDevice(params) {
     } catch (extErr) {
       Logger.log("trySyncDeviceToExternalSheet error in register_device: " + extErr.message);
       extSyncInfo = { synced: false, error: extErr.message || String(extErr) };
+    }
+
+    // Chuyển tiếp đăng ký từ Box APK cũ (không có admin auth) sang Supabase Cloud
+    if (!isAdmin && upsertRes.mac && !isPlaceholderMac(upsertRes.mac)) {
+      forwardHeartbeatsBatchToSupabase([{
+        mac: upsertRes.mac,
+        anydesk_id: upsertRes.anydesk_id || anydeskId,
+        software: upsertRes.software || "",
+        mac_ics: upsertRes.mac_ics || "",
+        app_version: params.app_version ? String(params.app_version) : "",
+        storage_mb: params.storage_mb ? String(params.storage_mb) : ""
+      }]);
     }
 
     return {
@@ -3341,13 +3430,34 @@ function handleSyncDashboard(params) {
     };
   }
   try {
-    var summary = updateDashboardSheet(null, { rebuildCharts: true });
+    var preloadedRows = null;
+    var dashOpts = { rebuildCharts: true };
+    var fromSupabase = params && String(params.source || "").toLowerCase() === "supabase";
+
+    if (fromSupabase) {
+      var authPayload = {
+        auth_token: params.auth_token || "",
+        legacy_token: params.legacy_token || ""
+      };
+      var sbDevRes = callSupabaseRpcFromGas(Object.assign({ action: "get_devices" }, authPayload));
+      var sbQaRes = callSupabaseRpcFromGas(Object.assign({ action: "get_qa_logs" }, authPayload));
+      if (!sbDevRes || sbDevRes.status !== "ok" || !Array.isArray(sbDevRes.devices)) {
+        return errorResponse("Không thể lấy danh sách thiết bị từ Supabase: " + ((sbDevRes && sbDevRes.message) || "Unknown"));
+      }
+      preloadedRows = sbDevRes.devices;
+      if (sbQaRes && sbQaRes.status === "ok" && Array.isArray(sbQaRes.logs)) {
+        dashOpts.preloadedQaLogs = sbQaRes.logs;
+      }
+    }
+
+    var summary = updateDashboardSheet(preloadedRows, dashOpts);
     SpreadsheetApp.flush();
     return {
       status: "ok",
       sheet_name: "DASHBOARD",
+      source: fromSupabase ? "supabase" : "sheet",
       summary: summary,
-      message: "Đã cập nhật Sheet DASHBOARD Tổng Quan (" + summary.total_devices + " box, QA tháng " + summary.current_month_vi + ": " + summary.qa_month_total + " box)!"
+      message: "Đã cập nhật Sheet DASHBOARD Tổng Quan" + (fromSupabase ? " từ Supabase" : "") + " (" + summary.total_devices + " box, QA tháng " + summary.current_month_vi + ": " + summary.qa_month_total + " lượt)!"
     };
   } catch (e) {
     return errorResponse("Lỗi cập nhật Sheet DASHBOARD: " + e.message);
@@ -3947,12 +4057,16 @@ function updateDashboardSheet(preloadedRows, options) {
     }
   }
 
-  // Tổng hợp LƯỢT QA (tính lương) từ Sheet QA_Logs (tự động bootstrap từ Devices nếu trống)
+  // Tổng hợp LƯỢT QA (tính lương) từ dữ liệu truyền vào (Supabase) hoặc Sheet QA_Logs
   var qaLogs = [];
-  try {
-    qaLogs = getAllQaLogsObjects();
-  } catch (qlErr) {
-    Logger.log("getAllQaLogsObjects error in updateDashboardSheet: " + qlErr.message);
+  if (Array.isArray(options.preloadedQaLogs)) {
+    qaLogs = options.preloadedQaLogs;
+  } else {
+    try {
+      qaLogs = getAllQaLogsObjects();
+    } catch (qlErr) {
+      Logger.log("getAllQaLogsObjects error in updateDashboardSheet: " + qlErr.message);
+    }
   }
 
   for (var li = 0; li < qaLogs.length; li++) {
@@ -4866,12 +4980,13 @@ function handleSyncDeviceToExternalSheet(params) {
     return errorResponse("Không có thiết bị nào để đồng bộ.");
   }
 
+  var isAuto = params.auto === true || String(params.auto || "").toLowerCase() === "true";
   var syncedCount = 0;
   var lastResult = null;
   var lastReason = "";
   for (var i = 0; i < devicesList.length && i < 50; i++) {
     try {
-      var res = trySyncDeviceToExternalSheet(devicesList[i], true);
+      var res = trySyncDeviceToExternalSheet(devicesList[i], !isAuto);
       if (res && res.synced) {
         syncedCount++;
         lastResult = res;
@@ -4884,6 +4999,9 @@ function handleSyncDeviceToExternalSheet(params) {
   }
 
   if (syncedCount === 0) {
+    if (isAuto) {
+      return { status: "ok", synced_count: 0, skipped: true, reason: lastReason || "filtered_or_disabled" };
+    }
     if (lastReason.indexOf("sheet_not_found:") === 0) {
       var missingTab = lastReason.substring("sheet_not_found:".length);
       return errorResponse("Không tìm thấy tab tên '" + missingTab + "' trong Google Sheet đích! Hãy kiểm tra lại Tên Sheet (Tab) trong mục Cấu Hình.");

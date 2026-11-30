@@ -52,7 +52,8 @@ def load_gas_credentials() -> Dict[str, str]:
         with open(TOKEN_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
             if isinstance(data, dict):
-                creds["webhook_url"] = str(data.get("webhook_url") or DEFAULT_GAS_WEBHOOK).strip()
+                saved_url = str(data.get("webhook_url") or "").strip()
+                creds["webhook_url"] = saved_url if "script.google.com" in saved_url else DEFAULT_GAS_WEBHOOK
                 creds["auth_token"] = str(data.get("auth_token") or "").strip()
                 creds["legacy_token"] = str(data.get("legacy_token") or "").strip()
     return creds
