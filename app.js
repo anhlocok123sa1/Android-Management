@@ -1528,6 +1528,10 @@ function updateSelectedCounter() {
   document.getElementById("lblSelectedCount").textContent = `Đã chọn: ${cnt}`;
   const badge = document.getElementById("deploySelectedBadge");
   if (badge) badge.textContent = `${cnt} thiết bị được chọn`;
+  const chkAll = document.getElementById("chkSelectAll");
+  if (chkAll) {
+    chkAll.checked = cnt > 0 && state.filteredDevices.length > 0 && state.filteredDevices.every(d => d.mac && state.selectedMacs.has(d.mac));
+  }
 }
 
 async function copyText(text, msg) {
@@ -1554,24 +1558,31 @@ async function connectAnyDesk(adId) {
     return;
   }
 
-  // Luôn chép sẵn mật khẩu vào clipboard
-  try {
-    await navigator.clipboard.writeText(state.adPass);
-  } catch (e) {}
+  const effectivePass = (state.adPass || getDecryptedDefaultAdPass() || "").trim();
+  if (effectivePass && !state.adPass) {
+    state.adPass = effectivePass;
+  }
 
-  // Thử gọi Local Python Web Server (/api/open_anydesk) nếu đang chạy trên PC xưởng (hỗ trợ cả khi mở qua GitHub Pages)
+  // Luôn chép sẵn mật khẩu vào clipboard dự phòng
+  if (effectivePass) {
+    try {
+      await navigator.clipboard.writeText(effectivePass);
+    } catch (e) {}
+  }
+
+  // Thử gọi Local Python Web Server (/api/open_anydesk) — ưu tiên 127.0.0.1 trước để tránh delay phân giải IPv6 ::1 trên Windows
   const localEndpoints = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
     ? ["/api/open_anydesk"]
-    : ["http://localhost:8080/api/open_anydesk", "http://127.0.0.1:8080/api/open_anydesk"];
+    : ["http://127.0.0.1:8080/api/open_anydesk", "http://localhost:8080/api/open_anydesk"];
 
   for (const ep of localEndpoints) {
     try {
       const ctrl = new AbortController();
-      const tId = setTimeout(() => ctrl.abort(), 1800);
+      const tId = setTimeout(() => ctrl.abort(), 3500);
       const resp = await fetch(ep, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ anydesk_id: cleanId, password: state.adPass }),
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ anydesk_id: cleanId, password: effectivePass }),
         signal: ctrl.signal
       });
       clearTimeout(tId);
@@ -1583,11 +1594,11 @@ async function connectAnyDesk(adId) {
         }
       }
     } catch (err) {
-      // Máy đang xem không chạy server local -> fallback sang URI protocol anydesk:
+      // Máy đang xem chưa bật CHAY_WEB_QUAN_LY.bat -> thử endpoint tiếp theo hoặc fallback URI anydesk:
     }
   }
 
-  showToast(`💻 Đang mở AnyDesk ${cleanId} (Đã chép sẵn mật khẩu ${state.adPass} vào Clipboard)`);
+  showToast(`💻 Đang mở AnyDesk ${cleanId} (Đã chép mật khẩu vào Clipboard — bật CHAY_WEB_QUAN_LY.bat trên PC để tự đăng nhập!)`);
   window.location.href = `anydesk:${cleanId}`;
 }
 
@@ -2621,11 +2632,20 @@ async function printSelectedDevices() {
     const iot = dev.iot_id || dev.iot || "";
     if (ad && ad !== "Chưa có") {
       const ok = await printDeviceLabel(ad, iot);
-      if (ok) count++;
+      if (ok) {
+        count++;
+        if (dev.mac) state.selectedMacs.delete(dev.mac);
+      }
       // Delay nhỏ giữa các lệnh in
       await new Promise(r => setTimeout(r, 600));
     }
   }
+  const chkAll = document.getElementById("chkSelectAll");
+  if (chkAll && state.selectedMacs.size === 0) {
+    chkAll.checked = false;
+  }
+  updateSelectedCounter();
+  renderDeviceTable();
   showToast(`✅ Đã gửi lệnh in cho ${count} / ${selectedList.length} box!`);
 }
 
