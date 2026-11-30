@@ -19,6 +19,8 @@ var SPREADSHEET_ID = "";
 // Cầu nối Supabase Cloud (dùng cho Dashboard tổng quan từ Supabase & chuyển tiếp Heartbeat từ Box APK cũ)
 var SUPABASE_RPC_URL = "https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_webhook";
 var SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-GlsGNPcgUkdJQ9Bhmfn8g_a9f1Cd46";
+// Chế độ Google Sheet gọn (Supabase làm DB chính, Google Sheet chỉ giữ DASHBOARD + bảng hệ thống, không tách 100+ tab dự án)
+var DASHBOARD_ONLY_SHEET_MODE = true;
 
 function callSupabaseRpcFromGas(payloadObj) {
   var resp = UrlFetchApp.fetch(SUPABASE_RPC_URL, {
@@ -1377,6 +1379,7 @@ function routeAction(action, params) {
     "batch_import_devices": true,
     "sync_project_sheets": true,
     "sync_dashboard": true,
+    "cleanup_google_sheet": true,
     "get_devices": true,
     "get_templates": true,
     "get_tasks": true,
@@ -1430,6 +1433,8 @@ function routeAction(action, params) {
       return handleSyncProjectSheets(params);
     case "sync_dashboard":
       return handleSyncDashboard(params);
+    case "cleanup_google_sheet":
+      return handleCleanupGoogleSheet(params);
 
     // GET Actions (Admin)
     case "get_devices":
@@ -3605,8 +3610,142 @@ function writeStyledTableNoClear(sheet, headers, tableData, headerBg, headerFg) 
   }
 }
 
+function handleCleanupGoogleSheet(params) {
+  params = params || {};
+  var dryRun = params.dry_run === true || String(params.dry_run || "").toLowerCase() === "true";
+  var keepCore = {
+    "dashboard": true,
+    "devices": true,
+    "qa_logs": true,
+    "tasks": true,
+    "templates": true,
+    "heartbeat": true,
+    "config_radio20": true
+  };
+  var hideInternal = {
+    "tasks": true,
+    "templates": true,
+    "heartbeat": true
+  };
+  var keepExtra = {};
+  if (Array.isArray(params.keep_extra)) {
+    for (var ke = 0; ke < params.keep_extra.length; ke++) {
+      var kn = String(params.keep_extra[ke] || "").trim().toLowerCase();
+      if (kn) keepExtra[kn] = true;
+    }
+  }
+
+  var ss = getSpreadsheet();
+  var sheets = ss.getSheets();
+  var inspection = [];
+  var toDelete = [];
+
+  for (var i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    var name = String(sh.getName() || "").trim();
+    var lower = name.toLowerCase();
+    var isKept = !!(keepCore[lower] || keepExtra[lower]);
+    var info = {
+      name: name,
+      rows: sh.getLastRow(),
+      cols: sh.getLastColumn(),
+      hidden: typeof sh.isSheetHidden === "function" ? sh.isSheetHidden() : false,
+      action: isKept ? (hideInternal[lower] ? "keep_and_hide" : "keep_visible") : "delete"
+    };
+    inspection.push(info);
+    if (!isKept) {
+      toDelete.push(sh);
+    }
+  }
+
+  if (dryRun) {
+    return {
+      status: "ok",
+      dry_run: true,
+      total_sheets: sheets.length,
+      to_delete_count: toDelete.length,
+      sheets: inspection
+    };
+  }
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(25000);
+  } catch (e) {
+    return { status: "error", code: "LOCK_BUSY", retryable: true, message: "Hệ thống đang bận, thử lại sau." };
+  }
+
+  try {
+    var deletedNames = [];
+    for (var d = 0; d < toDelete.length; d++) {
+      if (ss.getSheets().length <= 1) break;
+      var delName = toDelete[d].getName();
+      try {
+        ss.deleteSheet(toDelete[d]);
+        deletedNames.push(delName);
+      } catch (delErr) {
+        Logger.log("Không thể xóa tab " + delName + ": " + delErr.message);
+      }
+    }
+
+    // Dọn bớt log Heartbeat cũ (chỉ giữ tiêu đề cho nhẹ file)
+    var hbSheet = ss.getSheetByName("Heartbeat");
+    if (hbSheet && hbSheet.getLastRow() > 1) {
+      hbSheet.getRange(2, 1, hbSheet.getLastRow() - 1, Math.max(hbSheet.getLastColumn(), 1)).clearContent();
+    }
+
+    // Đặt DASHBOARD lên tab đầu tiên, hiện rõ DASHBOARD / Devices / QA_Logs và ẩn các tab kỹ thuật ít xem
+    var dashSheet = ss.getSheetByName("DASHBOARD");
+    if (dashSheet) {
+      try {
+        dashSheet.showSheet();
+        ss.setActiveSheet(dashSheet);
+        ss.moveActiveSheet(1);
+      } catch (mvErr) {}
+    }
+
+    var remaining = ss.getSheets();
+    var finalTabs = [];
+    for (var r = 0; r < remaining.length; r++) {
+      var rs = remaining[r];
+      var rName = String(rs.getName() || "").trim();
+      var rLower = rName.toLowerCase();
+      if (hideInternal[rLower] && remaining.length > 1) {
+        try { rs.hideSheet(); } catch (hErr) {}
+      } else if (rLower === "dashboard" || rLower === "devices" || rLower === "qa_logs") {
+        try { rs.showSheet(); } catch (sErr) {}
+      }
+      finalTabs.push({
+        name: rName,
+        rows: rs.getLastRow(),
+        hidden: typeof rs.isSheetHidden === "function" ? rs.isSheetHidden() : false
+      });
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      status: "ok",
+      dry_run: false,
+      deleted_count: deletedNames.length,
+      deleted_tabs: deletedNames,
+      remaining_tabs: finalTabs,
+      message: "Đã dọn sạch " + deletedNames.length + " tab dự án thừa! Google Sheet hiện chỉ còn " + finalTabs.length + " tab gọn nhẹ (ưu tiên DASHBOARD đầu tiên)."
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function syncProjectSheets(options) {
   options = options || {};
+  if (DASHBOARD_ONLY_SHEET_MODE && !options.forceSplitTabs) {
+    if (options.updateDashboard) {
+      try {
+        updateDashboardSheet(null, { rebuildCharts: !!options.rebuildCharts });
+      } catch (dashErr) {}
+    }
+    return;
+  }
   var targetProjects = Array.isArray(options.targetProjects) ? options.targetProjects : null;
   var isPartial = !!(targetProjects && targetProjects.length > 0);
   var targetProjectsSet = {};
