@@ -6,6 +6,7 @@ import re
 import socketserver
 import subprocess
 import threading
+import urllib.request
 import webbrowser
 from sgl_manager.config import DEFAULT_ANYDESK_PASS, WEBHOOK_URL, open_anydesk_session
 from sgl_manager.printer_engine import print_box_label
@@ -15,6 +16,8 @@ PORT = 8080
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
 TOKEN_FILE = os.path.join(BASE_DIR, ".sgl_local_token")
+SUPABASE_RPC_URL = "https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_webhook"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-GlsGNPcgUkdJQ9Bhmfn8g_a9f1Cd46"
 ACTIVE_TUNNEL_URL = ""
 TUNNEL_CLOUD_SYNCED = False
 
@@ -65,24 +68,52 @@ def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
         print("     hệ thống sẽ tự lưu token và các lần bật sau sẽ TỰ ĐỘNG đẩy link Tunnel lên Cloud!")
         return False, "Chưa có token cục bộ"
 
+    payload_obj = {
+        "action": "save_template",
+        "template_name": "sgl_printer_config",
+        "steps_json": json.dumps([{"action": "printer_server", "params": {"url": clean_url}}]),
+        "description": "Cấu hình máy in nhãn nhiệt AiYin D11S từ xa (Cloudflare Tunnel - Auto Sync)",
+        "auth_token": auth_token,
+        "legacy_token": legacy_token,
+    }
+
+    sb_ok = False
     try:
-        client = WebhookClient(webhook_url)
-        res = client._post({
-            "action": "save_template",
-            "template_name": "sgl_printer_config",
-            "steps_json": json.dumps([{"action": "printer_server", "params": {"url": clean_url}}]),
-            "description": "Cấu hình máy in nhãn nhiệt AiYin D11S từ xa (Cloudflare Tunnel - Auto Sync)",
-            "auth_token": auth_token,
-            "legacy_token": legacy_token,
-        })
+        sb_req = urllib.request.Request(
+            SUPABASE_RPC_URL,
+            data=json.dumps({"payload": payload_obj}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "apikey": SUPABASE_PUBLISHABLE_KEY,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(sb_req, timeout=12) as resp:
+            sb_res = json.loads(resp.read().decode("utf-8"))
+            if isinstance(sb_res, dict) and sb_res.get("status") == "ok":
+                sb_ok = True
+                TUNNEL_CLOUD_SYNCED = True
+                print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN SUPABASE! Web Production sẽ tự cập nhật.")
+    except Exception as sb_err:
+        print(f"  ⚠️ Lỗi đẩy Tunnel lên Supabase: {sb_err}")
+
+    try:
+        gas_url = webhook_url if "script.google.com" in str(webhook_url) else WEBHOOK_URL
+        client = WebhookClient(gas_url)
+        res = client._post(payload_obj)
         if isinstance(res, dict) and res.get("status") == "ok":
             TUNNEL_CLOUD_SYNCED = True
-            print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN CLOUD! Web GitHub Pages sẽ tự cập nhật.")
+            if not sb_ok:
+                print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN CLOUD! Web GitHub Pages sẽ tự cập nhật.")
             return True, "Đã đồng bộ Tunnel lên Cloud"
+        if sb_ok:
+            return True, "Đã đồng bộ Tunnel lên Supabase"
         msg = res.get("message", "Không rõ lỗi") if isinstance(res, dict) else str(res)
         print(f"  ⚠️ Chưa thể tự đẩy Tunnel lên Cloud: {msg}")
         return False, msg
     except Exception as e:
+        if sb_ok:
+            return True, "Đã đồng bộ Tunnel lên Supabase"
         print(f"  ⚠️ Lỗi khi tự đẩy Tunnel lên Cloud: {e}")
         return False, str(e)
 
