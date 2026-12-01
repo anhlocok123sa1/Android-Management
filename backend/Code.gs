@@ -4821,17 +4821,107 @@ function handleSaveExternalSheetConfig(params) {
 }
 
 /**
+ * Gỡ nội dung các cột cấu hình (AnyDesk / MAC / IoT / ICS) của 1 thiết bị khỏi tab dự án cũ
+ * trên Google Sheet ngoài khi thiết bị được chuyển sang dự án khác.
+ * Chỉ xóa nội dung các cột dữ liệu cấu hình (giữ nguyên cột STT và định dạng/công thức dòng).
+ */
+function removeDeviceFromExternalSheetTab(targetSs, oldTabName, cfg, deviceObj) {
+  var cleanOldTab = String(oldTabName || "").trim();
+  if (!targetSs || !cleanOldTab || !cfg) {
+    return { removed: false, sheet_name: cleanOldTab, rows: [] };
+  }
+  var sheet = targetSs.getSheetByName(cleanOldTab);
+  if (!sheet) {
+    return { removed: false, sheet_name: cleanOldTab, rows: [] };
+  }
+
+  var cAd = columnLetterToIndex(cfg.col_anydesk);
+  var cMac = columnLetterToIndex(cfg.col_mac);
+  var cIot = columnLetterToIndex(cfg.col_iot);
+  var cIcs = columnLetterToIndex(cfg.col_ics);
+  var activeCols = [];
+  if (cAd > 0) activeCols.push(cAd);
+  if (cMac > 0) activeCols.push(cMac);
+  if (cIot > 0) activeCols.push(cIot);
+  if (cIcs > 0) activeCols.push(cIcs);
+  if (activeCols.length === 0) {
+    return { removed: false, sheet_name: cleanOldTab, rows: [] };
+  }
+
+  var cleanAd = normalizeAnydeskId(deviceObj.anydesk_id);
+  var rawMac = String(deviceObj.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+  var realMac = (rawMac && !isPlaceholderMac(rawMac)) ? rawMac : "";
+  var cleanIot = String(deviceObj.iot_id || "").trim();
+  if (cleanIot === "-") cleanIot = "";
+  if (!cleanAd && !realMac && !cleanIot) {
+    return { removed: false, sheet_name: cleanOldTab, rows: [] };
+  }
+
+  var maxCol = Math.max.apply(null, activeCols);
+  var startRow = parseInt(cfg.start_row || 2, 10);
+  if (isNaN(startRow) || startRow < 1) startRow = 2;
+  var lastRow = sheet.getLastRow();
+  if (lastRow < startRow) {
+    return { removed: false, sheet_name: sheet.getName(), rows: [] };
+  }
+
+  var values = sheet.getRange(startRow, 1, lastRow - startRow + 1, maxCol).getValues();
+  var removedRows = [];
+  for (var i = 0; i < values.length; i++) {
+    var rowVals = values[i];
+    var rowAd = cAd > 0 ? normalizeAnydeskId(rowVals[cAd - 1]) : "";
+    var rowMac = cMac > 0 ? String(rowVals[cMac - 1] || "").trim().replace(/[:\-]/g, "").toUpperCase() : "";
+    var rowIot = cIot > 0 ? String(rowVals[cIot - 1] || "").trim() : "";
+
+    if ((cleanAd && rowAd && rowAd === cleanAd) ||
+        (realMac && rowMac && rowMac === realMac) ||
+        (cleanIot && rowIot && rowIot === cleanIot)) {
+      var rowNum = startRow + i;
+      for (var ac = 0; ac < activeCols.length; ac++) {
+        sheet.getRange(rowNum, activeCols[ac]).clearContent();
+      }
+      removedRows.push(rowNum);
+    }
+  }
+
+  return {
+    removed: removedRows.length > 0,
+    sheet_name: sheet.getName(),
+    rows: removedRows
+  };
+}
+
+/**
  * Ghi hoặc cập nhật 1 thiết bị sang Google Sheet đích ngoài theo đúng cấu hình cột.
  * Tự động tìm dòng đã có theo AnyDesk / MAC / IoT; nếu chưa có thì điền vào dòng trống đầu tiên
  * (bỏ qua cột STT đã đánh số sẵn).
+ * Nếu có truyền deviceObj.old_project khác deviceObj.project (và Sheet ngoài đang tự khớp tab theo Dự án),
+ * sẽ tự động gỡ box khỏi tab dự án cũ trước khi ghi sang tab dự án mới!
  */
-function trySyncDeviceToExternalSheet(deviceObj, forceManual) {
+function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
   var cfg = getExternalSheetConfigObj();
   if (!cfg || !cfg.spreadsheet_id) {
     return { synced: false, reason: "not_configured" };
   }
   if (!forceManual && !cfg.enabled) {
     return { synced: false, reason: "disabled" };
+  }
+
+  var targetSs = cachedSs || null;
+  var removedInfo = { removed: false, sheet_name: "", rows: [] };
+  var fixedTabName = String(cfg.sheet_name || "").trim();
+  var oldProj = String(deviceObj.old_project || "").trim();
+  var newProj = String(deviceObj.project || "").trim();
+
+  // Nếu đang chạy chế độ khớp tab theo tên Dự án và thiết bị vừa đổi dự án (A -> B):
+  // Luôn gỡ dòng cũ ở tab Dự án A trước (kể cả khi chuyển sang 'Kho thiết bị' hoặc dự án không có tab!)
+  if (!fixedTabName && oldProj && oldProj.toLowerCase() !== newProj.toLowerCase()) {
+    try {
+      if (!targetSs) targetSs = SpreadsheetApp.openById(cfg.spreadsheet_id);
+      removedInfo = removeDeviceFromExternalSheetTab(targetSs, oldProj, cfg, deviceObj);
+    } catch (rmErr) {
+      Logger.log("removeDeviceFromExternalSheetTab warning: " + rmErr.message);
+    }
   }
 
   // Bộ lọc cho chế độ TỰ ĐỘNG (bấm tay 'Đẩy Sheet Ngoài' sẽ luôn bỏ qua bộ lọc này)
@@ -4841,13 +4931,27 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual) {
       var allowed = filterRaw.split(",").map(function(p) { return p.trim().toLowerCase(); }).filter(Boolean);
       var devProj = String(deviceObj.project || "Kho thiết bị").trim().toLowerCase();
       if (allowed.length > 0 && allowed.indexOf(devProj) === -1) {
-        return { synced: false, reason: "filtered_project:" + devProj };
+        if (removedInfo.removed) SpreadsheetApp.flush();
+        return {
+          synced: false,
+          removed_from_old: removedInfo.removed,
+          old_sheet_name: removedInfo.sheet_name,
+          removed_rows: removedInfo.rows,
+          reason: "filtered_project:" + devProj
+        };
       }
     }
     if (cfg.require_iot) {
       var iotCheck = String(deviceObj.iot_id || "").trim();
       if (!iotCheck || iotCheck === "-") {
-        return { synced: false, reason: "missing_iot" };
+        if (removedInfo.removed) SpreadsheetApp.flush();
+        return {
+          synced: false,
+          removed_from_old: removedInfo.removed,
+          old_sheet_name: removedInfo.sheet_name,
+          removed_rows: removedInfo.rows,
+          reason: "missing_iot"
+        };
       }
     }
   }
@@ -4876,17 +4980,31 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual) {
   if (cleanIcs === "-") cleanIcs = "";
 
   if (!cleanAd && !realMac && !cleanIot && !cleanIcs) {
-    return { synced: false, reason: "empty_device" };
+    if (removedInfo.removed) SpreadsheetApp.flush();
+    return {
+      synced: false,
+      removed_from_old: removedInfo.removed,
+      old_sheet_name: removedInfo.sheet_name,
+      removed_rows: removedInfo.rows,
+      reason: "empty_device"
+    };
   }
 
-  var targetSs = SpreadsheetApp.openById(cfg.spreadsheet_id);
-  var tabName = String(cfg.sheet_name || "").trim();
+  if (!targetSs) targetSs = SpreadsheetApp.openById(cfg.spreadsheet_id);
+  var tabName = fixedTabName;
   if (!tabName && deviceObj.project) {
     tabName = String(deviceObj.project).trim();
   }
   var sheet = tabName ? targetSs.getSheetByName(tabName) : targetSs.getSheets()[0];
   if (!sheet) {
-    return { synced: false, reason: "sheet_not_found:" + tabName };
+    if (removedInfo.removed) SpreadsheetApp.flush();
+    return {
+      synced: false,
+      removed_from_old: removedInfo.removed,
+      old_sheet_name: removedInfo.sheet_name,
+      removed_rows: removedInfo.rows,
+      reason: "sheet_not_found:" + tabName
+    };
   }
 
   var lastRow = Math.max(sheet.getLastRow(), startRow);
@@ -4945,7 +5063,10 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual) {
     synced: true,
     sheet_name: sheet.getName(),
     row: targetRow,
-    updated: matchedRow > 0
+    updated: matchedRow > 0,
+    removed_from_old: removedInfo.removed,
+    old_sheet_name: removedInfo.sheet_name,
+    removed_rows: removedInfo.rows
   };
 }
 
@@ -5127,7 +5248,8 @@ function handleSyncDeviceToExternalSheet(params) {
       anydesk_id: params.anydesk_id || "",
       iot_id: params.iot_id || "",
       mac_ics: params.mac_ics || "",
-      project: params.project || ""
+      project: params.project || "",
+      old_project: params.old_project || ""
     }];
   }
 
@@ -5137,11 +5259,24 @@ function handleSyncDeviceToExternalSheet(params) {
 
   var isAuto = params.auto === true || String(params.auto || "").toLowerCase() === "true";
   var syncedCount = 0;
+  var removedCount = 0;
   var lastResult = null;
+  var lastRemovedSheet = "";
   var lastReason = "";
-  for (var i = 0; i < devicesList.length && i < 50; i++) {
+  var cachedSs = null;
+  try {
+    cachedSs = SpreadsheetApp.openById(cfg.spreadsheet_id);
+  } catch (openErr) {
+    return errorResponse("Không thể mở Google Sheet đích: " + openErr.message);
+  }
+
+  for (var i = 0; i < devicesList.length && i < 100; i++) {
     try {
-      var res = trySyncDeviceToExternalSheet(devicesList[i], !isAuto);
+      var res = trySyncDeviceToExternalSheet(devicesList[i], !isAuto, cachedSs);
+      if (res && res.removed_from_old) {
+        removedCount++;
+        if (res.old_sheet_name) lastRemovedSheet = res.old_sheet_name;
+      }
       if (res && res.synced) {
         syncedCount++;
         lastResult = res;
@@ -5154,8 +5289,18 @@ function handleSyncDeviceToExternalSheet(params) {
   }
 
   if (syncedCount === 0) {
+    if (removedCount > 0) {
+      return {
+        status: "ok",
+        synced_count: 0,
+        removed_count: removedCount,
+        old_sheet_name: lastRemovedSheet,
+        reason: lastReason || "",
+        message: "Đã gỡ " + removedCount + " thiết bị khỏi tab dự án cũ '" + lastRemovedSheet + "'!"
+      };
+    }
     if (isAuto) {
-      return { status: "ok", synced_count: 0, skipped: true, reason: lastReason || "filtered_or_disabled" };
+      return { status: "ok", synced_count: 0, removed_count: 0, skipped: true, reason: lastReason || "filtered_or_disabled" };
     }
     if (lastReason.indexOf("sheet_not_found:") === 0) {
       var missingTab = lastReason.substring("sheet_not_found:".length);
@@ -5167,12 +5312,17 @@ function handleSyncDeviceToExternalSheet(params) {
     return errorResponse("Không thể ghi dữ liệu sang Sheet ngoài (" + (lastReason || "không có dữ liệu hợp lệ") + ").");
   }
 
+  var moveSuffix = removedCount > 0 && lastRemovedSheet
+    ? (" (đã gỡ " + removedCount + " box khỏi tab cũ '" + lastRemovedSheet + "')")
+    : "";
   return {
     status: "ok",
     synced_count: syncedCount,
+    removed_count: removedCount,
+    old_sheet_name: lastRemovedSheet,
     last_row: lastResult ? lastResult.row : null,
     sheet_name: lastResult ? lastResult.sheet_name : "",
-    message: "Đã đẩy " + syncedCount + " thiết bị sang Sheet '" + (lastResult ? lastResult.sheet_name : "") + "' (dòng " + (lastResult ? lastResult.row : "?") + ")!"
+    message: "Đã đẩy " + syncedCount + " thiết bị sang Sheet '" + (lastResult ? lastResult.sheet_name : "") + "' (dòng " + (lastResult ? lastResult.row : "?") + ")" + moveSuffix + "!"
   };
 }
 
