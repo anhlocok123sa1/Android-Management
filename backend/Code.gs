@@ -4924,7 +4924,20 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
     }
   }
 
+  var cleanAd = normalizeAnydeskId(deviceObj.anydesk_id);
+  var cleanOldAd = normalizeAnydeskId(deviceObj.old_anydesk_id);
+  var rawMac = String(deviceObj.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
+  var realMac = (rawMac && !isPlaceholderMac(rawMac)) ? rawMac : "";
+  var cleanIot = String(deviceObj.iot_id || "").trim();
+  if (cleanIot === "-") cleanIot = "";
+  var cleanOldIot = String(deviceObj.old_iot_id || "").trim();
+  if (cleanOldIot === "-") cleanOldIot = "";
+  var allowClearIot = deviceObj.allow_clear_iot === true || String(deviceObj.allow_clear_iot || "").toLowerCase() === "true";
+  var cleanIcs = String(deviceObj.mac_ics || "").trim();
+  if (cleanIcs === "-") cleanIcs = "";
+
   // Bộ lọc cho chế độ TỰ ĐỘNG (bấm tay 'Đẩy Sheet Ngoài' sẽ luôn bỏ qua bộ lọc này)
+  var skipCreateDueToMissingIot = false;
   if (!forceManual) {
     var filterRaw = String(cfg.filter_projects || "").trim();
     if (filterRaw) {
@@ -4942,16 +4955,20 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
       }
     }
     if (cfg.require_iot) {
-      var iotCheck = String(deviceObj.iot_id || "").trim();
-      if (!iotCheck || iotCheck === "-") {
-        if (removedInfo.removed) SpreadsheetApp.flush();
-        return {
-          synced: false,
-          removed_from_old: removedInfo.removed,
-          old_sheet_name: removedInfo.sheet_name,
-          removed_rows: removedInfo.rows,
-          reason: "missing_iot"
-        };
+      if (!cleanIot) {
+        // Nếu người dùng vừa chủ động sửa/xóa IoT của dòng đã tồn tại -> vẫn cho phép tìm dòng cũ để cập nhật (nhưng không tạo dòng mới)
+        if (allowClearIot && (cleanAd || cleanOldAd || realMac || cleanOldIot)) {
+          skipCreateDueToMissingIot = true;
+        } else {
+          if (removedInfo.removed) SpreadsheetApp.flush();
+          return {
+            synced: false,
+            removed_from_old: removedInfo.removed,
+            old_sheet_name: removedInfo.sheet_name,
+            removed_rows: removedInfo.rows,
+            reason: "missing_iot"
+          };
+        }
       }
     }
   }
@@ -4971,15 +4988,7 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
   var startRow = parseInt(cfg.start_row || 2, 10);
   if (isNaN(startRow) || startRow < 1) startRow = 2;
 
-  var cleanAd = normalizeAnydeskId(deviceObj.anydesk_id);
-  var rawMac = String(deviceObj.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
-  var realMac = (rawMac && !isPlaceholderMac(rawMac)) ? rawMac : "";
-  var cleanIot = String(deviceObj.iot_id || "").trim();
-  if (cleanIot === "-") cleanIot = "";
-  var cleanIcs = String(deviceObj.mac_ics || "").trim();
-  if (cleanIcs === "-") cleanIcs = "";
-
-  if (!cleanAd && !realMac && !cleanIot && !cleanIcs) {
+  if (!cleanAd && !cleanOldAd && !realMac && !cleanIot && !cleanOldIot && !cleanIcs) {
     if (removedInfo.removed) SpreadsheetApp.flush();
     return {
       synced: false,
@@ -5019,11 +5028,12 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
     var rowAd = cAd > 0 ? normalizeAnydeskId(rowVals[cAd - 1]) : "";
     var rowMac = cMac > 0 ? String(rowVals[cMac - 1] || "").trim().replace(/[:\-]/g, "").toUpperCase() : "";
     var rowIot = cIot > 0 ? String(rowVals[cIot - 1] || "").trim() : "";
-    var rowIcs = cIcs > 0 ? String(rowVals[cIcs - 1] || "").trim() : "";
 
     if (matchedRow === -1) {
-      if ((cleanAd && rowAd && rowAd === cleanAd) ||
-          (realMac && rowMac && rowMac === realMac) ||
+      if ((realMac && rowMac && rowMac === realMac) ||
+          (cleanOldAd && rowAd && rowAd === cleanOldAd) ||
+          (cleanAd && rowAd && rowAd === cleanAd) ||
+          (cleanOldIot && rowIot && rowIot === cleanOldIot) ||
           (cleanIot && rowIot && rowIot === cleanIot)) {
         matchedRow = startRow + i;
       }
@@ -5043,6 +5053,17 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
     }
   }
 
+  if (matchedRow === -1 && skipCreateDueToMissingIot) {
+    if (removedInfo.removed) SpreadsheetApp.flush();
+    return {
+      synced: false,
+      removed_from_old: removedInfo.removed,
+      old_sheet_name: removedInfo.sheet_name,
+      removed_rows: removedInfo.rows,
+      reason: "missing_iot"
+    };
+  }
+
   var targetRow = matchedRow > 0 ? matchedRow : (firstEmptyRow > 0 ? firstEmptyRow : (lastRow + 1));
 
   if (cAd > 0 && cleanAd) {
@@ -5051,8 +5072,12 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
   if (cMac > 0 && realMac) {
     sheet.getRange(targetRow, cMac).setValue(String(realMac));
   }
-  if (cIot > 0 && cleanIot) {
-    sheet.getRange(targetRow, cIot).setValue(String(cleanIot));
+  if (cIot > 0) {
+    if (cleanIot) {
+      sheet.getRange(targetRow, cIot).setValue(String(cleanIot));
+    } else if (allowClearIot && matchedRow > 0) {
+      sheet.getRange(targetRow, cIot).clearContent();
+    }
   }
   if (cIcs > 0 && cleanIcs) {
     sheet.getRange(targetRow, cIcs).setValue(String(cleanIcs));
@@ -5246,7 +5271,10 @@ function handleSyncDeviceToExternalSheet(params) {
     devicesList = [{
       mac: params.mac || "",
       anydesk_id: params.anydesk_id || "",
+      old_anydesk_id: params.old_anydesk_id || "",
       iot_id: params.iot_id || "",
+      old_iot_id: params.old_iot_id || "",
+      allow_clear_iot: params.allow_clear_iot,
       mac_ics: params.mac_ics || "",
       project: params.project || "",
       old_project: params.old_project || ""
