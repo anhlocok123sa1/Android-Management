@@ -1259,17 +1259,20 @@ async function pollDeltaDeviceUpdates() {
 
     const newIcsAlerts = [];
     let anyChanged = false;
+    let needFullRefresh = false;
 
     for (const upd of updates) {
-      const uMac = String(upd.mac || "").trim().toUpperCase();
-      const uAd = String(upd.anydesk_id || "").replace(/[\s\-]/g, "").trim();
+      const uMac = normalizeMacKey(upd.mac);
+      const uAd = normalizeAnydeskKey(upd.anydesk_id);
       const uIcs = String(upd.mac_ics || "").trim();
+      const uIot = String(upd.iot_id || "").trim();
+      const uProj = String(upd.project || "Kho thiết bị").trim();
 
       let matchIdx = -1;
       for (let i = 0; i < state.devices.length; i++) {
         const d = state.devices[i];
-        const dMac = String(d.mac || "").trim().toUpperCase();
-        const dAd = String(d.anydesk_id || "").replace(/[\s\-]/g, "").trim();
+        const dMac = normalizeMacKey(d.mac);
+        const dAd = normalizeAnydeskKey(d.anydesk_id);
         if ((uMac && dMac === uMac) || (uAd && dAd && dAd === uAd)) {
           matchIdx = i;
           break;
@@ -1282,9 +1285,9 @@ async function pollDeltaDeviceUpdates() {
         const oldMac = String(oldDev.mac || "").trim();
 
         // Bảo toàn trạng thái checkbox nếu box vừa nâng từ CHUA_MAC_ lên MAC thật
-        if (oldMac && uMac && oldMac !== uMac && state.selectedMacs.has(oldMac)) {
+        if (oldMac && uMac && normalizeMacKey(oldMac) !== uMac && state.selectedMacs.has(oldMac)) {
           state.selectedMacs.delete(oldMac);
-          state.selectedMacs.add(uMac);
+          state.selectedMacs.add(upd.mac || uMac);
         }
 
         upd._rawIndex = oldDev._rawIndex !== undefined ? oldDev._rawIndex : matchIdx;
@@ -1295,6 +1298,17 @@ async function pollDeltaDeviceUpdates() {
           newIcsAlerts.push({ ad: uAd || uMac, proj: upd.project || oldDev.project || "", ics: uIcs });
         }
       } else {
+        // Nếu có dòng chờ CHUA_MAC_ cũ cùng IoT & Dự án (do tab khác vừa đổi AnyDesk/xóa dòng chờ),
+        // đồng bộ lại toàn bộ danh sách thay vì chèn thêm dòng trùng!
+        const hasStalePlaceholderSameIot = uIot && state.devices.some(d =>
+          isPlaceholderMac(d.mac) &&
+          String(d.iot_id || "").trim() === uIot &&
+          String(d.project || "Kho thiết bị").trim() === uProj
+        );
+        if (hasStalePlaceholderSameIot) {
+          needFullRefresh = true;
+          continue;
+        }
         upd._rawIndex = state.devices.length;
         state.devices.push(upd);
         anyChanged = true;
@@ -1302,6 +1316,11 @@ async function pollDeltaDeviceUpdates() {
           newIcsAlerts.push({ ad: uAd || uMac, proj: upd.project || "", ics: uIcs });
         }
       }
+    }
+
+    if (needFullRefresh) {
+      refreshAllData();
+      return;
     }
 
     if (anyChanged) {
@@ -2212,16 +2231,17 @@ async function confirmSaveEditIot() {
   btn.textContent = "⏳ Đang lưu...";
 
   // Ghi nhớ giá trị cũ trước khi lưu để cập nhật đè đúng dòng trên Google Sheet ngoài (tránh tạo dòng trùng!)
-  const cleanOldAdBefore = oldAnydeskId.replace(/[\s\-]/g, "").trim();
-  const cleanMacBefore = mac.replace(/[:\-]/g, "").toUpperCase();
+  const cleanOldAdBefore = normalizeAnydeskKey(oldAnydeskId);
+  const cleanMacBefore = normalizeMacKey(mac);
   const prevDevSnapshot = state.devices.find(d => {
-    const dAd = String(d.anydesk_id || "").replace(/[\s\-]/g, "").trim();
-    const dMac = String(d.mac || "").replace(/[:\-]/g, "").toUpperCase();
+    const dAd = normalizeAnydeskKey(d.anydesk_id);
+    const dMac = normalizeMacKey(d.mac);
     return (cleanMacBefore && !isPlaceholderMac(cleanMacBefore) && dMac === cleanMacBefore) ||
            (cleanOldAdBefore && dAd === cleanOldAdBefore) ||
-           (!cleanOldAdBefore && cleanMacBefore && dMac === cleanMacBefore);
+           (cleanMacBefore && dMac === cleanMacBefore);
   });
   const oldIotBefore = prevDevSnapshot ? String(prevDevSnapshot.iot_id || prevDevSnapshot.iot || "").trim() : "";
+  const prevProjBefore = prevDevSnapshot ? String(prevDevSnapshot.project || "Kho thiết bị").trim() : "Kho thiết bị";
 
   try {
     const res = await apiPost({
@@ -2233,71 +2253,103 @@ async function confirmSaveEditIot() {
     });
 
     if (res && res.status === "ok") {
-      state.devices.forEach(d => {
-        const dAd = String(d.anydesk_id || "").replace(/[\s\-]/g, "").trim();
-        const dMac = String(d.mac || "").replace(/[:\-]/g, "").toUpperCase();
-        const cleanOldAd = oldAnydeskId.replace(/[\s\-]/g, "").trim();
-        const cleanMac = mac.replace(/[:\-]/g, "").toUpperCase();
+      const finalMac = normalizeMacKey(res.mac || (newAnydeskId && isPlaceholderMac(cleanMacBefore) ? ("CHUA_MAC_" + newAnydeskId) : cleanMacBefore));
+      const finalAd = normalizeAnydeskKey(res.anydesk_id || newAnydeskId || cleanOldAdBefore);
+      const deletedMac = normalizeMacKey(res.deleted_mac || "");
+      const clearedMac = normalizeMacKey(res.cleared_mac || "");
+      const finalProj = String(res.project || prevProjBefore || "Kho thiết bị").trim();
 
-        let match = false;
-        if (cleanMac && !isPlaceholderMac(cleanMac) && dMac === cleanMac) {
-          match = true;
-        } else if (cleanOldAd && dAd === cleanOldAd) {
-          match = true;
-        } else if (!cleanOldAd && cleanMac && dMac === cleanMac) {
-          match = true;
-        }
+      // 1. Nếu backend đã gộp và xóa dòng chờ CHUA_MAC_ cũ -> gỡ ngay dòng cũ khỏi state.devices & selectedMacs
+      if (deletedMac) {
+        state.devices = state.devices.filter(d => normalizeMacKey(d.mac) !== deletedMac);
+        Array.from(state.selectedMacs).forEach(selM => {
+          if (normalizeMacKey(selM) === deletedMac) state.selectedMacs.delete(selM);
+        });
+      }
 
-        if (match) {
-          d.iot_id = newIot;
-          if (res.qa_date) {
-            d.qa_date = res.qa_date;
+      // 2. Nếu backend đã chuyển IoT sang box thật khác và gỡ IoT khỏi box cũ -> cập nhật box cũ
+      if (clearedMac) {
+        state.devices.forEach(d => {
+          if (normalizeMacKey(d.mac) === clearedMac) {
+            d.iot_id = "";
+            d.iot = "";
+            if (res.cleared_project) d.project = res.cleared_project;
           }
-          if (newAnydeskId) {
-            d.anydesk_id = newAnydeskId;
-            if (isPlaceholderMac(d.mac)) {
-              d.mac = "CHUA_MAC_" + newAnydeskId;
-            }
+        });
+      }
+
+      // 3. Cập nhật dòng đích (ưu tiên khớp đúng finalMac từ server, fallback về dòng vừa sửa)
+      let updatedTarget = null;
+      if (finalMac) {
+        updatedTarget = state.devices.find(d => normalizeMacKey(d.mac) === finalMac) || null;
+      }
+      if (!updatedTarget) {
+        updatedTarget = state.devices.find(d => {
+          const dAd = normalizeAnydeskKey(d.anydesk_id);
+          const dMac = normalizeMacKey(d.mac);
+          if (cleanMacBefore && !isPlaceholderMac(cleanMacBefore) && dMac === cleanMacBefore) return true;
+          if (cleanOldAdBefore && dAd === cleanOldAdBefore) return true;
+          if (cleanMacBefore && dMac === cleanMacBefore) return true;
+          return false;
+        }) || null;
+      }
+
+      if (updatedTarget) {
+        const oldTargetMac = String(updatedTarget.mac || "").trim();
+        updatedTarget.iot_id = newIot;
+        updatedTarget.iot = newIot;
+        if (res.qa_date) updatedTarget.qa_date = res.qa_date;
+        if (finalProj) updatedTarget.project = finalProj;
+        if (finalAd) updatedTarget.anydesk_id = finalAd;
+        if (finalMac) {
+          updatedTarget.mac = finalMac;
+          if (oldTargetMac && normalizeMacKey(oldTargetMac) !== finalMac && state.selectedMacs.has(oldTargetMac)) {
+            state.selectedMacs.delete(oldTargetMac);
+            state.selectedMacs.add(finalMac);
           }
         }
-      });
+      }
 
+      state.devices = mergeDuplicateAnydeskRows(state.devices);
       state.refreshSeq++;
       markDeviceAsRecentlyAdded({
-        mac: mac && !isPlaceholderMac(mac) ? mac : "",
-        anydesk_id: newAnydeskId,
-        old_anydesk_id: oldAnydeskId
+        mac: finalMac && !isPlaceholderMac(finalMac) ? finalMac : "",
+        anydesk_id: finalAd
       });
       state.currentPage = 1;
 
       closeModal("modalEditIot");
-      showToast(`✔ Đã cập nhật thành công thiết bị ${newAnydeskId || oldAnydeskId || mac}!`);
+      showToast(`✔ ${res.message || `Đã cập nhật thành công thiết bị ${finalAd || finalMac}!`}`);
       updateProjectFiltersAndPills();
       renderDeviceTable();
 
       // Tự động cập nhật ngay sang Google Sheet ngoài (khớp chính xác dòng cũ bằng old_anydesk_id / old_iot_id / mac)
-      const matchedDev = state.devices.find(d =>
-        (newAnydeskId && String(d.anydesk_id || "").replace(/[\s\-]/g, "") === newAnydeskId) ||
-        (mac && !isPlaceholderMac(mac) && String(d.mac || "").toUpperCase() === mac.toUpperCase())
-      ) || prevDevSnapshot;
-      const extPayload = {
-        action: "sync_device_to_external_sheet",
-        auto: true,
-        mac: (matchedDev && matchedDev.mac) || mac,
-        anydesk_id: newAnydeskId || cleanOldAdBefore,
-        old_anydesk_id: cleanOldAdBefore,
-        iot_id: newIot,
-        old_iot_id: oldIotBefore,
-        allow_clear_iot: true,
-        mac_ics: (matchedDev && matchedDev.mac_ics) || "",
-        project: (matchedDev && matchedDev.project) || "Kho thiết bị"
-      };
-      const extReq = isUsingSupabaseBackend() ? apiGasPost(extPayload) : apiPost(extPayload);
-      extReq.then(extRes => {
-        if (extRes && extRes.status === "ok" && Number(extRes.synced_count || 0) > 0) {
-          showToast(`📋 Sheet ngoài: đã cập nhật dòng ${extRes.last_row || "?"} (tab '${extRes.sheet_name || extPayload.project}')!`);
-        }
-      }).catch(() => {});
+      if (isUsingSupabaseBackend()) {
+        const matchedDev = updatedTarget || state.devices.find(d =>
+          (finalMac && normalizeMacKey(d.mac) === finalMac) ||
+          (finalAd && normalizeAnydeskKey(d.anydesk_id) === finalAd)
+        ) || prevDevSnapshot;
+        const extPayload = {
+          action: "sync_device_to_external_sheet",
+          auto: true,
+          mac: finalMac || (matchedDev && matchedDev.mac) || mac,
+          anydesk_id: finalAd || cleanOldAdBefore,
+          old_anydesk_id: cleanOldAdBefore,
+          iot_id: newIot,
+          old_iot_id: oldIotBefore,
+          allow_clear_iot: true,
+          mac_ics: (matchedDev && matchedDev.mac_ics) || "",
+          project: finalProj
+        };
+        apiGasPost(extPayload).then(extRes => {
+          if (extRes && extRes.status === "ok" && Number(extRes.synced_count || 0) > 0) {
+            showToast(`📋 Sheet ngoài: đã cập nhật dòng ${extRes.last_row || "?"} (tab '${extRes.sheet_name || extPayload.project}')!`);
+          }
+        }).catch(() => {});
+      }
+
+      // Đồng bộ nền từ Cloud để đảm bảo state + lastDeltaSyncTs nhất quán tuyệt đối
+      refreshAllData();
     } else {
       showToast(`❌ Lỗi: ${(res && res.message) || "Không thể cập nhật thiết bị"}`, true);
     }
