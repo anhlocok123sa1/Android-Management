@@ -12,6 +12,95 @@ const DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1-7ZrYTDnoL68B
 const SB_WEBHOOK_STORAGE_KEY = "sgl_sb_webhook_url";
 // Mật khẩu AnyDesk mặc định được mã hóa XOR bằng khóa dẫn xuất SHA-256 từ phiên đăng nhập Admin (không lưu plaintext trong mã nguồn)
 const ENCRYPTED_DEFAULT_AD_PASS = "dfd2a30ec67f7af35d";
+const RECENT_DEVICES_STORAGE_KEY = "sgl_recent_devices_order_v1";
+const RECENT_DEVICES_MAX_ENTRIES = 500;
+const RECENT_DEVICES_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 ngày
+let lastRecentRank = 0;
+
+function normalizeMacKey(mac) {
+  return String(mac || "").trim().replace(/[:\-\s]/g, "").toUpperCase();
+}
+
+function normalizeAnydeskKey(ad) {
+  return String(ad || "").replace(/\D/g, "");
+}
+
+function loadPersistedRecentOrder() {
+  const map = new Map();
+  try {
+    const raw = localStorage.getItem(RECENT_DEVICES_STORAGE_KEY);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return map;
+    const minAllowed = (Date.now() - RECENT_DEVICES_MAX_AGE_MS) * 1000;
+    const entries = Object.entries(parsed)
+      .filter(([k, v]) => k && typeof v === "number" && isFinite(v) && v >= minAllowed)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, RECENT_DEVICES_MAX_ENTRIES);
+    entries.forEach(([k, v]) => map.set(k, v));
+  } catch (e) {}
+  return map;
+}
+
+function savePersistedRecentOrder() {
+  try {
+    const minAllowed = (Date.now() - RECENT_DEVICES_MAX_AGE_MS) * 1000;
+    const entries = Array.from(state.persistedRecentOrder.entries())
+      .filter(([k, v]) => k && typeof v === "number" && isFinite(v) && v >= minAllowed)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, RECENT_DEVICES_MAX_ENTRIES);
+    state.persistedRecentOrder = new Map(entries);
+    const obj = {};
+    entries.forEach(([k, v]) => {
+      obj[k] = v;
+    });
+    localStorage.setItem(RECENT_DEVICES_STORAGE_KEY, JSON.stringify(obj));
+  } catch (e) {}
+}
+
+function markDeviceAsRecentlyAdded(info, options = {}) {
+  const rank = Math.max(Date.now() * 1000, lastRecentRank + 1);
+  lastRecentRank = rank;
+  const keys = new Set();
+  if (info) {
+    const addMac = (m) => {
+      const k = normalizeMacKey(m);
+      if (k) keys.add(k);
+    };
+    const addAd = (a) => {
+      const k = normalizeAnydeskKey(a);
+      if (k) keys.add(k);
+    };
+    if (typeof info === "string") {
+      addMac(info);
+    } else {
+      addMac(info.mac);
+      addMac(info.oldMac);
+      addAd(info.anydesk_id);
+      addAd(info.old_anydesk_id);
+      if (Array.isArray(info.extraMacs)) info.extraMacs.forEach(addMac);
+      if (Array.isArray(info.extraAds)) info.extraAds.forEach(addAd);
+    }
+  }
+  keys.forEach((k) => {
+    state.recentlyAddedKeys.add(k);
+    state.sessionRecentOrder.set(k, rank);
+    state.persistedRecentOrder.set(k, rank);
+  });
+  if (options.persist !== false && keys.size > 0) {
+    savePersistedRecentOrder();
+  }
+  return rank;
+}
+
+function getDeviceRecentRank(dev, orderMap, preNormMac, preNormAd) {
+  if (!orderMap || orderMap.size === 0 || !dev) return 0;
+  const mKey = preNormMac !== undefined ? preNormMac : normalizeMacKey(dev.mac);
+  const adKey = preNormAd !== undefined ? preNormAd : normalizeAnydeskKey(dev.anydesk_id);
+  const rMac = mKey ? (orderMap.get(mKey) || 0) : 0;
+  const rAd = adKey ? (orderMap.get(adKey) || 0) : 0;
+  return rMac > rAd ? rMac : rAd;
+}
 
 let state = {
   webhookUrl: localStorage.getItem(SB_WEBHOOK_STORAGE_KEY) || DEFAULT_WEBHOOK_URL,
@@ -27,6 +116,8 @@ let state = {
   selectedMacs: new Set(),
   filteredDevices: [],
   recentlyAddedKeys: new Set(),
+  sessionRecentOrder: new Map(),
+  persistedRecentOrder: loadPersistedRecentOrder(),
   syncedMergeKeys: new Set(),
   refreshSeq: 0,
   isAddingDevice: false,
@@ -52,12 +143,15 @@ function isUsingSupabaseBackend() {
 function updateTopBackendButton() {
   const btn = document.getElementById("btnOpenSheetTop");
   if (!btn) return;
+  const labelEl = btn.querySelector ? btn.querySelector(".sidebar-link-text") : null;
   if (isUsingSupabaseBackend()) {
     btn.href = DEFAULT_SUPABASE_DASHBOARD_URL;
-    btn.textContent = "⚡ Mở Supabase Bảng";
+    if (labelEl) labelEl.textContent = "Mở Supabase Bảng";
+    else btn.textContent = "Mở Supabase Bảng";
   } else {
     btn.href = state.sheetUrl || DEFAULT_SHEET_URL;
-    btn.textContent = "📊 Mở Google Sheet";
+    if (labelEl) labelEl.textContent = "Mở Google Sheet";
+    else btn.textContent = "Mở Google Sheet";
   }
 }
 
@@ -97,9 +191,13 @@ function getCurrentTheme() {
 }
 
 function syncColorSchemeMeta(override) {
+  const scheme = override === "light" || override === "dark" ? override : "light dark";
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) {
-    meta.content = override === "light" || override === "dark" ? override : "light dark";
+    meta.content = scheme;
+  }
+  if (document.documentElement && document.documentElement.style) {
+    document.documentElement.style.colorScheme = scheme;
   }
 }
 
@@ -107,7 +205,9 @@ function updateThemeButtons(theme) {
   const isLight = theme === "light";
   const btnTop = document.getElementById("btnToggleTheme");
   const btnLogin = document.getElementById("btnLoginThemeToggle");
-  const label = isLight ? "🌙 Chế độ tối" : "☀️ Chế độ sáng";
+  const moonSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const sunSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+  const label = isLight ? `${moonSvg}<span>Chế độ tối</span>` : `${sunSvg}<span>Chế độ sáng</span>`;
   const title = isLight ? "Chuyển sang giao diện Tối" : "Chuyển sang giao diện Sáng";
 
   if (btnTop) {
@@ -558,12 +658,14 @@ async function handleLoginSubmit(event) {
 function togglePasswordVisibility() {
   const input = document.getElementById("loginPassword");
   const btn = document.getElementById("btnTogglePass");
+  const eyeOpenSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/></svg>`;
+  const eyeOffSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="1" y1="1" x2="23" y2="23" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
   if (input.type === "password") {
     input.type = "text";
-    btn.textContent = "🙈";
+    btn.innerHTML = eyeOffSvg;
   } else {
     input.type = "password";
-    btn.textContent = "👁";
+    btn.innerHTML = eyeOpenSvg;
   }
 }
 
@@ -589,8 +691,35 @@ function handleLogout(customMsg) {
 // ============================================================================
 // INITIALIZATION
 // ============================================================================
+// ============================================================================
+// SIDEBAR COLLAPSE / EXPAND (PERSISTED IN LOCALSTORAGE — v2.1)
+// ============================================================================
+const SIDEBAR_COLLAPSED_KEY = "sgl_sidebar_collapsed";
+
+function applySidebarCollapsedState(collapsed) {
+  if (typeof document === "undefined" || !document.body) return;
+  document.body.classList.toggle("sidebar-collapsed", !!collapsed);
+  const btn = document.getElementById("btnToggleSidebar");
+  if (btn) {
+    btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    btn.title = collapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng";
+  }
+}
+
+function toggleSidebar() {
+  const isNowCollapsed = !(typeof document !== "undefined" && document.body && document.body.classList.contains("sidebar-collapsed"));
+  applySidebarCollapsedState(isNowCollapsed);
+  try {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, isNowCollapsed ? "1" : "0");
+  } catch (e) {}
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   updateThemeButtons(getCurrentTheme());
+  try {
+    const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+    applySidebarCollapsedState(savedCollapsed);
+  } catch (e) {}
   if (isSessionAuthenticated()) {
     unlockApplication();
   } else {
@@ -975,6 +1104,25 @@ function hideAddResultBanner() {
 // ============================================================================
 // NAVIGATION
 // ============================================================================
+const TAB_META = {
+  "tab-dashboard": {
+    title: "Dashboard Thực Địa",
+    subtitle: "Giám sát trạng thái trực tuyến, gán dự án & điều khiển Android Box truyền thanh",
+  },
+  "tab-deploy": {
+    title: "Triển Khai Dự Án Từ Xa (OTA — GĐ2)",
+    subtitle: "Phát lệnh cài đặt APK, chuyển đổi phần mềm & theo dõi hàng đợi nhiệm vụ thời gian thực",
+  },
+  "tab-builder": {
+    title: "Trình Tạo Kịch Bản Tự Động (Script Builder)",
+    subtitle: "Soạn thảo chuỗi lệnh Root / APK / Báo cáo trường và lưu trữ mẫu triển khai lên Cloud",
+  },
+  "tab-settings": {
+    title: "Cấu Hình Hệ Thống & Đồng Bộ Cloud",
+    subtitle: "Quản lý kết nối Supabase Webhook, AnyDesk, máy in xưởng Cloudflare Tunnel, Google Sheet ngoài & SaigonIoT CMS",
+  },
+};
+
 function switchTab(tabId) {
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
   document.querySelectorAll(".nav-tab").forEach(b => b.classList.remove("active"));
@@ -984,6 +1132,14 @@ function switchTab(tabId) {
 
   const btn = document.querySelector(`.nav-tab[data-tab="${tabId}"]`);
   if (btn) btn.classList.add("active");
+
+  const meta = TAB_META[tabId];
+  if (meta) {
+    const tEl = document.getElementById("workspaceTitle");
+    const sEl = document.getElementById("workspaceSubtitle");
+    if (tEl) tEl.textContent = meta.title;
+    if (sEl) sEl.textContent = meta.subtitle;
+  }
 
   if (tabId === "tab-deploy") {
     syncSelectedMacsToDeployBox();
@@ -1306,6 +1462,147 @@ function formatRelativeTime(lastSeenStr, mins) {
 // ============================================================================
 // RENDER DASHBOARD, PROJECT PILLS & TABLE
 // ============================================================================
+let projectComboData = { projects: [], counts: {}, total: 0 };
+
+function normalizeViText(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .toLowerCase()
+    .trim();
+}
+
+function isPinnedSystemProject(name) {
+  const n = normalizeViText(name);
+  return n === "kho thiet bi" || n === "new" || n.includes("loi") || n.includes("tra sua");
+}
+
+function isErrorStyleProject(name) {
+  const n = normalizeViText(name);
+  return n.includes("loi") || n.includes("tra sua");
+}
+
+function updateProjectComboTrigger(activeProj) {
+  const lblEl = document.getElementById("lblProjectComboText");
+  const cntEl = document.getElementById("lblProjectComboCount");
+  const btnEl = document.getElementById("btnProjectCombo");
+  if (!lblEl || !cntEl) return;
+
+  if (!activeProj || activeProj === "ALL") {
+    lblEl.textContent = "Dự án: Tất cả";
+    cntEl.textContent = `${projectComboData.projects.length} · ${projectComboData.total}`;
+    if (btnEl) btnEl.title = `Tất cả dự án (${projectComboData.projects.length} dự án, ${projectComboData.total} thiết bị)`;
+  } else {
+    const cnt = projectComboData.counts[activeProj] || 0;
+    lblEl.textContent = activeProj;
+    cntEl.textContent = String(cnt);
+    if (btnEl) btnEl.title = `Dự án đang chọn: ${activeProj} (${cnt} thiết bị)`;
+  }
+}
+
+function renderProjectComboList(searchQuery = "") {
+  const listEl = document.getElementById("projectComboList");
+  if (!listEl) return;
+  const selProj = document.getElementById("selFilterProject");
+  const activeProj = selProj ? selProj.value || "ALL" : "ALL";
+  const qNorm = normalizeViText(searchQuery);
+
+  const checkSvg = `<svg class="ic-emerald" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polyline points="20 6 9 17 4 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const folderSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" stroke="currentColor" stroke-width="1.8"/></svg>`;
+
+  const renderItem = (val, label, count, isErr) => {
+    const isAct = activeProj === val;
+    const safeVal = String(val).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    const cls = `project-combo-item${isAct ? " is-active" : ""}${isErr ? " is-error" : ""}`;
+    return `
+      <button type="button" role="option" aria-selected="${isAct ? "true" : "false"}" class="${cls}" onclick="selectProjectFromCombo('${safeVal}')" title="${escapeHtml(label)} (${count})">
+        <span class="project-combo-item-left">
+          ${isAct ? checkSvg : folderSvg}
+          <span class="project-combo-item-name">${escapeHtml(label)}</span>
+        </span>
+        <span class="project-combo-item-count">${count}</span>
+      </button>
+    `;
+  };
+
+  const matched = projectComboData.projects.filter(p => !qNorm || normalizeViText(p).includes(qNorm));
+  const showAll = !qNorm || normalizeViText("Tất cả dự án").includes(qNorm);
+
+  if (!showAll && matched.length === 0) {
+    listEl.innerHTML = `<div class="project-combo-empty">Không tìm thấy dự án nào khớp "${escapeHtml(searchQuery)}"</div>`;
+    return;
+  }
+
+  const pinned = matched.filter(isPinnedSystemProject);
+  const local = matched.filter(p => !isPinnedSystemProject(p));
+  let html = "";
+
+  if (showAll || pinned.length > 0) {
+    html += `<div class="project-combo-group-label">Phổ biến &amp; Hệ thống</div>`;
+    if (showAll) html += renderItem("ALL", "Tất cả dự án", projectComboData.total, false);
+    pinned.forEach(p => {
+      html += renderItem(p, p, projectComboData.counts[p] || 0, isErrorStyleProject(p));
+    });
+  }
+
+  if (local.length > 0) {
+    if (showAll || pinned.length > 0) html += `<div class="project-combo-divider"></div>`;
+    html += `<div class="project-combo-group-label">Dự án địa phương (${local.length})</div>`;
+    local.forEach(p => {
+      html += renderItem(p, p, projectComboData.counts[p] || 0, false);
+    });
+  }
+
+  listEl.innerHTML = html;
+}
+
+function toggleProjectComboMenu() {
+  const menu = document.getElementById("projectComboMenu");
+  const btn = document.getElementById("btnProjectCombo");
+  if (!menu || !btn) return;
+  const isHidden = menu.hidden;
+  if (isHidden) {
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    const inp = document.getElementById("txtProjectComboSearch");
+    if (inp) {
+      inp.value = "";
+      renderProjectComboList("");
+      setTimeout(() => inp.focus(), 10);
+    } else {
+      renderProjectComboList("");
+    }
+  } else {
+    closeProjectComboMenu();
+  }
+}
+
+function closeProjectComboMenu() {
+  const menu = document.getElementById("projectComboMenu");
+  const btn = document.getElementById("btnProjectCombo");
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function selectProjectFromCombo(projName) {
+  closeProjectComboMenu();
+  setProjectFilter(projName);
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("click", (e) => {
+    const combo = document.getElementById("projectCombobox");
+    if (combo && !combo.contains(e.target)) {
+      closeProjectComboMenu();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeProjectComboMenu();
+  });
+}
+
 function updateProjectFiltersAndPills() {
   const projCounts = {};
   let cntOnline = 0;
@@ -1323,23 +1620,26 @@ function updateProjectFiltersAndPills() {
   });
 
   const projects = Object.keys(projCounts).sort((a, b) => a.localeCompare(b, "vi"));
+  projectComboData = { projects, counts: projCounts, total: state.devices.length };
 
   // Update KPI Cards
   document.getElementById("kpiTotal").textContent = state.devices.length;
+  const navBadge = document.getElementById("navBadgeTotal");
+  if (navBadge) navBadge.textContent = state.devices.length;
   document.getElementById("kpiOnline").textContent = cntOnline;
   document.getElementById("kpiSlow").textContent = cntSlow;
   document.getElementById("kpiOffline").textContent = cntOffline;
   document.getElementById("kpiProjects").textContent = projects.length;
   updateQaMonthKpi();
 
-  // Update Dropdown
+  // Sync hidden native select for backward compatibility
   const selProj = document.getElementById("selFilterProject");
   const currentVal = selProj.value || "ALL";
-  selProj.innerHTML = `<option value="ALL">📁 Dự án: TẤT CẢ (${state.devices.length})</option>`;
+  selProj.innerHTML = `<option value="ALL">Dự án: Tất cả (${state.devices.length})</option>`;
   projects.forEach(p => {
     const opt = document.createElement("option");
     opt.value = p;
-    opt.textContent = `📁 ${p} (${projCounts[p]})`;
+    opt.textContent = `${p} (${projCounts[p]})`;
     selProj.appendChild(opt);
   });
   if (projects.includes(currentVal)) {
@@ -1350,31 +1650,22 @@ function updateProjectFiltersAndPills() {
 
   // Update Datalist in Modals
   const dl = document.getElementById("dlExistingProjects");
-  dl.innerHTML = "";
-  projects.forEach(p => {
-    const opt = document.createElement("option");
-    opt.value = p;
-    dl.appendChild(opt);
-  });
+  if (dl) {
+    dl.innerHTML = "";
+    projects.forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p;
+      dl.appendChild(opt);
+    });
+  }
 
-  // Update Project Pills Bar
-  const pillsBar = document.getElementById("projectPillsBar");
-  const activeProj = selProj.value;
-  let pillsHtml = `
-    <span class="project-pill ${activeProj === 'ALL' ? 'active' : ''}" onclick="setProjectFilter('ALL')">
-      🌐 Tất cả dự án <span class="pill-count">${state.devices.length}</span>
-    </span>
-  `;
-  projects.forEach(p => {
-    const isAct = activeProj === p ? "active" : "";
-    const safeP = p.replace(/'/g, "\\'");
-    pillsHtml += `
-      <span class="project-pill ${isAct}" onclick="setProjectFilter('${safeP}')">
-        📁 ${escapeHtml(p)} <span class="pill-count">${projCounts[p]}</span>
-      </span>
-    `;
-  });
-  pillsBar.innerHTML = pillsHtml;
+  // Update Searchable Project Combobox (v2.1)
+  updateProjectComboTrigger(selProj.value);
+  const comboMenu = document.getElementById("projectComboMenu");
+  if (comboMenu && !comboMenu.hidden) {
+    const inp = document.getElementById("txtProjectComboSearch");
+    renderProjectComboList(inp ? inp.value : "");
+  }
 }
 
 function onSearchInput() {
@@ -1447,35 +1738,43 @@ function renderDeviceTable() {
     return true;
   });
 
-  // Sắp xếp: Box mới thêm luôn ở TRÊN ĐẦU TABLE
+  // Sắp xếp: Box vừa thêm mới / chuyển từ Kho thiết bị luôn ở TRÊN ĐẦU TABLE theo đúng thứ tự vừa thao tác
+  const curProj = document.getElementById("selFilterProject") ? document.getElementById("selFilterProject").value : "ALL";
   filtered.sort((a, b) => {
-    const aMac = (a.mac || "").toUpperCase();
-    const bMac = (b.mac || "").toUpperCase();
-    const aAd = (a.anydesk_id || "").replace(/\D/g, "");
-    const bAd = (b.anydesk_id || "").replace(/\D/g, "");
+    const aMac = normalizeMacKey(a.mac);
+    const bMac = normalizeMacKey(b.mac);
+    const aAd = normalizeAnydeskKey(a.anydesk_id);
+    const bAd = normalizeAnydeskKey(b.anydesk_id);
 
-    // 1. Ưu tiên số 1: Box vừa được thêm mới / đổi dự án trong phiên này (recentlyAddedKeys)
-    const aRecent = state.recentlyAddedKeys && (state.recentlyAddedKeys.has(aMac) || (aAd && state.recentlyAddedKeys.has(aAd)));
-    const bRecent = state.recentlyAddedKeys && (state.recentlyAddedKeys.has(bMac) || (bAd && state.recentlyAddedKeys.has(bAd)));
-    if (aRecent && !bRecent) return -1;
-    if (!aRecent && bRecent) return 1;
+    // 1. Ưu tiên số 1: Box vừa được thêm mới / đổi dự án / sửa trong phiên này
+    //    Luôn xếp MỚI NHẤT lên trên cùng (bất kể đã có MAC từ Kho thiết bị hay CHUA_MAC_)
+    const aSessRank = getDeviceRecentRank(a, state.sessionRecentOrder, aMac, aAd);
+    const bSessRank = getDeviceRecentRank(b, state.sessionRecentOrder, bMac, bAd);
+    if (aSessRank !== bSessRank) {
+      return bSessRank - aSessRank;
+    }
 
-    // 2. Ưu tiên số 2: Box đang chờ (placeholder MAC: CHUA_MAC_...) luôn xếp trên đầu
+    // 2. Ưu tiên số 2: Box đang chờ (placeholder MAC: CHUA_MAC_...) luôn xếp trên các box cũ
     const aPending = isPlaceholderMac(aMac);
     const bPending = isPlaceholderMac(bMac);
     if (aPending && !bPending) return -1;
     if (!aPending && bPending) return 1;
 
+    // Thứ tự đã thêm gần đây được lưu qua các lần tải lại trang (localStorage)
+    const aSavedRank = getDeviceRecentRank(a, state.persistedRecentOrder, aMac, aAd);
+    const bSavedRank = getDeviceRecentRank(b, state.persistedRecentOrder, bMac, bAd);
+
     // Thứ tự thêm vào hệ thống (box mới thêm có _rawIndex cao hơn -> xếp trên)
     const orderDiff = (b._rawIndex ?? 0) - (a._rawIndex ?? 0);
 
     if (aPending && bPending) {
+      if (aSavedRank !== bSavedRank) return bSavedRank - aSavedRank;
       return orderDiff;
     }
 
-    // 3. Nếu đang xem một Dự Án cụ thể: xếp box mới thêm vào dự án lên đầu table
-    const curProj = document.getElementById("selFilterProject") ? document.getElementById("selFilterProject").value : "ALL";
+    // 3. Nếu đang xem một Dự Án cụ thể: xếp box mới thêm/chuyển vào dự án lên đầu table (kể cả sau khi F5)
     if (curProj !== "ALL") {
+      if (aSavedRank !== bSavedRank) return bSavedRank - aSavedRank;
       return orderDiff;
     }
 
@@ -1487,6 +1786,7 @@ function renderDeviceTable() {
       return rank[stA.tag] - rank[stB.tag];
     }
 
+    if (aSavedRank !== bSavedRank) return bSavedRank - aSavedRank;
     return orderDiff;
   });
 
@@ -1498,7 +1798,7 @@ function renderDeviceTable() {
   if (filtered.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="13" style="text-align:center; padding:32px; color:var(--text-secondary);">
+        <td colspan="8" style="text-align:center; padding:32px; color:var(--text-secondary);">
           Không tìm thấy thiết bị nào khớp với bộ lọc hiện tại.
         </td>
       </tr>
@@ -1516,6 +1816,13 @@ function renderDeviceTable() {
   const endIdx = Math.min(totalItems, startIdx + pageSize);
   const pageItems = filtered.slice(startIdx, endIdx);
 
+  const icCheckIot = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>`;
+  const icEdit = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" stroke="currentColor" stroke-width="1.8"/></svg>`;
+  const icMonitor = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" stroke="currentColor" stroke-width="1.8"/><line x1="8" y1="21" x2="16" y2="21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="12" y1="17" x2="12" y2="21" stroke="currentColor" stroke-width="1.8"/></svg>`;
+  const icFolder = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" stroke="currentColor" stroke-width="1.8"/></svg>`;
+  const icPrint = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/><rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/></svg>`;
+  const icClock = `<svg width="10.5" height="10.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><polyline points="12 7 12 12 15 14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+
   let html = "";
   pageItems.forEach((d, pageOffset) => {
     const idx = startIdx + pageOffset;
@@ -1525,7 +1832,7 @@ function renderDeviceTable() {
     const proj = d.project || "Kho thiết bị";
     const soft = d.software || "Radio 3.6";
     const ics = d.mac_ics || "-";
-    const storage = d.storage_mb ? `${d.storage_mb} MB` : "-";
+    const storage = d.storage_mb ? `${d.storage_mb} MB` : "—";
     const task = d.task_id || "idle";
     const st = evaluateDeviceStatus(d);
     const relTime = formatRelativeTime(d.last_seen, st.mins);
@@ -1538,61 +1845,82 @@ function renderDeviceTable() {
     const safeMac = escapeHtml(mac);
     const safeAd = escapeHtml(adId);
     const safeIot = escapeHtml(iotId);
+    const safeProj = escapeHtml(proj);
+    const safeSoft = escapeHtml(soft);
+    const safeIcs = escapeHtml(ics);
     const isPendingMac = isPlaceholderMac(mac);
-    const isRecent = state.recentlyAddedKeys && (state.recentlyAddedKeys.has(safeMac) || (adId && state.recentlyAddedKeys.has(adId.replace(/\D/g, ""))));
+    const isErrProj = isErrorStyleProject(proj);
+    const isRecent = getDeviceRecentRank(d, state.sessionRecentOrder, normalizeMacKey(mac), normalizeAnydeskKey(adId)) > 0;
 
     html += `
       <tr class="${isChecked ? 'selected-row' : ''} ${isRecent ? 'newly-added-row' : ''}">
         <td>
-          <input type="checkbox" ${isChecked ? "checked" : ""} onchange="toggleSelectDevice('${safeMac}', this.checked, this)" />
-        </td>
-        <td class="mono" style="color:var(--text-muted);">${idx + 1}</td>
-        <td><span class="badge ${badgeClass}">${st.label}</span></td>
-        <td>
-          ${isPendingMac
-            ? `<span class="badge badge-slow" title="Đang chờ Box (${safeAd}) gửi tín hiệu lần đầu để tự động điền MAC thật">⏳ Tự lấy MAC khi kết nối</span>`
-            : `<span class="copy-chip" onclick="copyText('${safeMac}', 'Đã chép MAC: ${safeMac}')" title="Bấm để sao chép MAC">${safeMac}</span>`
-          }
-        </td>
-        <td>
-          <span class="copy-chip" style="color:var(--accent-green); font-weight:700;" onclick="copyText('${safeAd}', 'Đã chép AnyDesk: ${safeAd}')" title="Bấm để sao chép AnyDesk ID">
-            ${safeAd || "Chưa có"}
+          <span class="td-chk-wrap">
+            <input type="checkbox" ${isChecked ? "checked" : ""} onchange="toggleSelectDevice('${safeMac}', this.checked, this)" aria-label="Chọn thiết bị ${safeAd || safeMac}" />
+            <span class="mono" style="color:var(--text-muted); font-size:11px;">${idx + 1}</span>
           </span>
         </td>
-        <td class="mono">
-          <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
-            ${iotId !== "-" 
-              ? `<span class="copy-chip" style="color:var(--accent-cyan); font-weight:700;" onclick="copyText('${safeIot}', 'Đã chép Mã IoT: ${safeIot}')" title="Bấm để sao chép Mã IoT">${safeIot}</span>
-                 <span role="button" tabindex="0" style="cursor:pointer; font-size:13px; opacity:0.85; padding:2px 4px; border-radius:4px;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.85'" onclick="checkSingleIotStatus('${safeIot}')" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn cho đúng Mã IoT này">🔌</span>
-                 <span role="button" tabindex="0" style="cursor:pointer; font-size:13px; opacity:0.75; padding:2px 4px; border-radius:4px;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.75'" onclick="openEditIotModal('${safeMac}', '${safeAd}', '${escapeHtml(d.iot_id || '')}')" title="Bấm cây bút để sửa AnyDesk &amp; Mã IoT">✏️</span>` 
-              : `<span role="button" tabindex="0" style="cursor:pointer; color:var(--text-muted); font-size:12px; border-bottom:1px dashed var(--text-muted); padding:1px 4px;" onclick="openEditIotModal('${safeMac}', '${safeAd}', '')" title="Bấm để thêm AnyDesk / Mã IoT">➕ Thêm IoT</span>`
+        <td>
+          <div class="cell-stack">
+            <span class="badge ${badgeClass}">${st.label}</span>
+            <span class="cell-sub" title="${escapeHtml(d.last_seen || '')}">${escapeHtml(relTime)}</span>
+          </div>
+        </td>
+        <td>
+          <div class="cell-stack">
+            <span class="copy-chip cell-trunc" style="color:var(--accent-green-text); font-weight:700;" onclick="copyText('${safeAd}', 'Đã chép AnyDesk: ${safeAd}')" title="Bấm để sao chép AnyDesk ID: ${safeAd || 'Chưa có'}">
+              ${safeAd || "Chưa có"}
+            </span>
+            ${isPendingMac
+              ? `<span class="mac-pending-chip" title="Đang chờ Box (${safeAd}) gửi tín hiệu lần đầu để tự động điền MAC thật">${icClock}<span>Tự lấy MAC</span></span>`
+              : `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" onclick="copyText('${safeMac}', 'Đã chép MAC: ${safeMac}')" title="Bấm sao chép MAC: ${safeMac}">MAC: ${safeMac}</span>`
             }
           </div>
-          ${iotId !== "-" ? renderInlineIotBadge(iotId) : ""}
         </td>
-        <td>
-          <span class="badge badge-proj">${escapeHtml(proj)}</span>
-          ${d.qa_date ? `<div class="qa-date-chip mono" title="Ngày QA: ${escapeHtml(d.qa_date)}">QA: ${escapeHtml(formatQaDateVi(d.qa_date))}</div>` : ""}
-        </td>
-        <td><span class="badge badge-soft">${escapeHtml(soft)}</span></td>
         <td class="mono">
-          ${ics !== "-" ? `<span class="copy-chip" onclick="copyText('${escapeHtml(ics)}', 'Đã chép Mã ICS')">${escapeHtml(ics)}</span>` : "-"}
-        </td>
-        <td title="${escapeHtml(d.last_seen || '')}" style="color:var(--text-secondary);">${relTime}</td>
-        <td class="mono" style="color:var(--text-secondary);">${escapeHtml(storage)}</td>
-        <td class="mono" style="color:${task !== 'idle' && task !== '' ? 'var(--accent-amber)' : 'var(--text-muted)'};">
-          ${escapeHtml(task || "idle")}
+          <div class="cell-stack">
+            <div class="iot-cell-row">
+              ${iotId !== "-"
+                ? `<span class="copy-chip cell-trunc" style="color:var(--accent-cyan-text); font-weight:700;" onclick="copyText('${safeIot}', 'Đã chép Mã IoT: ${safeIot}')" title="Bấm để sao chép Mã IoT: ${safeIot}">${safeIot}</span>
+                   <button type="button" class="iot-mini-btn" onclick="checkSingleIotStatus('${safeIot}')" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn" aria-label="Check IoT ${safeIot}">${icCheckIot}</button>
+                   <button type="button" class="iot-mini-btn" onclick="openEditIotModal('${safeMac}', '${safeAd}', '${escapeHtml(d.iot_id || '')}')" title="Sửa AnyDesk &amp; Mã IoT" aria-label="Sửa IoT ${safeIot}">${icEdit}</button>`
+                : `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" onclick="openEditIotModal('${safeMac}', '${safeAd}', '')" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>`
+              }
+            </div>
+            ${iotId !== "-" ? renderInlineIotBadge(iotId) : ""}
+          </div>
         </td>
         <td>
-          <div style="display:flex; gap:6px;">
-            <button class="btn btn-primary btn-sm" onclick="connectAnyDesk('${safeAd}')" title="Mở AnyDesk & tự nạp mật khẩu ${state.adPass}">
-              💻 AnyDesk
+          <div class="cell-stack">
+            <span class="badge badge-proj${isErrProj ? ' badge-proj-err' : ''} cell-trunc" tabindex="0" title="${safeProj}">${safeProj}</span>
+            ${d.qa_date ? `<span class="qa-date-chip mono cell-trunc" title="Ngày QA: ${escapeHtml(d.qa_date)}">QA: ${escapeHtml(formatQaDateVi(d.qa_date))}</span>` : `<span class="cell-sub">—</span>`}
+          </div>
+        </td>
+        <td>
+          <div class="cell-stack">
+            <span class="badge badge-soft cell-trunc" title="${safeSoft}">${safeSoft}</span>
+            ${ics !== "-"
+              ? `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" onclick="copyText('${safeIcs}', 'Đã chép Mã ICS: ${safeIcs}')" title="Bấm sao chép Mã ICS: ${safeIcs}">${safeIcs}</span>`
+              : `<span class="cell-sub mono">ICS: —</span>`
+            }
+          </div>
+        </td>
+        <td>
+          <div class="cell-stack">
+            <span class="mono cell-trunc" style="font-size:11.5px; color:var(--text-secondary);" title="Bộ nhớ trống: ${escapeHtml(storage)}">${escapeHtml(storage)}</span>
+            <span class="cell-sub mono" style="color:${task !== 'idle' && task !== '' ? 'var(--accent-amber-text)' : 'var(--text-muted)'}; font-weight:${task !== 'idle' && task !== '' ? '700' : '400'};" title="Task: ${escapeHtml(task || 'idle')}">${escapeHtml(task || "idle")}</span>
+          </div>
+        </td>
+        <td>
+          <div class="row-actions-group">
+            <button type="button" class="btn btn-primary btn-sm" onclick="connectAnyDesk('${safeAd}')" title="Mở AnyDesk &amp; tự nạp mật khẩu ${state.adPass}">
+              ${icMonitor}<span>AnyDesk</span>
             </button>
-            <button class="btn btn-outline btn-sm" onclick="quickAssignSingle('${safeMac}')" title="Đổi dự án">
-              📁 Dự án
+            <button type="button" class="btn btn-outline btn-sm" onclick="quickAssignSingle('${safeMac}')" title="Đổi dự án">
+              ${icFolder}<span class="act-proj-label">Dự án</span>
             </button>
-            <button class="btn btn-success btn-sm" onclick="printDeviceLabel('${safeAd}', '${safeIot}')" title="In tem dán vỏ Box (AiYin D11S)">
-              🖨️ In Tem
+            <button type="button" class="btn btn-success btn-sm" onclick="printDeviceLabel('${safeAd}', '${safeIot}')" title="In tem dán vỏ Box (AiYin D11S)">
+              ${icPrint}<span>In Tem</span>
             </button>
           </div>
         </td>
@@ -1794,7 +2122,11 @@ async function confirmAssignProject() {
       target_macs: macs
     });
     if (res && res.status === "ok") {
-      macs.forEach(m => state.recentlyAddedKeys.add(String(m).toUpperCase()));
+      moveSnapshots.forEach(snap => {
+        markDeviceAsRecentlyAdded({ mac: snap.mac, anydesk_id: snap.anydesk_id }, { persist: false });
+      });
+      savePersistedRecentOrder();
+      state.currentPage = 1;
       showToast(`✔ Đã cập nhật ${macs.length} thiết bị vào dự án '${projName}'!`);
       if (projName && projName !== "ALL") {
         setProjectFilter(projName);
@@ -1931,9 +2263,12 @@ async function confirmSaveEditIot() {
       });
 
       state.refreshSeq++;
-      if (newAnydeskId) state.recentlyAddedKeys.add(newAnydeskId);
-      if (oldAnydeskId) state.recentlyAddedKeys.add(oldAnydeskId);
-      if (mac && !isPlaceholderMac(mac)) state.recentlyAddedKeys.add(mac.toUpperCase());
+      markDeviceAsRecentlyAdded({
+        mac: mac && !isPlaceholderMac(mac) ? mac : "",
+        anydesk_id: newAnydeskId,
+        old_anydesk_id: oldAnydeskId
+      });
+      state.currentPage = 1;
 
       closeModal("modalEditIot");
       showToast(`✔ Đã cập nhật thành công thiết bị ${newAnydeskId || oldAnydeskId || mac}!`);
@@ -2218,10 +2553,12 @@ async function confirmAddDevice() {
       // Vô hiệu hóa mọi luồng refreshAllData() cũ đang chạy ngầm trước đó để không ghi đè mất Box vừa thêm
       state.refreshSeq++;
 
-      if (confirmedMac) state.recentlyAddedKeys.add(confirmedMac);
-      if (mac) state.recentlyAddedKeys.add(mac.toUpperCase());
-      if (confirmedAd) state.recentlyAddedKeys.add(confirmedAd.replace(/\D/g, ""));
-      if (adId) state.recentlyAddedKeys.add(adId.replace(/\D/g, ""));
+      markDeviceAsRecentlyAdded({
+        mac: confirmedMac,
+        oldMac: mac,
+        anydesk_id: confirmedAd,
+        old_anydesk_id: adId
+      });
 
       const savedDevice = upsertDeviceIntoLocalState({
         mac: confirmedMac,
@@ -2272,6 +2609,7 @@ async function confirmAddDevice() {
       }
 
       // Cập nhật dropdown dự án TRƯỚC khi chọn filter (hỗ trợ cả Dự án mới tạo lần đầu)
+      state.currentPage = 1;
       updateProjectFiltersAndPills();
       if (confirmedProj && confirmedProj !== "ALL") {
         const selProj = document.getElementById("selFilterProject");
@@ -2413,7 +2751,14 @@ async function confirmBulkImportOldProject() {
     });
 
     if (res && res.status === "ok") {
-      adList.forEach(ad => state.recentlyAddedKeys.add(String(ad).replace(/\D/g, "")));
+      adList.forEach(ad => {
+        const ex = existingByAd[ad];
+        markDeviceAsRecentlyAdded({
+          mac: ex && ex.mac ? ex.mac : "",
+          anydesk_id: ad
+        }, { persist: false });
+      });
+      savePersistedRecentOrder();
       closeModal("modalBulkImportOldProject");
       showToast(`✔ Đã tạo Sheet dự án "${projName}" với ${adList.length} mã AnyDesk!`);
       setProjectFilter(projName);

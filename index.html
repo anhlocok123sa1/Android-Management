@@ -7,426 +7,797 @@
   <script>
     try {
       const savedScheme = localStorage.getItem("sgl_theme");
-      document.querySelector('meta[name="color-scheme"]').content =
-        savedScheme === "light" || savedScheme === "dark" ? savedScheme : "light dark";
+      const scheme = savedScheme === "light" || savedScheme === "dark" ? savedScheme : "light dark";
+      document.querySelector('meta[name="color-scheme"]').content = scheme;
+      document.documentElement.style.colorScheme = scheme;
     } catch (e) {}
   </script>
   <title>SGL Smart Broadcast Cloud — Quản Trị Thiết Bị Truyền Thanh</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
 
   <!-- =================================================================== -->
-  <!-- LOGIN GATE OVERLAY (BẢO MẬT ĐĂNG NHẬP HỆ THỐNG)                     -->
+  <!-- LOGIN GATE OVERLAY (SPLIT-SCREEN COMMAND CENTER)                    -->
   <!-- =================================================================== -->
   <div id="loginGate" class="login-gate">
-    <button
-      type="button"
-      id="btnLoginThemeToggle"
-      class="btn btn-outline btn-sm login-theme-btn"
-      onclick="toggleTheme()"
-      title="Chuyển chế độ Sáng / Tối"
-    >
-      ☀️ Chế độ sáng
-    </button>
-    <div class="login-card" id="loginCard">
-      <div class="login-header">
-        <div class="login-logo">SGL</div>
-        <div class="login-title">SGL SMART BROADCAST CLOUD</div>
-        <div class="login-subtitle">🔒 Cổng Xác Thực Quản Trị Thiết Bị Truyền Thanh</div>
-      </div>
-
-      <form id="loginForm" onsubmit="handleLoginSubmit(event)" autocomplete="on">
-        <div class="form-row">
-          <label for="loginUsername">👤 Tài khoản quản trị</label>
-          <input
-            type="text"
-            id="loginUsername"
-            class="input-control"
-            placeholder="Nhập tài khoản (admin)"
-            autocomplete="username"
-            required
-          />
-        </div>
-
-        <div class="form-row">
-          <label for="loginPassword">🔑 Mật khẩu bảo mật</label>
-          <div class="password-wrapper">
-            <input
-              type="password"
-              id="loginPassword"
-              class="input-control"
-              placeholder="Nhập mật khẩu bảo mật..."
-              autocomplete="current-password"
-              required
-            />
-            <button
-              type="button"
-              class="btn-eye"
-              id="btnTogglePass"
-              onclick="togglePasswordVisibility()"
-              title="Hiện / Ẩn mật khẩu"
-            >
-              👁
-            </button>
+    <div class="login-split">
+      <!-- Left Hero & Telemetry Panel -->
+      <section class="login-hero" aria-label="Giới thiệu hệ thống SGL Smart Broadcast Cloud">
+        <div class="login-hero-brand">
+          <div class="sgl-emblem" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+            </svg>
+          </div>
+          <div>
+            <div class="login-hero-name-row">
+              <span class="login-hero-name">SGL SMART BROADCAST</span>
+              <span class="cloud-ver-pill mono">CLOUD v2</span>
+            </div>
+            <div class="login-hero-sub">Hệ thống Quản trị &amp; Điều khiển Truyền thanh</div>
           </div>
         </div>
 
-        <div class="login-remember-row">
-          <label class="remember-label">
-            <input type="checkbox" id="loginRemember" checked />
-            <span>Ghi nhớ đăng nhập trên thiết bị này (7 ngày)</span>
-          </label>
+        <div class="login-hero-center">
+          <div class="login-live-pill">
+            <span class="pulse-dot"></span>
+            <span>Supabase PostgreSQL Cloud • Hoạt động 24/7</span>
+          </div>
+
+          <h1 class="login-hero-heading">
+            Trung tâm điều hành thiết bị truyền thanh Android thông minh
+          </h1>
+          <p class="login-hero-desc">
+            Theo dõi trạng thái Heartbeat thời gian thực, đẩy kịch bản triển khai OTA hàng loạt, in tem mã vạch xưởng và tổng hợp sản lượng QA từng dự án trên một giao diện thống nhất.
+          </p>
+
+          <div class="telemetry-card" aria-hidden="true">
+            <div class="telemetry-head">
+              <span class="telemetry-label">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                TRẠNG THÁI MẠNG TRUYỀN THANH
+              </span>
+              <span class="telemetry-sync mono">SYNC 99.8%</span>
+            </div>
+            <div class="telemetry-stats">
+              <div class="telemetry-stat">
+                <span class="telemetry-stat-label">Kết nối Cloud</span>
+                <strong class="telemetry-stat-val is-emerald mono">24/7</strong>
+              </div>
+              <div class="telemetry-stat">
+                <span class="telemetry-stat-label">Đồng bộ Delta</span>
+                <strong class="telemetry-stat-val is-amber mono">4 giây</strong>
+              </div>
+              <div class="telemetry-stat">
+                <span class="telemetry-stat-label">Xác thực</span>
+                <strong class="telemetry-stat-val is-cyan mono">SHA-256</strong>
+              </div>
+            </div>
+            <div class="telemetry-bars">
+              <span style="--h:42%"></span><span style="--h:65%"></span><span style="--h:54%"></span><span style="--h:82%" class="is-cyan"></span>
+              <span style="--h:70%"></span><span style="--h:88%"></span><span style="--h:58%"></span><span style="--h:76%"></span>
+              <span style="--h:94%" class="is-cyan"></span><span style="--h:72%"></span><span style="--h:85%"></span><span style="--h:100%"></span>
+              <span style="--h:78%"></span><span style="--h:88%"></span><span style="--h:64%"></span><span style="--h:84%"></span>
+              <span style="--h:94%" class="is-cyan"></span><span style="--h:74%"></span><span style="--h:90%"></span><span style="--h:82%"></span>
+            </div>
+          </div>
         </div>
 
-        <div id="loginErrorBox" class="login-error" style="display:none;"></div>
+        <div class="login-trust-bar">
+          <span class="trust-item">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Mã hóa SHA-256
+          </span>
+          <span class="trust-item">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+              <ellipse cx="12" cy="5" rx="9" ry="3" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" stroke="currentColor" stroke-width="1.8"/>
+            </svg>
+            Cloud 24/7
+          </span>
+          <span class="trust-item">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+              <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+            </svg>
+            Đa dự án địa phương
+          </span>
+        </div>
+      </section>
 
-        <button type="submit" id="btnLoginSubmit" class="btn btn-primary login-btn">
-          🔐 ĐĂNG NHẬP HỆ THỐNG
-        </button>
-      </form>
+      <!-- Right Auth Form Panel -->
+      <section class="login-auth-pane">
+        <div class="login-auth-topbar">
+          <button
+            type="button"
+            id="btnLoginThemeToggle"
+            class="btn btn-outline btn-sm theme-pill-btn"
+            onclick="toggleTheme()"
+            title="Chuyển chế độ Sáng / Tối"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <span>Chế độ sáng</span>
+          </button>
+        </div>
 
-      <div class="login-footer">
-        Bảo mật xác thực băm mật mã SHA-256 &bull; SGL Smart Broadcast System
-      </div>
+        <div class="login-card" id="loginCard">
+          <div class="login-header">
+            <div class="login-sec-badge">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Cổng Xác Thực Quản Trị</span>
+            </div>
+            <h2 class="login-title">Đăng nhập hệ thống</h2>
+            <p class="login-subtitle">Nhập thông tin tài khoản quản trị thiết bị truyền thanh SGL</p>
+          </div>
+
+          <form id="loginForm" onsubmit="handleLoginSubmit(event)" autocomplete="on">
+            <div class="form-row">
+              <label for="loginUsername">Tài khoản quản trị</label>
+              <div class="input-with-icon">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <circle cx="12" cy="7" r="4" stroke="currentColor" stroke-width="1.8"/>
+                </svg>
+                <input
+                  type="text"
+                  id="loginUsername"
+                  class="input-control"
+                  placeholder="Nhập tài khoản quản trị"
+                  autocomplete="username"
+                  required
+                />
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="loginPassword">Mật khẩu bảo mật</label>
+              <div class="password-wrapper input-with-icon">
+                <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/>
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+                <input
+                  type="password"
+                  id="loginPassword"
+                  class="input-control"
+                  placeholder="Nhập mật khẩu bảo mật..."
+                  autocomplete="current-password"
+                  required
+                />
+                <button
+                  type="button"
+                  class="btn-eye"
+                  id="btnTogglePass"
+                  onclick="togglePasswordVisibility()"
+                  title="Hiện / Ẩn mật khẩu"
+                  aria-label="Hiện hoặc ẩn mật khẩu"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" stroke="currentColor" stroke-width="1.8"/>
+                    <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="login-remember-row">
+              <label class="remember-label">
+                <input type="checkbox" id="loginRemember" checked />
+                <span>Ghi nhớ đăng nhập (7 ngày)</span>
+              </label>
+            </div>
+
+            <div id="loginErrorBox" class="login-error" style="display:none;"></div>
+
+            <button type="submit" id="btnLoginSubmit" class="btn btn-primary login-btn">
+              <span>Đăng nhập hệ thống</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                <polyline points="12 5 19 12 12 19" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </form>
+
+          <div class="login-footer">
+            Xác thực băm mật mã SHA-256 &bull; SGL Smart Broadcast System
+          </div>
+        </div>
+
+        <div class="login-copyright">
+          SGL Smart Broadcast Cloud &bull; Phiên bản quản trị thực địa
+        </div>
+      </section>
     </div>
   </div>
 
-  <!-- TOP NAVIGATION BAR -->
-  <header class="topbar" id="appTopbar" style="display:none;">
-    <div class="brand">
-      <div class="brand-logo">SGL</div>
-      <div>
-        <div class="brand-title">SGL SMART BROADCAST CLOUD <span class="badge badge-online" style="font-size:10px; vertical-align:middle; margin-left:6px;">⚡ SUPABASE CLOUD</span></div>
-        <div class="brand-subtitle">Hệ Thống Quản Trị &amp; Điều Khiển Thiết Bị Truyền Thanh (PostgreSQL Cloud 24/7)</div>
+  <!-- =================================================================== -->
+  <!-- LEFT SIDEBAR NAVIGATION (#appTopbar kept for app.js compatibility)  -->
+  <!-- =================================================================== -->
+  <aside class="sidebar" id="appTopbar" style="display:none;" aria-label="Điều hướng chính">
+    <div class="sidebar-top">
+      <div class="sidebar-brand-row">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-title">SGL BROADCAST</div>
+            <div class="brand-subtitle">Smart Cloud Admin</div>
+          </div>
+        </div>
+        <button type="button" id="btnToggleSidebar" class="sidebar-collapse-btn" onclick="toggleSidebar()" title="Thu gọn thanh điều hướng" aria-label="Thu gọn hoặc mở rộng thanh điều hướng" aria-expanded="true">
+          <svg class="ic-collapse" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" stroke-width="1.8"/>
+            <line x1="9" y1="3" x2="9" y2="21" stroke="currentColor" stroke-width="1.8"/>
+            <polyline points="16 15 13 12 16 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <svg class="ic-expand" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" stroke-width="1.8"/>
+            <line x1="9" y1="3" x2="9" y2="21" stroke="currentColor" stroke-width="1.8"/>
+            <polyline points="14 9 17 12 14 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">ĐIỀU HÀNH CHÍNH</div>
+        <nav class="nav-tabs">
+          <button type="button" class="nav-tab active" data-tab="tab-dashboard" onclick="switchTab('tab-dashboard')" title="Dashboard Thực Địa">
+            <span class="nav-tab-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="9" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                <rect x="14" y="3" width="7" height="5" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                <rect x="14" y="12" width="7" height="9" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                <rect x="3" y="16" width="7" height="5" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+              </svg>
+              <span class="nav-label">Dashboard Thực Địa</span>
+            </span>
+            <span class="nav-count mono" id="navBadgeTotal">0</span>
+          </button>
+
+          <button type="button" class="nav-tab" data-tab="tab-deploy" onclick="switchTab('tab-deploy')" title="Triển Khai OTA (GĐ2)">
+            <span class="nav-tab-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span class="nav-label">Triển Khai OTA (GĐ2)</span>
+            </span>
+          </button>
+
+          <button type="button" class="nav-tab" data-tab="tab-builder" onclick="switchTab('tab-builder')" title="Trình Tạo Kịch Bản">
+            <span class="nav-tab-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <line x1="12" y1="19" x2="20" y2="19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+              <span class="nav-label">Trình Tạo Kịch Bản</span>
+            </span>
+          </button>
+
+          <button type="button" class="nav-tab" data-tab="tab-settings" onclick="switchTab('tab-settings')" title="Cấu Hình &amp; Sheet">
+            <span class="nav-tab-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+              <span class="nav-label">Cấu Hình &amp; Sheet</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">TIỆN ÍCH NHANH</div>
+        <div class="sidebar-quick-links">
+          <button type="button" class="sidebar-link" onclick="openQaStatsModal()" title="Thống Kê QA Tháng">
+            <svg class="ic-emerald" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <line x1="18" y1="20" x2="18" y2="10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              <line x1="12" y1="20" x2="12" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              <line x1="6" y1="20" x2="6" y2="14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+            <span class="nav-label">Thống Kê QA Tháng</span>
+          </button>
+
+          <a id="btnOpenSheetTop" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" rel="noopener" class="sidebar-link" title="Mở Supabase Bảng">
+            <svg class="ic-cyan" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <ellipse cx="12" cy="5" rx="9" ry="3" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" stroke="currentColor" stroke-width="1.8"/>
+            </svg>
+            <span class="sidebar-link-text nav-label">Mở Supabase Bảng</span>
+          </a>
+
+          <button type="button" class="sidebar-link" onclick="syncSheetsOnCloud()" title="Tách Sheet Dự Án">
+            <svg class="ic-purple" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <polygon points="12 2 2 7 12 12 22 7 12 2" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <polyline points="2 17 12 22 22 17" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <polyline points="2 12 12 17 22 12" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+            <span class="nav-label">Tách Sheet Dự Án</span>
+          </button>
+        </div>
       </div>
     </div>
 
-    <nav class="nav-tabs">
-      <button class="nav-tab active" data-tab="tab-dashboard" onclick="switchTab('tab-dashboard')">
-        📡 Dashboard Thực Địa
-      </button>
-      <button class="nav-tab" data-tab="tab-deploy" onclick="switchTab('tab-deploy')">
-        🚀 Triển Khai Dự Án (GĐ2)
-      </button>
-      <button class="nav-tab" data-tab="tab-builder" onclick="switchTab('tab-builder')">
-        🛠 Trình Tạo Kịch Bản
-      </button>
-      <button class="nav-tab" data-tab="tab-settings" onclick="switchTab('tab-settings')">
-        ⚙️ Cấu Hình &amp; Sheet
-      </button>
-    </nav>
-
-    <div class="topbar-actions">
-      <div class="sync-indicator" title="Tự động đồng bộ mỗi 5 phút (tiết kiệm băng thông) hoặc bấm Làm mới">
-        <span class="pulse-dot" id="syncDot"></span>
-        <span id="lblLastSync">Đang kết nối...</span>
+    <div class="sidebar-bottom">
+      <div class="sync-card" title="Supabase Cloud 24/7 — Tự động đồng bộ mỗi 5 phút">
+        <div class="sync-card-head">
+          <span class="pulse-dot" id="syncDot"></span>
+          <span class="sync-card-badge mono">SUPABASE CLOUD 24/7</span>
+        </div>
+        <div class="sync-card-time" id="lblLastSync">Đang kết nối...</div>
+        <div class="sync-card-sub">Tự động cập nhật mỗi 5 phút</div>
       </div>
-      <button class="btn btn-outline btn-sm" onclick="refreshAllData()">
-        🔄 Làm mới
-      </button>
-      <button id="btnToggleTheme" class="btn btn-outline btn-sm" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối">
-        ☀️ Chế độ sáng
-      </button>
-      <a id="btnOpenSheetTop" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" class="btn btn-cyan btn-sm" style="text-decoration:none;">
-        ⚡ Mở Supabase Bảng
-      </a>
-      <button class="btn btn-danger btn-sm" onclick="handleLogout()" title="Đăng xuất khỏi phiên làm việc">
-        🚪 Đăng xuất
-      </button>
-    </div>
-  </header>
 
-  <!-- MAIN CONTENT -->
+      <div class="sidebar-user">
+        <div class="sidebar-user-left">
+          <div class="user-avatar" title="Quản trị viên (admin)">AD</div>
+          <div class="user-meta">
+            <div class="user-name">Quản trị viên</div>
+            <div class="user-role">admin &bull; SHA-256</div>
+          </div>
+        </div>
+        <button type="button" class="icon-btn icon-btn-danger" onclick="handleLogout()" title="Đăng xuất khỏi phiên làm việc" aria-label="Đăng xuất">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <polyline points="16 17 21 12 16 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <line x1="21" y1="12" x2="9" y2="12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- =================================================================== -->
+  <!-- MAIN WORKSPACE CONTAINER                                            -->
+  <!-- =================================================================== -->
   <main class="main-container" id="appMain" style="display:none;">
 
-    <!-- =================================================================== -->
-    <!-- TAB 1: DASHBOARD THỰC ĐỊA                                           -->
-    <!-- =================================================================== -->
-    <section id="tab-dashboard" class="tab-panel active">
+    <!-- STICKY WORKSPACE HEADER -->
+    <header class="workspace-header">
+      <div class="workspace-title-group">
+        <h1 class="workspace-title" id="workspaceTitle">Dashboard Thực Địa</h1>
+        <p class="workspace-subtitle" id="workspaceSubtitle">Giám sát trạng thái trực tuyến, gán dự án &amp; điều khiển Android Box truyền thanh</p>
+      </div>
 
-      <!-- KPI CARDS -->
-      <div class="kpi-grid">
-        <div class="kpi-card kpi-total" onclick="setStatusFilter('ALL')">
-          <div>
-            <div class="kpi-label">Tổng Thiết Bị</div>
-            <div class="kpi-value" id="kpiTotal">0</div>
+      <div class="workspace-actions">
+        <button type="button" class="btn btn-outline btn-sm" onclick="refreshAllData()" title="Tải lại toàn bộ dữ liệu từ Cloud">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M3 3v5h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M16 16h5v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <span>Làm mới</span>
+        </button>
+
+        <button type="button" id="btnToggleTheme" class="btn btn-outline btn-sm" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <span>Chế độ sáng</span>
+        </button>
+
+        <button type="button" class="btn btn-primary btn-sm" onclick="openAddDeviceModal()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+          <span>Thêm Box Lẻ</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace-body">
+
+      <!-- =================================================================== -->
+      <!-- TAB 1: DASHBOARD THỰC ĐỊA                                           -->
+      <!-- =================================================================== -->
+      <section id="tab-dashboard" class="tab-panel active">
+
+        <!-- 6 KPI METRIC CARDS -->
+        <div class="kpi-grid">
+          <button type="button" class="kpi-card kpi-total" onclick="setStatusFilter('ALL')">
+            <div class="kpi-top">
+              <span class="kpi-label">Tổng Thiết Bị</span>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <rect x="2" y="3" width="20" height="7" rx="2" stroke="currentColor" stroke-width="1.8"/>
+                  <rect x="2" y="14" width="20" height="7" rx="2" stroke="currentColor" stroke-width="1.8"/>
+                  <circle cx="6" cy="6.5" r="1" fill="currentColor"/>
+                  <circle cx="6" cy="17.5" r="1" fill="currentColor"/>
+                </svg>
+              </span>
+            </div>
+            <div class="kpi-value mono" id="kpiTotal">0</div>
             <div class="kpi-sub">Toàn bộ hệ thống</div>
-          </div>
-          <div class="kpi-icon">📦</div>
-        </div>
+          </button>
 
-        <div class="kpi-card kpi-online" onclick="setStatusFilter('online')">
-          <div>
-            <div class="kpi-label">Đang Online</div>
-            <div class="kpi-value" id="kpiOnline">0</div>
+          <button type="button" class="kpi-card kpi-online" onclick="setStatusFilter('online')">
+            <div class="kpi-top">
+              <span class="kpi-label">Đang Online</span>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <circle cx="12" cy="20" r="1.2" fill="currentColor"/>
+                </svg>
+              </span>
+            </div>
+            <div class="kpi-value mono" id="kpiOnline">0</div>
             <div class="kpi-sub">Heartbeat &le; 8 phút</div>
-          </div>
-          <div class="kpi-icon">🟢</div>
-        </div>
+          </button>
 
-        <div class="kpi-card kpi-slow" onclick="setStatusFilter('slow')">
-          <div>
-            <div class="kpi-label">Mạng Chậm</div>
-            <div class="kpi-value" id="kpiSlow">0</div>
+          <button type="button" class="kpi-card kpi-slow" onclick="setStatusFilter('slow')">
+            <div class="kpi-top">
+              <span class="kpi-label">Mạng Chậm</span>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <line x1="12" y1="9" x2="12" y2="13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <circle cx="12" cy="17" r="1" fill="currentColor"/>
+                </svg>
+              </span>
+            </div>
+            <div class="kpi-value mono" id="kpiSlow">0</div>
             <div class="kpi-sub">Heartbeat 8 – 12 phút</div>
-          </div>
-          <div class="kpi-icon">🟡</div>
-        </div>
+          </button>
 
-        <div class="kpi-card kpi-offline" onclick="setStatusFilter('offline')">
-          <div>
-            <div class="kpi-label">Đang Offline</div>
-            <div class="kpi-value" id="kpiOffline">0</div>
+          <button type="button" class="kpi-card kpi-offline" onclick="setStatusFilter('offline')">
+            <div class="kpi-top">
+              <span class="kpi-label">Đang Offline</span>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <line x1="2" y1="2" x2="22" y2="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <path d="M8.5 16.5a5 5 0 0 1 7 0M5 12.859a10 10 0 0 1 5.17-2.69M19 12.859a10 10 0 0 0-2.007-1.523" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+              </span>
+            </div>
+            <div class="kpi-value mono" id="kpiOffline">0</div>
             <div class="kpi-sub">Quá 12 phút / Mất nguồn</div>
-          </div>
-          <div class="kpi-icon">🔴</div>
-        </div>
+          </button>
 
-        <div class="kpi-card kpi-projects" onclick="syncSheetsOnCloud()">
-          <div>
-            <div class="kpi-label">Số Dự Án</div>
-            <div class="kpi-value" id="kpiProjects">0</div>
-            <div class="kpi-sub">Bấm để tách Sheet tự động</div>
-          </div>
-          <div class="kpi-icon">📁</div>
-        </div>
+          <button type="button" class="kpi-card kpi-projects" onclick="syncSheetsOnCloud()">
+            <div class="kpi-top">
+              <span class="kpi-label">Số Dự Án</span>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+            </div>
+            <div class="kpi-value mono" id="kpiProjects">0</div>
+            <div class="kpi-sub">Bấm tách Sheet tự động</div>
+          </button>
 
-        <div class="kpi-card kpi-qa" onclick="openQaStatsModal()" title="Bấm để xem thống kê chi tiết số lượng Box đã QA theo từng dự án và từng tháng (tính cả Box lỗi)">
-          <div>
-            <div class="kpi-label" id="kpiQaMonthLabel">QA Tháng Này</div>
-            <div class="kpi-value" id="kpiQaMonthTotal">0</div>
-            <div class="kpi-sub" id="kpiQaMonthSub">0 đạt · 0 lỗi — Bấm xem</div>
-          </div>
-          <div class="kpi-icon">✅</div>
-        </div>
-      </div>
-
-      <!-- PROJECT PILL BAR (Tách theo từng dự án giống Google Sheet) -->
-      <div class="project-pills-bar" id="projectPillsBar">
-        <span class="project-pill active" onclick="setProjectFilter('ALL')">
-          🌐 Tất cả dự án <span class="pill-count" id="pillCountAll">0</span>
-        </span>
-      </div>
-
-      <!-- FILTER & BULK ACTION TOOLBAR -->
-      <div class="toolbar-card">
-        <div class="filter-group">
-          <input
-            type="text"
-            id="txtSearch"
-            class="input-control search-box"
-            placeholder="🔍 Tìm kiếm MAC, AnyDesk ID, Mã IoT, Mã ICS, Dự án, Ghi chú..."
-            oninput="onSearchInput()"
-          />
-
-          <select id="selFilterProject" class="select-control" onchange="onProjectSelectChange()">
-            <option value="ALL">📁 Dự án: TẤT CẢ</option>
-          </select>
-
-          <select id="selFilterSoftware" class="select-control" onchange="onFilterControlChange()">
-            <option value="ALL">💿 Phần mềm: TẤT CẢ</option>
-            <option value="Radio 3.6">Radio 3.6</option>
-            <option value="VNPT ICS">VNPT ICS</option>
-            <option value="Radio 1.66">Radio 1.66</option>
-            <option value="Radio 2.0">Radio 2.0</option>
-          </select>
-
-          <select id="selFilterStatus" class="select-control" onchange="onFilterControlChange()">
-            <option value="ALL">📡 Trạng thái: TẤT CẢ</option>
-            <option value="online">🟢 Đang Online</option>
-            <option value="slow">🟡 Mạng Chậm</option>
-            <option value="offline">🔴 Đang Offline</option>
-          </select>
-        </div>
-
-        <div class="action-group">
-          <span id="lblSelectedCount" class="mono" style="color:var(--accent-green); font-weight:700; margin-right:4px;">
-            Đã chọn: 0
-          </span>
-          <button class="btn btn-cyan" id="btnCheckSelectedIot" onclick="checkSelectedIotStatuses()" title="Chỉ kiểm tra trạng thái CMS IoT cho các Box đã tick chọn (tối đa 20 box/lần, không quét toàn bộ)">
-            🔌 Check IoT (Đã chọn)
-          </button>
-          <button class="btn btn-outline" onclick="pushSelectedToExternalSheet()" title="Đẩy thông tin AnyDesk / MAC / IoT / ICS của các Box đã chọn sang Google Sheet ngoài">
-            📊 Đẩy Sheet Ngoài
-          </button>
-          <button class="btn btn-amber" onclick="openAssignProjectModal()">
-            📁 Gán Dự Án
-          </button>
-          <button class="btn btn-primary" onclick="openQuickDeployModal()">
-            🚀 Chốt Dự Án Từ Xa
-          </button>
-          <button class="btn btn-success" onclick="printSelectedDevices()" title="In tem dán vỏ Box hàng loạt cho các thiết bị đã chọn qua máy in AiYin D11S">
-            🖨️ In Tem Box Đã Chọn
-          </button>
-          <button class="btn btn-cyan" onclick="openBulkImportOldProjectModal()">
-            📋 Thêm Dự Án Cũ (Dán DS AnyDesk)
-          </button>
-          <button class="btn btn-outline" onclick="openAddDeviceModal()">
-            ➕ Thêm Box Lẻ
-          </button>
-          <button class="btn btn-cyan" onclick="openQaStatsModal()" title="Xem tổng số Box đã QA theo từng tháng và từng dự án (tính cả Box lỗi)">
-            📊 Thống Kê QA Tháng
-          </button>
-          <button class="btn btn-outline" onclick="exportCurrentViewCsv()">
-            📥 Xuất Excel (CSV)
-          </button>
-          <button class="btn btn-outline" onclick="syncSheetsOnCloud()" title="Đồng bộ tách Sheet từng dự án và Sheet Final">
-            🔀 Tách Sheet Dự Án
+          <button type="button" class="kpi-card kpi-qa" onclick="openQaStatsModal()" title="Bấm để xem thống kê chi tiết số lượng Box đã QA theo từng dự án và từng tháng (tính cả Box lỗi)">
+            <div class="kpi-top">
+              <span class="kpi-label" id="kpiQaMonthLabel">QA Tháng Này</span>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/>
+                  <path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+            </div>
+            <div class="kpi-value mono" id="kpiQaMonthTotal">0</div>
+            <div class="kpi-sub kpi-sub-accent" id="kpiQaMonthSub">0 đạt · 0 lỗi — Xem</div>
           </button>
         </div>
-      </div>
 
-      <!-- INLINE ADD/STATUS FEEDBACK BANNER -->
-      <div id="lastAddResultBanner" class="inline-status-banner" role="status" aria-live="polite" hidden></div>
+        <!-- FILTER & CONTEXTUAL BULK ACTION TOOLBAR (v2.1: Searchable Project Combobox replaces pills wall) -->
+        <div id="projectPillsBar" hidden aria-hidden="true"></div>
+        <div class="toolbar-card">
+          <div class="filter-group">
+            <!-- Searchable Project Dropdown Combobox -->
+            <div class="project-combobox" id="projectCombobox">
+              <button type="button" class="project-combo-trigger" id="btnProjectCombo" onclick="toggleProjectComboMenu()" aria-haspopup="listbox" aria-expanded="false" title="Chọn hoặc tìm kiếm dự án">
+                <span class="project-combo-left">
+                  <svg class="ic-cyan" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  </svg>
+                  <span class="project-combo-label" id="lblProjectComboText">Dự án: Tất cả</span>
+                </span>
+                <span class="project-combo-right">
+                  <span class="project-combo-badge mono" id="lblProjectComboCount">0</span>
+                  <svg class="project-combo-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </span>
+              </button>
 
-      <!-- DEVICE TABLE -->
-      <div class="table-container">
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width:36px;">
-                  <input type="checkbox" id="chkSelectAll" onchange="toggleSelectAll(this.checked)" />
-                </th>
-                <th>STT</th>
-                <th>Trạng Thái</th>
-                <th>Địa Chỉ MAC</th>
-                <th>AnyDesk ID</th>
-                <th>Mã IoT</th>
-                <th>Dự Án (Địa phương)</th>
-                <th>Phần Mềm</th>
-                <th>Mã ICS</th>
-                <th>Lần Cuối Online</th>
-                <th>Bộ Nhớ</th>
-                <th>Task Hiện Tại</th>
-                <th>Thao Tác Nhanh</th>
-              </tr>
-            </thead>
-            <tbody id="deviceTableBody">
-              <tr>
-                <td colspan="13" style="text-align:center; padding:32px; color:var(--text-secondary);">
-                  ⏳ Đang tải danh sách thiết bị từ Supabase Cloud...
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div id="deviceTablePagination" class="table-pagination"></div>
-      </div>
-    </section>
+              <div class="project-combo-menu" id="projectComboMenu" role="dialog" aria-label="Tìm và chọn dự án" hidden>
+                <div class="project-combo-search-wrap">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  </svg>
+                  <input
+                    type="text"
+                    id="txtProjectComboSearch"
+                    class="project-combo-search"
+                    placeholder="Tìm nhanh theo tên dự án..."
+                    autocomplete="off"
+                    oninput="renderProjectComboList(this.value)"
+                  />
+                </div>
+                <div class="project-combo-list" id="projectComboList" role="listbox" aria-label="Danh sách dự án"></div>
+              </div>
+            </div>
 
-    <!-- =================================================================== -->
-    <!-- TAB 2: TRIỂN KHAI DỰ ÁN TỪ XA (GIAI ĐOẠN 2) & HÀNG ĐỢI TASK          -->
-    <!-- =================================================================== -->
-    <section id="tab-deploy" class="tab-panel">
-      <div class="split-grid">
-        <!-- Cột trái: Cấu hình giao nhiệm vụ từ xa -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <div class="panel-title">🚀 GIAO NHIỆM VỤ CHỐT DỰ ÁN TỪ XA (OTA)</div>
-            <span class="mono" id="deploySelectedBadge" style="color:var(--accent-cyan);">0 thiết bị được chọn</span>
+            <!-- Native select kept synced (hidden) for full backward compatibility -->
+            <select id="selFilterProject" class="visually-hidden" onchange="onProjectSelectChange()" aria-hidden="true" tabindex="-1">
+              <option value="ALL">Dự án: Tất cả</option>
+            </select>
+
+            <div class="search-field">
+              <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/>
+                <line x1="21" y1="21" x2="16.65" y2="16.65" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+              <input
+                type="text"
+                id="txtSearch"
+                class="input-control search-box"
+                placeholder="Tìm kiếm MAC, AnyDesk ID, Mã IoT, Mã ICS, Dự án, Ghi chú..."
+                oninput="onSearchInput()"
+              />
+            </div>
+
+            <select id="selFilterSoftware" class="select-control" onchange="onFilterControlChange()" aria-label="Lọc theo phần mềm">
+              <option value="ALL">Phần mềm: Tất cả</option>
+              <option value="Radio 3.6">Radio 3.6</option>
+              <option value="VNPT ICS">VNPT ICS</option>
+              <option value="Radio 1.66">Radio 1.66</option>
+              <option value="Radio 2.0">Radio 2.0</option>
+            </select>
+
+            <select id="selFilterStatus" class="select-control" onchange="onFilterControlChange()" aria-label="Lọc theo trạng thái">
+              <option value="ALL">Trạng thái: Tất cả</option>
+              <option value="online">Đang Online</option>
+              <option value="slow">Mạng Chậm</option>
+              <option value="offline">Đang Offline</option>
+            </select>
           </div>
 
-          <div class="form-row">
-            <label>1. Chọn Kịch Bản Triển Khai (Template):</label>
-            <select id="selDeployTemplate" class="select-control" onchange="onDeployTemplateChange()"></select>
-          </div>
+          <div class="action-bar-split">
+            <div class="action-group">
+              <span id="lblSelectedCount" class="selected-counter mono">Đã chọn: 0</span>
+              <button type="button" class="btn btn-cyan btn-sm" id="btnCheckSelectedIot" onclick="checkSelectedIotStatuses()" title="Chỉ kiểm tra trạng thái CMS IoT cho các Box đã tick chọn (tối đa 20 box/lần)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>
+                <span>Check IoT</span>
+              </button>
+              <button type="button" class="btn btn-amber btn-sm" onclick="openAssignProjectModal()">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <span>Gán Dự Án</span>
+              </button>
+              <button type="button" class="btn btn-success btn-sm" onclick="openQuickDeployModal()">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" stroke="currentColor" stroke-width="1.8"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" stroke="currentColor" stroke-width="1.8"/></svg>
+                <span>Chốt OTA</span>
+              </button>
+              <button type="button" class="btn btn-success btn-sm" onclick="printSelectedDevices()" title="In tem dán vỏ Box hàng loạt qua máy in AiYin D11S">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/><rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/></svg>
+                <span>In Tem Box</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="pushSelectedToExternalSheet()" title="Đẩy thông tin AnyDesk / MAC / IoT / ICS của các Box đã chọn sang Google Sheet ngoài">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3" stroke="currentColor" stroke-width="1.8"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" stroke="currentColor" stroke-width="1.8"/></svg>
+                <span>Đẩy Sheet Ngoài</span>
+              </button>
+            </div>
 
-          <div class="form-row">
-            <label>Mô tả kịch bản:</label>
-            <div id="lblTemplateDesc" style="padding:8px 12px; background:var(--bg-input); border-radius:6px; color:var(--accent-amber); font-size:13px;">
-              --
+            <div class="action-group-right">
+              <button type="button" class="btn btn-purple btn-sm" onclick="openBulkImportOldProjectModal()">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span>Thêm Dự Án Cũ</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="openQaStatsModal()" title="Xem tổng số Box đã QA theo từng tháng và từng dự án">
+                <span>QA Tháng</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="exportCurrentViewCsv()">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><polyline points="7 10 12 15 17 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="12" y1="15" x2="12" y2="3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <span>Xuất CSV</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="syncSheetsOnCloud()" title="Đồng bộ tách Sheet từng dự án và Sheet Final">
+                <span>Tách Sheet</span>
+              </button>
             </div>
           </div>
-
-          <div class="form-row">
-            <label>Chi tiết các bước thực thi tự động trên Android Box (JSON Steps):</label>
-            <textarea id="txtDeployStepsPreview" class="code-editor" readonly></textarea>
-          </div>
-
-          <div class="form-row">
-            <label>2. Danh sách MAC mục tiêu (Cách nhau bởi dấu phẩy hoặc chọn từ bảng Dashboard):</label>
-            <textarea id="txtDeployTargetMacs" class="code-editor" style="min-height:90px; color:var(--accent-green);" placeholder="Ví dụ: 900EB3D6BF2C, 900EB3D52C1D"></textarea>
-          </div>
-
-          <div style="display:flex; gap:10px; margin-top:14px;">
-            <button class="btn btn-primary" id="btnExecuteDeploy" onclick="executeRemoteDeploy()" style="flex:1; justify-content:center; padding:12px;">
-              🚀 PHÁT LỆNH TRIỂN KHAI LÊN CLOUD SHEET
-            </button>
-            <button class="btn btn-outline" onclick="fillOnlineMacsToDeploy()">
-              🟢 Chọn tất cả máy đang Online
-            </button>
-          </div>
         </div>
 
-        <!-- Cột phải: Hàng đợi Tasks thời gian thực -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <div class="panel-title">📋 LỊCH SỬ &amp; HÀNG ĐỢI NHIỆM VỤ (TASKS QUEUE)</div>
-            <button class="btn btn-outline btn-sm" onclick="loadTasksQueue()">🔄 Làm mới Task</button>
-          </div>
+        <!-- INLINE ADD/STATUS FEEDBACK BANNER -->
+        <div id="lastAddResultBanner" class="inline-status-banner" role="status" aria-live="polite" hidden></div>
 
-          <div class="table-scroll" style="max-height:540px;">
-            <table class="data-table">
+        <!-- DEVICE TABLE (v2.1: Full-width 8-column smart-grouped table — ZERO horizontal scroll) -->
+        <div class="table-container">
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Danh sách thiết bị truyền thanh">
+            <table class="data-table device-table-v2">
+              <colgroup>
+                <col class="col-chk" />
+                <col class="col-status" />
+                <col class="col-device" />
+                <col class="col-iot" />
+                <col class="col-project" />
+                <col class="col-software" />
+                <col class="col-system" />
+                <col class="col-actions" />
+              </colgroup>
               <thead>
                 <tr>
-                  <th>Task ID</th>
-                  <th>MAC</th>
-                  <th>Kịch Bản</th>
+                  <th>
+                    <span class="th-chk-wrap">
+                      <input type="checkbox" id="chkSelectAll" onchange="toggleSelectAll(this.checked)" aria-label="Chọn tất cả thiết bị" />
+                      <span>#</span>
+                    </span>
+                  </th>
                   <th>Trạng Thái</th>
-                  <th>Kết Quả / Log</th>
+                  <th>AnyDesk &amp; Địa Chỉ MAC</th>
+                  <th>Mã IoT</th>
+                  <th>Dự Án &amp; Ngày QA</th>
+                  <th>Phần Mềm &amp; ICS</th>
+                  <th>Bộ Nhớ / Task</th>
+                  <th>Thao Tác Nhanh</th>
                 </tr>
               </thead>
-              <tbody id="tasksTableBody">
+              <tbody id="deviceTableBody">
                 <tr>
-                  <td colspan="5" style="text-align:center; padding:24px; color:var(--text-secondary);">
-                    Chưa có dữ liệu nhiệm vụ.
+                  <td colspan="8" style="text-align:center; padding:36px; color:var(--text-secondary);">
+                    Đang tải danh sách thiết bị từ Supabase Cloud...
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <div id="deviceTablePagination" class="table-pagination"></div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- =================================================================== -->
-    <!-- TAB 3: TRÌNH TẠO KỊCH BẢN (SCRIPT BUILDER)                          -->
-    <!-- =================================================================== -->
-    <section id="tab-builder" class="tab-panel">
-      <div class="split-grid">
-        <div class="panel-card">
-          <div class="panel-header">
-            <div class="panel-title">🛠 TẠO / CHỈNH SỬA KỊCH BẢN TỰ ĐỘNG</div>
-          </div>
+      <!-- =================================================================== -->
+      <!-- TAB 2: TRIỂN KHAI DỰ ÁN TỪ XA (GIAI ĐOẠN 2) & HÀNG ĐỢI TASK          -->
+      <!-- =================================================================== -->
+      <section id="tab-deploy" class="tab-panel">
+        <div class="split-grid">
+          <!-- Left: Remote OTA Deploy Config -->
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">
+                <svg class="ic-emerald" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" stroke="currentColor" stroke-width="1.8"/>
+                  <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" stroke="currentColor" stroke-width="1.8"/>
+                </svg>
+                <span>Cấu hình giao nhiệm vụ OTA</span>
+              </div>
+              <span class="badge badge-soft mono" id="deploySelectedBadge">0 thiết bị được chọn</span>
+            </div>
 
-          <div class="form-row">
-            <label>Tên Kịch Bản (Mã định danh không dấu, ví dụ: deploy_xa_xuyen_moc):</label>
-            <input type="text" id="txtBuilderName" class="input-control" placeholder="VD: deploy_custom_ics" />
-          </div>
+            <div class="form-row">
+              <label for="selDeployTemplate">1. Chọn Kịch Bản Triển Khai (Template)</label>
+              <select id="selDeployTemplate" class="select-control" onchange="onDeployTemplateChange()"></select>
+            </div>
 
-          <div class="form-row">
-            <label>Mô tả ngắn gọn:</label>
-            <input type="text" id="txtBuilderDesc" class="input-control" placeholder="VD: Gỡ Radio 3.6, cài ICS và báo cáo dự án" />
-          </div>
+            <div class="form-row">
+              <label>Mô tả kịch bản</label>
+              <div id="lblTemplateDesc" class="desc-banner">--</div>
+            </div>
 
-          <div class="form-row">
-            <label>Thêm nhanh bước lệnh mẫu:</label>
-            <div style="display:flex; flex-wrap:wrap; gap:8px;">
-              <button class="btn btn-outline btn-sm" onclick="addBuilderStep('install_apk')">📦 + Cài APK</button>
-              <button class="btn btn-outline btn-sm" onclick="addBuilderStep('uninstall_pkg')">🗑 + Gỡ Package</button>
-              <button class="btn btn-outline btn-sm" onclick="addBuilderStep('shell_cmd')">💻 + Lệnh Root Shell</button>
-              <button class="btn btn-outline btn-sm" onclick="addBuilderStep('start_app')">▶️ + Mở Ứng Dụng</button>
-              <button class="btn btn-outline btn-sm" onclick="addBuilderStep('extract_ics_mac')">🔍 + Đọc Mã ICS</button>
-              <button class="btn btn-outline btn-sm" onclick="addBuilderStep('report_field')">📝 + Báo Cáo Trường</button>
-              <button class="btn btn-outline btn-sm" onclick="addBuilderStep('download_apk')">🌐 + Tải APK từ URL</button>
+            <div class="form-row">
+              <label for="txtDeployStepsPreview">Chi tiết các bước thực thi tự động trên Android Box (JSON Steps)</label>
+              <textarea id="txtDeployStepsPreview" class="code-editor" readonly></textarea>
+            </div>
+
+            <div class="form-row">
+              <label for="txtDeployTargetMacs">2. Danh sách MAC mục tiêu (Cách nhau bởi dấu phẩy hoặc chọn từ Dashboard)</label>
+              <textarea id="txtDeployTargetMacs" class="code-editor code-editor-macs" placeholder="Ví dụ: 900EB3D6BF2C, 900EB3D52C1D"></textarea>
+            </div>
+
+            <div class="panel-actions-row">
+              <button type="button" class="btn btn-primary" id="btnExecuteDeploy" onclick="executeRemoteDeploy()" style="flex:1; justify-content:center; padding:11px 16px;">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" stroke="currentColor" stroke-width="2"/></svg>
+                <span>Phát lệnh triển khai lên Cloud</span>
+              </button>
+              <button type="button" class="btn btn-outline" onclick="fillOnlineMacsToDeploy()">
+                <svg class="ic-emerald" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>
+                <span>Chọn tất cả máy Online</span>
+              </button>
             </div>
           </div>
 
-          <div class="form-row">
-            <label>Nội dung JSON Steps:</label>
-            <textarea id="txtBuilderJson" class="code-editor" style="min-height:260px;">[
+          <!-- Right: Real-time Tasks Queue -->
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">Hàng đợi &amp; Lịch sử nhiệm vụ (Tasks Queue)</div>
+              <button type="button" class="btn btn-outline btn-sm" onclick="loadTasksQueue()">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M3 3v5h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <span>Làm mới Task</span>
+              </button>
+            </div>
+
+            <div class="table-scroll tasks-table-wrap" tabindex="0" role="region" aria-label="Hàng đợi nhiệm vụ OTA">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Task ID</th>
+                    <th>MAC</th>
+                    <th>Kịch Bản</th>
+                    <th>Trạng Thái</th>
+                    <th>Kết Quả / Log</th>
+                  </tr>
+                </thead>
+                <tbody id="tasksTableBody">
+                  <tr>
+                    <td colspan="5" style="text-align:center; padding:28px; color:var(--text-secondary);">
+                      Chưa có dữ liệu nhiệm vụ.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================== -->
+      <!-- TAB 3: TRÌNH TẠO KỊCH BẢN (SCRIPT BUILDER)                          -->
+      <!-- =================================================================== -->
+      <section id="tab-builder" class="tab-panel">
+        <div class="split-grid split-grid-builder">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">
+                <svg class="ic-purple" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <polyline points="4 17 10 11 4 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <line x1="12" y1="19" x2="20" y2="19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+                <span>Tạo / Chỉnh sửa kịch bản tự động</span>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="txtBuilderName">Tên Kịch Bản (Mã định danh không dấu, ví dụ: deploy_xa_xuyen_moc)</label>
+              <input type="text" id="txtBuilderName" class="input-control mono" placeholder="VD: deploy_custom_ics" />
+            </div>
+
+            <div class="form-row">
+              <label for="txtBuilderDesc">Mô tả ngắn gọn</label>
+              <input type="text" id="txtBuilderDesc" class="input-control" placeholder="VD: Gỡ Radio 3.6, cài ICS và báo cáo dự án" />
+            </div>
+
+            <div class="form-row">
+              <label>Thêm nhanh bước lệnh mẫu (Click để chèn vào JSON)</label>
+              <div class="chip-actions-wrap">
+                <button type="button" class="btn btn-outline btn-sm" onclick="addBuilderStep('install_apk')">+ Cài APK</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="addBuilderStep('uninstall_pkg')">+ Gỡ Package</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="addBuilderStep('shell_cmd')">+ Lệnh Root Shell</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="addBuilderStep('start_app')">+ Mở Ứng Dụng</button>
+                <button type="button" class="btn btn-purple btn-sm" onclick="addBuilderStep('extract_ics_mac')">+ Đọc Mã ICS</button>
+                <button type="button" class="btn btn-purple btn-sm" onclick="addBuilderStep('report_field')">+ Báo Cáo Trường</button>
+                <button type="button" class="btn btn-purple btn-sm" onclick="addBuilderStep('download_apk')">+ Tải APK từ URL</button>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="txtBuilderJson">Nội dung JSON Steps</label>
+              <textarea id="txtBuilderJson" class="code-editor" style="min-height:260px;">[
   {
     "action": "shell_cmd",
     "params": {
@@ -441,184 +812,212 @@
     }
   }
 ]</textarea>
+            </div>
+
+            <button type="button" class="btn btn-primary" onclick="saveCustomTemplate()" style="width:100%; justify-content:center; padding:11px 16px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" stroke="currentColor" stroke-width="2"/><polyline points="17 21 17 13 7 13 7 21" stroke="currentColor" stroke-width="2"/></svg>
+              <span>Lưu kịch bản lên Cloud</span>
+            </button>
           </div>
 
-          <button class="btn btn-primary" onclick="saveCustomTemplate()" style="width:100%; justify-content:center; padding:12px;">
-            💾 LƯU KỊCH BẢN LÊN GOOGLE SHEET
-          </button>
-        </div>
-
-        <div class="panel-card">
-          <div class="panel-header">
-            <div class="panel-title">📚 DANH SÁCH KỊCH BẢN HIỆN CÓ TRÊN SHEET</div>
-          </div>
-          <div id="templateListContainer" style="display:flex; flex-direction:column; gap:10px;"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- =================================================================== -->
-    <!-- TAB 4: CẤU HÌNH HỆ THỐNG & GOOGLE SHEET                              -->
-    <!-- =================================================================== -->
-    <section id="tab-settings" class="tab-panel">
-      <div class="panel-card" style="max-width:780px; margin:0 auto;">
-        <div class="panel-header">
-          <div class="panel-title">⚙️ CẤU HÌNH KẾT NỐI CLOUD WEBHOOK &amp; ANYDESK</div>
-        </div>
-
-        <div class="form-row" id="rowGoogleWebhook">
-          <label>Backend API URL (Mặc định: Supabase Cloud <code>/rest/v1/rpc/sgl_webhook</code>):</label>
-          <input type="text" id="txtWebhookUrl" class="input-control mono" />
-          <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-success btn-sm" onclick="useSupabaseBackend()">⚡ Dùng Supabase Cloud (Nhanh 24/7)</button>
-            <button type="button" class="btn btn-outline btn-sm" onclick="useGoogleSheetBackend()">☁️ Chuyển tạm sang Google Sheet</button>
-            <a href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" class="btn btn-cyan btn-sm" style="text-decoration:none;">🗄️ Mở Supabase Table Editor</a>
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">Thư viện kịch bản hiện có</div>
+            </div>
+            <div id="templateListContainer" class="template-list-stack"></div>
           </div>
         </div>
+      </section>
 
-        <div class="form-row" id="rowGoogleSheet">
-          <label>Link Google Sheet Quản Lý Dự Án:</label>
-          <input type="text" id="txtSheetUrl" class="input-control mono" />
-        </div>
+      <!-- =================================================================== -->
+      <!-- TAB 4: CẤU HÌNH HỆ THỐNG & ĐỒNG BỘ SHEET                            -->
+      <!-- =================================================================== -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="settings-grid">
+          <!-- Left column: Cloud Webhook/Print + SaigonIoT CMS -->
+          <div class="settings-col">
+            <div class="panel-card">
+              <div class="panel-header">
+                <div class="panel-title">Kết nối Cloud Webhook, AnyDesk &amp; Máy In</div>
+                <span class="badge badge-online">Supabase Active</span>
+              </div>
 
-        <div class="form-row">
-          <label>Mật khẩu AnyDesk mặc định (Unattended Access):</label>
-          <input type="password" id="txtDefaultAdPass" class="input-control mono" placeholder="Được giải mã tự động khi đăng nhập Quản trị viên" autocomplete="off" />
-        </div>
+              <div class="form-row" id="rowGoogleWebhook">
+                <label for="txtWebhookUrl">Backend API URL (Mặc định: Supabase Cloud <code>/rest/v1/rpc/sgl_webhook</code>)</label>
+                <input type="text" id="txtWebhookUrl" class="input-control mono" />
+                <div class="chip-actions-wrap" style="margin-top:8px;">
+                  <button type="button" class="btn btn-success btn-sm" onclick="useSupabaseBackend()">Dùng Supabase Cloud (24/7)</button>
+                  <button type="button" class="btn btn-outline btn-sm" onclick="useGoogleSheetBackend()">Chuyển tạm sang Google Sheet</button>
+                  <a href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" rel="noopener" class="btn btn-cyan btn-sm" style="text-decoration:none;">Mở Supabase Table Editor</a>
+                </div>
+              </div>
 
-        <div class="form-row">
-          <label>🌐 Link Máy In Cục Bộ (Cloudflare Tunnel HTTPS / Localhost):</label>
-          <input type="text" id="txtPrintServerUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com hoặc http://localhost:8080" />
-          <small style="color:var(--text-muted); font-size:11px; margin-top:4px; display:block;">
-            Dán link HTTPS do Cloudflare Tunnel tạo ra trên máy tính xưởng để mọi người dùng Web GitHub có thể in từ xa.
-          </small>
-        </div>
+              <div class="form-row" id="rowGoogleSheet">
+                <label for="txtSheetUrl">Link Google Sheet Quản Lý Dự Án</label>
+                <input type="text" id="txtSheetUrl" class="input-control mono" />
+              </div>
 
-        <div style="display:flex; gap:10px; margin-top:18px;">
-          <button class="btn btn-primary" onclick="saveSettings()">💾 Lưu Cấu Hình</button>
-          <button class="btn btn-cyan" onclick="resetDefaultSettings()">🔄 Khôi Phục Mặc Định</button>
-          <button class="btn btn-amber" onclick="syncSheetsOnCloud()">🔀 Đồng Bộ Tách Sheet Ngay</button>
-        </div>
+              <div class="form-row">
+                <label for="txtDefaultAdPass">Mật khẩu AnyDesk mặc định (Unattended Access)</label>
+                <input type="password" id="txtDefaultAdPass" class="input-control mono" placeholder="Được giải mã tự động khi đăng nhập Quản trị viên" autocomplete="off" />
+              </div>
 
-        <hr style="border:none; border-top:1px solid var(--border-subtle); margin:24px 0;" />
+              <div class="form-row">
+                <label for="txtPrintServerUrl">Link Máy In Cục Bộ (Cloudflare Tunnel HTTPS / Localhost)</label>
+                <input type="text" id="txtPrintServerUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com hoặc http://localhost:8080" />
+                <small class="field-hint">
+                  Dán link HTTPS do Cloudflare Tunnel tạo ra trên máy tính xưởng để mọi người dùng Web có thể in từ xa.
+                </small>
+              </div>
 
-        <!-- CẤU HÌNH ĐỒNG BỘ GOOGLE SHEET NGOÀI -->
-        <div class="panel-header" style="margin-bottom:12px;">
-          <div class="panel-title">📊 ĐỒNG BỘ TỰ ĐỘNG SANG GOOGLE SHEET NGOÀI</div>
-          <span id="lblExtSheetStatus" class="badge badge-slow">Chưa cấu hình</span>
-        </div>
-        <p style="color:var(--text-secondary); font-size:12px; margin-bottom:14px;">
-          Tự động điền <strong>AnyDesk, MAC, Mã IoT, Mã ICS</strong> sang file Google Sheet dự án của bạn mỗi khi thêm Box hoặc Box gửi MAC thật lên hệ thống. (Nhớ chia sẻ quyền <strong>Người chỉnh sửa / Editor</strong> file đích cho tài khoản chạy Apps Script.)
-        </p>
+              <div class="panel-actions-row">
+                <button type="button" class="btn btn-primary" onclick="saveSettings()">Lưu Cấu Hình</button>
+                <button type="button" class="btn btn-outline" onclick="resetDefaultSettings()">Khôi Phục Mặc Định</button>
+                <button type="button" class="btn btn-amber" onclick="syncSheetsOnCloud()">Đồng Bộ Tách Sheet Ngay</button>
+              </div>
+            </div>
 
-        <div class="form-row">
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" id="chkExtSheetEnabled" />
-            <span>Bật tự động điền sang Google Sheet ngoài</span>
-          </label>
-        </div>
+            <!-- SAIGONIOT CMS CARD -->
+            <div class="panel-card">
+              <div class="panel-header">
+                <div class="panel-title">Kết nối SaigonIoT CMS (cmsiot.saigoniot.vn)</div>
+                <span id="lblCmsIotStatus" class="badge badge-slow">Chưa cấu hình</span>
+              </div>
+              <p class="panel-desc">
+                Tài khoản được lưu an toàn trong <strong>Script Properties</strong>. Hệ thống <strong>KHÔNG tự động quét hàng loạt</strong> — chỉ kiểm tra khi bạn chủ động bấm nút Check IoT (từng dòng hoặc tối đa 20 box/lần).
+              </p>
 
-        <div class="form-row">
-          <label>Link hoặc ID Google Sheet đích:</label>
-          <input type="text" id="txtExtSheetUrl" class="input-control mono" placeholder="https://docs.google.com/spreadsheets/d/..." />
-        </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="txtCmsIotUser">Tài khoản SaigonIoT CMS</label>
+                  <input type="text" id="txtCmsIotUser" class="input-control mono" placeholder="Nhập tài khoản CMS IoT" autocomplete="off" />
+                </div>
+                <div class="form-row">
+                  <label for="txtCmsIotPass">Mật khẩu SaigonIoT CMS</label>
+                  <input type="password" id="txtCmsIotPass" class="input-control mono" placeholder="Nhập mật khẩu CMS IoT" autocomplete="new-password" />
+                </div>
+              </div>
 
-        <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px;">
-          <div class="form-row">
-            <label>Tên Sheet (Tab) đích (để trống = tự khớp tên Dự Án):</label>
-            <input type="text" id="txtExtSheetName" class="input-control" placeholder="VD: New" />
+              <div class="panel-actions-row">
+                <button type="button" class="btn btn-cyan" id="btnSaveCmsIot" onclick="saveCmsIotConfig()">Lưu &amp; Kiểm Tra Kết Nối IoT</button>
+              </div>
+            </div>
           </div>
-          <div class="form-row">
-            <label>Dòng dữ liệu bắt đầu:</label>
-            <input type="number" id="txtExtSheetStartRow" class="input-control mono" value="2" min="1" />
+
+          <!-- Right column: External Google Sheet Auto-Sync -->
+          <div class="settings-col">
+            <div class="panel-card">
+              <div class="panel-header">
+                <div class="panel-title">Đồng bộ tự động sang Google Sheet ngoài</div>
+                <span id="lblExtSheetStatus" class="badge badge-slow">Chưa cấu hình</span>
+              </div>
+              <p class="panel-desc">
+                Tự động điền <strong>AnyDesk, MAC, Mã IoT, Mã ICS</strong> sang file Google Sheet dự án mỗi khi thêm Box hoặc thiết bị gửi MAC thật lên hệ thống. (Chia sẻ quyền <strong>Người chỉnh sửa / Editor</strong> file đích cho tài khoản Apps Script.)
+              </p>
+
+              <div class="toggle-banner">
+                <label class="toggle-row-label" for="chkExtSheetEnabled">
+                  <span>Bật tự động điền sang Google Sheet ngoài</span>
+                  <input type="checkbox" id="chkExtSheetEnabled" class="toggle-switch-input" />
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label for="txtExtSheetUrl">Link hoặc ID Google Sheet đích</label>
+                <input type="text" id="txtExtSheetUrl" class="input-control mono" placeholder="https://docs.google.com/spreadsheets/d/..." />
+              </div>
+
+              <div class="form-grid-2-1">
+                <div class="form-row">
+                  <label for="txtExtSheetName">Tên Sheet (Tab) đích (trống = tự khớp Dự Án)</label>
+                  <input type="text" id="txtExtSheetName" class="input-control" placeholder="VD: New" />
+                </div>
+                <div class="form-row">
+                  <label for="txtExtSheetStartRow">Dòng bắt đầu</label>
+                  <input type="number" id="txtExtSheetStartRow" class="input-control mono" value="2" min="1" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <label>Ánh xạ cột dữ liệu trên Google Sheet đích</label>
+                <div class="col-map-grid">
+                  <div class="col-map-card">
+                    <label for="txtExtColAnydesk">Cột AnyDesk</label>
+                    <input type="text" id="txtExtColAnydesk" class="input-control mono col-map-input" placeholder="C" maxlength="3" />
+                  </div>
+                  <div class="col-map-card">
+                    <label for="txtExtColMac">Cột MAC</label>
+                    <input type="text" id="txtExtColMac" class="input-control mono col-map-input" placeholder="D" maxlength="3" />
+                  </div>
+                  <div class="col-map-card">
+                    <label for="txtExtColIot">Cột Mã IoT</label>
+                    <input type="text" id="txtExtColIot" class="input-control mono col-map-input" placeholder="B" maxlength="3" />
+                  </div>
+                  <div class="col-map-card">
+                    <label for="txtExtColIcs">Cột Mã ICS</label>
+                    <input type="text" id="txtExtColIcs" class="input-control mono col-map-input" placeholder="E" maxlength="3" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <label for="txtExtFilterProjects">Chỉ tự động đẩy các Dự Án sau (cách nhau dấu phẩy, trống = tất cả)</label>
+                <input type="text" id="txtExtFilterProjects" list="dlExistingProjects" class="input-control" placeholder="VD: Kho thiết bị, Xã Xuyên Mộc" />
+                <small class="field-hint">
+                  Chỉ Box thuộc dự án nhập ở đây mới tự đẩy sang Sheet ngoài. Nút thủ công "Đẩy Sheet Ngoài" vẫn hoạt động cho mọi Box.
+                </small>
+              </div>
+
+              <div class="form-row">
+                <label class="remember-label" for="chkExtRequireIot">
+                  <input type="checkbox" id="chkExtRequireIot" />
+                  <span>Chỉ tự động đẩy khi Box đã có Mã IoT (tùy chọn)</span>
+                </label>
+              </div>
+
+              <div class="panel-actions-row">
+                <button type="button" class="btn btn-primary" id="btnSaveExtSheet" onclick="saveExternalSheetConfig()" style="width:100%; justify-content:center; padding:11px 16px;">
+                  Lưu &amp; Kiểm Tra Quyền Truy Cập Sheet
+                </button>
+              </div>
+            </div>
           </div>
         </div>
+      </section>
 
-        <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:10px;">
-          <div class="form-row">
-            <label>Cột AnyDesk:</label>
-            <input type="text" id="txtExtColAnydesk" class="input-control mono" placeholder="VD: C" maxlength="3" />
-          </div>
-          <div class="form-row">
-            <label>Cột MAC:</label>
-            <input type="text" id="txtExtColMac" class="input-control mono" placeholder="VD: D" maxlength="3" />
-          </div>
-          <div class="form-row">
-            <label>Cột Mã IoT:</label>
-            <input type="text" id="txtExtColIot" class="input-control mono" placeholder="VD: B" maxlength="3" />
-          </div>
-          <div class="form-row">
-            <label>Cột Mã ICS (tùy chọn):</label>
-            <input type="text" id="txtExtColIcs" class="input-control mono" placeholder="VD: E" maxlength="3" />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <label>🎯 Chỉ tự động đẩy các Dự Án sau (cách nhau dấu phẩy, để trống = tất cả):</label>
-          <input type="text" id="txtExtFilterProjects" list="dlExistingProjects" class="input-control" placeholder="VD: Kho thiết bị (hoặc: Kho thiết bị, New)" />
-          <small style="color:var(--text-muted); font-size:11px; margin-top:4px; display:block;">
-            Dùng để tách riêng 2 bên test: chỉ Box thuộc dự án nhập ở đây mới tự đẩy sang Sheet ngoài (bên QA/dự án khác sẽ bỏ qua). Bấm tay nút "Đẩy Sheet Ngoài" vẫn hoạt động cho mọi Box.
-          </small>
-        </div>
-
-        <div class="form-row">
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" id="chkExtRequireIot" />
-            <span>Chỉ tự động đẩy khi Box đã có Mã IoT (tùy chọn)</span>
-          </label>
-        </div>
-
-        <div style="display:flex; gap:10px; margin-top:12px;">
-          <button class="btn btn-success" id="btnSaveExtSheet" onclick="saveExternalSheetConfig()">💾 Lưu &amp; Kiểm Tra Quyền Sheet</button>
-        </div>
-
-        <hr style="border:none; border-top:1px solid var(--border-subtle); margin:24px 0;" />
-
-        <!-- CẤU HÌNH SAIGONIOT CMS -->
-        <div class="panel-header" style="margin-bottom:12px;">
-          <div class="panel-title">🔌 KẾT NỐI SAIGONIOT CMS (cmsiot.saigoniot.vn)</div>
-          <span id="lblCmsIotStatus" class="badge badge-slow">Chưa cấu hình</span>
-        </div>
-        <p style="color:var(--text-secondary); font-size:12px; margin-bottom:14px;">
-          Tài khoản được lưu an toàn trong <strong>Script Properties</strong> trên Google Apps Script. Hệ thống <strong>KHÔNG tự động quét hàng loạt</strong> — chỉ kiểm tra khi bạn chủ động bấm nút <strong>🔌</strong> (từng dòng hoặc các box đã chọn, tối đa 20 box/lần).
-        </p>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-          <div class="form-row">
-            <label>Tài khoản SaigonIoT CMS:</label>
-            <input type="text" id="txtCmsIotUser" class="input-control mono" placeholder="Nhập tài khoản CMS IoT" autocomplete="off" />
-          </div>
-          <div class="form-row">
-            <label>Mật khẩu SaigonIoT CMS:</label>
-            <input type="password" id="txtCmsIotPass" class="input-control mono" placeholder="Nhập mật khẩu CMS IoT" autocomplete="new-password" />
-          </div>
-        </div>
-
-        <div style="display:flex; gap:10px; margin-top:12px;">
-          <button class="btn btn-success" id="btnSaveCmsIot" onclick="saveCmsIotConfig()">🔐 Lưu &amp; Kiểm Tra Kết Nối IoT</button>
-        </div>
-      </div>
-    </section>
-
+    </div>
   </main>
 
   <!-- ===================================================================== -->
   <!-- MODAL 1: GÁN DỰ ÁN & PHẦN MỀM HÀNG LOẠT                               -->
   <!-- ===================================================================== -->
-  <div class="modal-backdrop" id="modalAssignProject">
+  <div class="modal-backdrop" id="modalAssignProject" role="dialog" aria-modal="true" aria-labelledby="modalAssignProjectTitle">
     <div class="modal-box">
-      <div class="modal-title">📁 Gán / Chuyển Dự Án Hàng Loạt</div>
-      <div class="form-row">
-        <label>Số lượng thiết bị đang chọn:</label>
-        <div id="lblModalAssignCount" class="mono" style="color:var(--accent-cyan); font-weight:700;">0 thiết bị</div>
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-amber" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalAssignProjectTitle">Gán / Chuyển Dự Án Hàng Loạt</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalAssignProject')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
       </div>
+
+      <div class="modal-highlight-bar is-amber">
+        <span>Số lượng thiết bị đang chọn</span>
+        <strong id="lblModalAssignCount" class="mono">0 thiết bị</strong>
+      </div>
+
       <div class="form-row">
-        <label>Chọn dự án có sẵn hoặc nhập tên Dự án mới:</label>
+        <label for="txtModalProjectName">Chọn dự án có sẵn hoặc nhập tên Dự án mới</label>
         <input type="text" id="txtModalProjectName" list="dlExistingProjects" class="input-control" placeholder="VD: Xã Xuyên Mộc (102 box)" />
         <datalist id="dlExistingProjects"></datalist>
       </div>
+
       <div class="form-row">
-        <label>Cập nhật loại Phần mềm (Tùy chọn):</label>
+        <label for="selModalSoftware">Cập nhật loại Phần mềm (Tùy chọn)</label>
         <select id="selModalSoftware" class="select-control">
           <option value="">-- Giữ nguyên phần mềm hiện tại --</option>
           <option value="Radio 3.6">Radio 3.6</option>
@@ -628,9 +1027,10 @@
           <option value="Radio 2.0">Radio 2.0</option>
         </select>
       </div>
-      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
-        <button class="btn btn-outline" onclick="closeModal('modalAssignProject')">Hủy</button>
-        <button class="btn btn-primary" onclick="confirmAssignProject()">✔ Xác Nhận Lưu Lên Sheet</button>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalAssignProject')">Hủy</button>
+        <button type="button" class="btn btn-primary" onclick="confirmAssignProject()">Xác Nhận Lưu Lên Cloud</button>
       </div>
     </div>
   </div>
@@ -639,39 +1039,53 @@
   <!-- MODAL 2: THÊM / ĐĂNG KÝ BOX MỚI THỦ CÔNG                              -->
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="modalAddDevice" role="dialog" aria-modal="true" aria-labelledby="modalAddDeviceTitle">
-    <div class="modal-box">
-      <div class="modal-title" id="modalAddDeviceTitle">➕ Đăng Ký / Thêm Android Box Lẻ Lên Sheet</div>
+    <div class="modal-box modal-box-md">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-cyan" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalAddDeviceTitle">Đăng Ký / Thêm Android Box Lẻ</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalAddDevice')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
       <form id="formAddDevice" novalidate aria-labelledby="modalAddDeviceTitle" onsubmit="handleAddDeviceSubmit(event)">
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="form-grid-2">
           <div class="form-row">
-            <label for="txtAddAnydesk">Mã AnyDesk ID <span aria-hidden="true">(*)</span>:</label>
+            <label for="txtAddAnydesk">Mã AnyDesk ID <span aria-hidden="true">(*)</span></label>
             <input type="text" id="txtAddAnydesk" name="anydesk_id" class="input-control mono" inputmode="numeric" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 1371078125" oninput="onAddAnydeskInput(this.value)" />
           </div>
           <div class="form-row">
-            <label for="txtAddIot">Mã IoT (Mạch IoT):</label>
-            <div style="display:flex; gap:6px;">
-              <input type="text" id="txtAddIot" name="iot_id" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 11738 / Mã IoT" style="flex:1;" />
+            <label for="txtAddIot">Mã IoT (Mạch IoT)</label>
+            <div class="inline-input-group">
+              <input type="text" id="txtAddIot" name="iot_id" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 11738" />
               <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" onclick="lookupSingleIotInModal()" title="Tra cứu nhanh trạng thái từ cmsiot.saigoniot.vn">
-                🔍 Tra CMS
+                Tra CMS
               </button>
             </div>
-            <div id="lblAddCmsLookupResult" style="font-size:11.5px; color:var(--text-secondary); margin-top:4px;"></div>
+            <div id="lblAddCmsLookupResult" class="field-hint"></div>
           </div>
         </div>
+
         <div class="form-row">
-          <label for="txtAddMac">Địa chỉ MAC Android (Không cần nhập — Tự động lấy khi Box kết nối):</label>
-          <input type="text" id="txtAddMac" name="mac" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="⚡ Để trống: Tự động điền MAC khi Box gửi tín hiệu lần đầu" aria-describedby="lblAutoMacHint" />
-          <div id="lblAutoMacHint" style="font-size:11.5px; color:var(--accent-cyan); margin-top:4px;">
-            ⚡ Chỉ cần nhập Mã AnyDesk & Mã IoT, hệ thống sẽ tự động lấy MAC thật ngay lần đầu Box kết nối!
+          <label for="txtAddMac">Địa chỉ MAC Android (Tùy chọn — Tự động lấy khi Box kết nối)</label>
+          <input type="text" id="txtAddMac" name="mac" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Để trống: Tự động điền MAC khi Box gửi tín hiệu lần đầu" aria-describedby="lblAutoMacHint" />
+          <div id="lblAutoMacHint" class="info-strip">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <span>Chỉ cần nhập Mã AnyDesk &amp; Mã IoT, hệ thống sẽ tự động lấy MAC thật ngay lần đầu Box kết nối!</span>
           </div>
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+
+        <div class="form-grid-2">
           <div class="form-row">
-            <label for="txtAddProject">Dự án:</label>
+            <label for="txtAddProject">Dự án</label>
             <input type="text" id="txtAddProject" name="project" list="dlExistingProjects" class="input-control" value="Kho thiết bị" />
           </div>
           <div class="form-row">
-            <label for="selAddSoftware">Phần mềm cài đặt:</label>
+            <label for="selAddSoftware">Phần mềm cài đặt</label>
             <select id="selAddSoftware" name="software" class="select-control">
               <option value="Radio 3.6 (Test)">Radio 3.6 (Test)</option>
               <option value="Radio 3.6">Radio 3.6</option>
@@ -681,24 +1095,28 @@
             </select>
           </div>
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+
+        <div class="form-grid-2">
           <div class="form-row">
-            <label for="txtAddIcs">Mã ICS (Nếu có):</label>
+            <label for="txtAddIcs">Mã ICS (Nếu có)</label>
             <input type="text" id="txtAddIcs" name="mac_ics" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Tùy chọn" />
           </div>
           <div class="form-row">
-            <label for="txtAddImei">IMEI SIM (Nếu có):</label>
+            <label for="txtAddImei">IMEI SIM (Nếu có)</label>
             <input type="text" id="txtAddImei" name="imei_sim" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Tùy chọn" />
           </div>
         </div>
+
         <div class="form-row">
-          <label for="txtAddNotes">Ghi chú / Cụm loa lắp đặt:</label>
+          <label for="txtAddNotes">Ghi chú / Cụm loa lắp đặt</label>
           <input type="text" id="txtAddNotes" name="notes" class="input-control" enterkeyhint="done" placeholder="VD: Cụm loa Thôn 1..." />
         </div>
+
         <div id="addDeviceFeedback" class="modal-feedback" role="status" aria-live="polite" hidden></div>
-        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
+
+        <div class="modal-footer">
           <button type="button" class="btn btn-outline" id="btnCancelAddDevice" onclick="closeModal('modalAddDevice')">Hủy</button>
-          <button type="submit" class="btn btn-primary" id="btnConfirmAddDevice">➕ Lưu Thiết Bị</button>
+          <button type="submit" class="btn btn-primary" id="btnConfirmAddDevice">Lưu Thiết Bị</button>
         </div>
       </form>
     </div>
@@ -707,48 +1125,48 @@
   <!-- ===================================================================== -->
   <!-- MODAL 3: THÊM DỰ ÁN CŨ (DÁN DANH SÁCH MÃ ANYDESK TẠO SHEET DỰ ÁN)     -->
   <!-- ===================================================================== -->
-  <div class="modal-backdrop" id="modalBulkImportOldProject">
-    <div class="modal-box" style="max-width:580px;">
-      <div class="modal-title">📋 Thêm Dự Án Cũ — Dán Danh Sách Mã AnyDesk</div>
-      <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:12px; line-height:1.5;">
-        Nhập tên dự án (sẽ tự động tạo 1 Sheet riêng trên Google Sheet) và dán danh sách mã AnyDesk của dự án đó.
-        Sau đó khi bạn vào AnyDesk từng Box cài <code>00_AutoSetup.apk</code>, App sẽ <b>tự động dò mã AnyDesk trên Sheet</b>,
-        điền MAC thật, cập nhật <b>Phần mềm đang sử dụng</b> và trạng thái <b>Online / Offline</b>.
-      </p>
-      <div class="form-row">
-        <label>Tên Dự Án / Tên Sheet Mới (*):</label>
-        <input
-          type="text"
-          id="txtBulkOldProjectName"
-          list="dlExistingProjects"
-          class="input-control"
-          placeholder="VD: Xã Hòa Hiệp (Dự án cũ)"
-        />
+  <div class="modal-backdrop" id="modalBulkImportOldProject" role="dialog" aria-modal="true" aria-labelledby="modalBulkOldTitle">
+    <div class="modal-box modal-box-md">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-purple" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="8" y="2" width="8" height="4" rx="1" stroke="currentColor" stroke-width="1.8"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" stroke="currentColor" stroke-width="1.8"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalBulkOldTitle">Thêm Dự Án Cũ — Dán DS AnyDesk</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalBulkImportOldProject')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
       </div>
+
+      <p class="panel-desc">
+        App <code>00_AutoSetup.apk</code> sẽ <strong>tự động dò mã AnyDesk</strong>, điền MAC thật, cập nhật <strong>Phần mềm đang sử dụng</strong> và trạng thái <strong>Online / Offline</strong>.
+      </p>
+
       <div class="form-row">
-        <label>Phần mềm mặc định ban đầu (Sẽ tự động cập nhật lại khi cài App vào Box):</label>
+        <label for="txtBulkOldProjectName">Tên Dự Án / Tên Sheet Mới (*)</label>
+        <input type="text" id="txtBulkOldProjectName" list="dlExistingProjects" class="input-control" placeholder="VD: Xã Hòa Hiệp (Dự án cũ)" />
+      </div>
+
+      <div class="form-row">
+        <label for="selBulkOldSoftware">Phần mềm mặc định ban đầu</label>
         <select id="selBulkOldSoftware" class="select-control">
-          <option value="Chưa đồng bộ">🔄 Tự động nhận diện khi cài App lên Box</option>
+          <option value="Chưa đồng bộ">Tự động nhận diện khi cài App lên Box</option>
           <option value="Radio 3.6">Radio 3.6</option>
           <option value="VNPT ICS">VNPT ICS</option>
           <option value="Radio 1.66">Radio 1.66</option>
           <option value="Radio 2.0">Radio 2.0</option>
         </select>
       </div>
+
       <div class="form-row">
-        <label>Dán danh sách mã AnyDesk (Mỗi dòng 1 mã hoặc copy từ Excel/Zalo):</label>
-        <textarea
-          id="txtBulkOldAnydeskList"
-          class="code-editor"
-          style="min-height:170px;"
-          placeholder="1371078125&#10;1074358911&#10;1748089615&#10;..."
-        ></textarea>
+        <label for="txtBulkOldAnydeskList">Dán danh sách mã AnyDesk (Mỗi dòng 1 mã hoặc copy từ Excel/Zalo)</label>
+        <textarea id="txtBulkOldAnydeskList" class="code-editor" style="min-height:160px;" placeholder="1371078125&#10;1074358911&#10;1748089615"></textarea>
       </div>
-      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
-        <button class="btn btn-outline" onclick="closeModal('modalBulkImportOldProject')">Hủy</button>
-        <button class="btn btn-primary" id="btnConfirmBulkOld" onclick="confirmBulkImportOldProject()">
-          📥 Tạo Sheet Dự Án &amp; Nạp Mã AnyDesk
-        </button>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalBulkImportOldProject')">Hủy</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmBulkOld" onclick="confirmBulkImportOldProject()">Tạo Sheet Dự Án &amp; Nạp AnyDesk</button>
       </div>
     </div>
   </div>
@@ -756,45 +1174,43 @@
   <!-- ===================================================================== -->
   <!-- MODAL 4: SỬA ANYDESK & MÃ IOT THIẾT BỊ                                -->
   <!-- ===================================================================== -->
-  <div class="modal-backdrop" id="modalEditIot">
-    <div class="modal-box" style="max-width:460px;">
-      <div class="modal-title">🏷️ Chỉnh Sửa AnyDesk &amp; Mã IoT</div>
-      <div class="form-row">
-        <label>Thiết bị đang chọn (MAC):</label>
-        <div id="lblEditIotDevice" class="mono" style="color:var(--accent-green); font-weight:700; font-size:14px; padding:6px 12px; background:var(--bg-input); border-radius:6px;">--</div>
+  <div class="modal-backdrop" id="modalEditIot" role="dialog" aria-modal="true" aria-labelledby="modalEditIotTitle">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-emerald" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalEditIotTitle">Chỉnh Sửa AnyDesk &amp; Mã IoT</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalEditIot')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
       </div>
+
+      <div class="modal-highlight-bar is-emerald">
+        <span>Thiết bị đang chọn (MAC)</span>
+        <strong id="lblEditIotDevice" class="mono">--</strong>
+      </div>
+
       <input type="hidden" id="hidEditIotMac" />
       <input type="hidden" id="hidEditIotOldAnydesk" />
+
       <div class="form-row">
-        <label>Mã AnyDesk (9 - 10 chữ số):</label>
-        <input
-          type="text"
-          id="txtEditAnydeskValue"
-          class="input-control mono"
-          placeholder="Nhập AnyDesk ID mới (VD: 123456789)"
-          autocomplete="off"
-          onkeydown="if(event.key==='Enter') confirmSaveEditIot()"
-        />
+        <label for="txtEditAnydeskValue">Mã AnyDesk (9 - 10 chữ số)</label>
+        <input type="text" id="txtEditAnydeskValue" class="input-control mono" placeholder="Nhập AnyDesk ID mới (VD: 123456789)" autocomplete="off" onkeydown="if(event.key==='Enter') confirmSaveEditIot()" />
       </div>
+
       <div class="form-row">
-        <label>Mã IoT (Quét bằng súng barcode hoặc gõ tay):</label>
-        <input
-          type="text"
-          id="txtEditIotValue"
-          class="input-control mono"
-          placeholder="Nhập Mã IoT (VD: 11250, IOT-9988...)"
-          autocomplete="off"
-          onkeydown="if(event.key==='Enter') confirmSaveEditIot()"
-        />
+        <label for="txtEditIotValue">Mã IoT (Quét bằng súng barcode hoặc gõ tay)</label>
+        <input type="text" id="txtEditIotValue" class="input-control mono" placeholder="Nhập Mã IoT (VD: 11250, IOT-9988...)" autocomplete="off" onkeydown="if(event.key==='Enter') confirmSaveEditIot()" />
       </div>
-      <div style="font-size:12px; color:var(--text-muted); margin-top:-6px; margin-bottom:12px;">
-        💡 Nhấn <b>Enter</b> hoặc bấm nút <b>Lưu Thay Đổi</b> để cập nhật ngay AnyDesk và Mã IoT.
-      </div>
-      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
-        <button class="btn btn-outline" onclick="closeModal('modalEditIot')">Hủy</button>
-        <button class="btn btn-primary" id="btnSaveEditIot" onclick="confirmSaveEditIot()">
-          ✔ Lưu Thay Đổi
-        </button>
+
+      <p class="field-hint">Nhấn <strong>Enter</strong> hoặc bấm <strong>Lưu Thay Đổi</strong> để cập nhật ngay AnyDesk và Mã IoT.</p>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalEditIot')">Hủy</button>
+        <button type="button" class="btn btn-primary" id="btnSaveEditIot" onclick="confirmSaveEditIot()">Lưu Thay Đổi</button>
       </div>
     </div>
   </div>
@@ -804,21 +1220,31 @@
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="modalQaStats" role="dialog" aria-modal="true" aria-labelledby="modalQaStatsTitle">
     <div class="modal-box modal-box-wide">
-      <div class="modal-title" id="modalQaStatsTitle">📊 Thống Kê Số Lượt QA Theo Tháng (Tính Lương)</div>
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-emerald" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><line x1="18" y1="20" x2="18" y2="10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="12" y1="20" x2="12" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="20" x2="6" y2="14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalQaStatsTitle">Thống Kê Số Lượt QA Theo Tháng (Tính Lương)</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalQaStats')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
 
       <div class="qa-controls-bar">
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div class="qa-month-nav">
           <button type="button" class="btn btn-outline btn-sm" onclick="shiftQaStatsMonth(-1)" title="Xem tháng trước">◀ Tháng trước</button>
           <label for="inpQaStatsMonth" class="visually-hidden">Chọn tháng thống kê QA</label>
           <input type="month" id="inpQaStatsMonth" class="input-control mono" style="width:auto;" onchange="renderQaStatsModal()" />
           <button type="button" class="btn btn-outline btn-sm" onclick="shiftQaStatsMonth(1)" title="Xem tháng sau">Tháng sau ▶</button>
         </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-cyan btn-sm" id="btnSyncDashboardSheet" onclick="syncDashboardSheetOnCloud()" title="Tạo hoặc cập nhật ngay tab DASHBOARD tổng quan trên Google Sheet">
-            📊 Cập Nhật Sheet DASHBOARD
+        <div class="qa-export-actions">
+          <button type="button" class="btn btn-cyan btn-sm" id="btnSyncDashboardSheet" onclick="syncDashboardSheetOnCloud()" title="Tạo hoặc cập nhật tab DASHBOARD tổng quan trên Google Sheet">
+            Cập Nhật Sheet DASHBOARD
           </button>
-          <button type="button" class="btn btn-success btn-sm" id="btnExportQaCsv" onclick="exportQaMonthCsv()">
-            📥 Xuất Bảng Lương QA (CSV)
+          <button type="button" class="btn btn-primary btn-sm" id="btnExportQaCsv" onclick="exportQaMonthCsv()">
+            Xuất Bảng Lương QA (CSV)
           </button>
         </div>
       </div>
@@ -848,15 +1274,15 @@
 
       <div class="qa-subtabs" role="tablist" aria-label="Chế độ xem thống kê QA">
         <button type="button" class="qa-subtab active" id="btnQaSubtabSummary" role="tab" aria-selected="true" onclick="switchQaModalTab('summary')">
-          📁 Tổng Hợp Theo Dự Án
+          Tổng Hợp Theo Dự Án
         </button>
         <button type="button" class="qa-subtab" id="btnQaSubtabLogs" role="tab" aria-selected="false" onclick="switchQaModalTab('logs')">
-          📋 Nhật Ký Từng Lượt QA (<span id="lblQaLogsCount">0</span>)
+          Nhật Ký Từng Lượt QA (<span id="lblQaLogsCount">0</span>)
         </button>
       </div>
 
       <div id="qaPanelSummary">
-        <div class="qa-breakdown-wrap">
+        <div class="qa-breakdown-wrap" tabindex="0" role="region" aria-label="Tổng hợp QA theo dự án">
           <table class="data-table qa-breakdown-table">
             <thead>
               <tr>
@@ -877,7 +1303,7 @@
       </div>
 
       <div id="qaPanelLogs" hidden>
-        <div class="qa-breakdown-wrap">
+        <div class="qa-breakdown-wrap" tabindex="0" role="region" aria-label="Nhật ký từng lượt QA">
           <table class="data-table qa-breakdown-table">
             <thead>
               <tr>
@@ -900,17 +1326,17 @@
       </div>
 
       <details id="qaMissingDateDetails" class="qa-backfill-details">
-        <summary id="qaMissingDateSummary">🗓️ Dữ liệu cũ chưa có ngày QA (0 box)</summary>
+        <summary id="qaMissingDateSummary">Dữ liệu cũ chưa có ngày QA (0 box)</summary>
         <div class="qa-backfill-body">
-          <p style="font-size:12px; color:var(--text-secondary); margin-bottom:10px; line-height:1.45;">
+          <p class="panel-desc">
             Các Box đã thêm trước khi bật tính năng đếm lượt QA chưa có <code>qa_date</code>.
-            Nếu dự án nào bạn đã QA trong tháng đang chọn ở trên, hãy bấm nút <b>Gán vào tháng này</b> để ghi nhận Lần 1 vào bảng lương tháng.
+            Nếu dự án nào bạn đã QA trong tháng đang chọn ở trên, hãy bấm nút <strong>Gán vào tháng này</strong> để ghi nhận Lần 1 vào bảng lương tháng.
           </p>
           <div id="qaMissingDateList" class="qa-backfill-list"></div>
         </div>
       </details>
 
-      <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+      <div class="modal-footer">
         <button type="button" class="btn btn-outline" onclick="closeModal('modalQaStats')">Đóng</button>
       </div>
     </div>
