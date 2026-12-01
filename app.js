@@ -1879,6 +1879,18 @@ async function confirmSaveEditIot() {
   btn.disabled = true;
   btn.textContent = "⏳ Đang lưu...";
 
+  // Ghi nhớ giá trị cũ trước khi lưu để cập nhật đè đúng dòng trên Google Sheet ngoài (tránh tạo dòng trùng!)
+  const cleanOldAdBefore = oldAnydeskId.replace(/[\s\-]/g, "").trim();
+  const cleanMacBefore = mac.replace(/[:\-]/g, "").toUpperCase();
+  const prevDevSnapshot = state.devices.find(d => {
+    const dAd = String(d.anydesk_id || "").replace(/[\s\-]/g, "").trim();
+    const dMac = String(d.mac || "").replace(/[:\-]/g, "").toUpperCase();
+    return (cleanMacBefore && !isPlaceholderMac(cleanMacBefore) && dMac === cleanMacBefore) ||
+           (cleanOldAdBefore && dAd === cleanOldAdBefore) ||
+           (!cleanOldAdBefore && cleanMacBefore && dMac === cleanMacBefore);
+  });
+  const oldIotBefore = prevDevSnapshot ? String(prevDevSnapshot.iot_id || prevDevSnapshot.iot || "").trim() : "";
+
   try {
     const res = await apiPost({
       action: "update_iot_id",
@@ -1928,22 +1940,29 @@ async function confirmSaveEditIot() {
       updateProjectFiltersAndPills();
       renderDeviceTable();
 
-      // Nếu đang dùng Supabase, tự động đẩy ngầm sang Google Sheet ngoài (nếu đã bật tự động)
-      if (isUsingSupabaseBackend()) {
-        const matchedDev = state.devices.find(d =>
-          (newAnydeskId && String(d.anydesk_id || "").replace(/[\s\-]/g, "") === newAnydeskId) ||
-          (mac && String(d.mac || "").toUpperCase() === mac.toUpperCase())
-        );
-        apiGasPost({
-          action: "sync_device_to_external_sheet",
-          auto: true,
-          mac: (matchedDev && matchedDev.mac) || mac,
-          anydesk_id: newAnydeskId || oldAnydeskId,
-          iot_id: newIot,
-          mac_ics: (matchedDev && matchedDev.mac_ics) || "",
-          project: (matchedDev && matchedDev.project) || "Kho thiết bị"
-        }).catch(() => {});
-      }
+      // Tự động cập nhật ngay sang Google Sheet ngoài (khớp chính xác dòng cũ bằng old_anydesk_id / old_iot_id / mac)
+      const matchedDev = state.devices.find(d =>
+        (newAnydeskId && String(d.anydesk_id || "").replace(/[\s\-]/g, "") === newAnydeskId) ||
+        (mac && !isPlaceholderMac(mac) && String(d.mac || "").toUpperCase() === mac.toUpperCase())
+      ) || prevDevSnapshot;
+      const extPayload = {
+        action: "sync_device_to_external_sheet",
+        auto: true,
+        mac: (matchedDev && matchedDev.mac) || mac,
+        anydesk_id: newAnydeskId || cleanOldAdBefore,
+        old_anydesk_id: cleanOldAdBefore,
+        iot_id: newIot,
+        old_iot_id: oldIotBefore,
+        allow_clear_iot: true,
+        mac_ics: (matchedDev && matchedDev.mac_ics) || "",
+        project: (matchedDev && matchedDev.project) || "Kho thiết bị"
+      };
+      const extReq = isUsingSupabaseBackend() ? apiGasPost(extPayload) : apiPost(extPayload);
+      extReq.then(extRes => {
+        if (extRes && extRes.status === "ok" && Number(extRes.synced_count || 0) > 0) {
+          showToast(`📋 Sheet ngoài: đã cập nhật dòng ${extRes.last_row || "?"} (tab '${extRes.sheet_name || extPayload.project}')!`);
+        }
+      }).catch(() => {});
     } else {
       showToast(`❌ Lỗi: ${(res && res.message) || "Không thể cập nhật thiết bị"}`, true);
     }
@@ -2725,19 +2744,32 @@ async function printDeviceLabel(anydeskId, iotId) {
     if (userVal === null) return false;
     finalIot = userVal.trim();
     if (finalIot) {
-      // Tự động lưu Mã IoT vừa nhập lên Google Sheet
+      // Tự động lưu Mã IoT vừa nhập lên Cloud và đẩy sang Google Sheet ngoài
       apiPost({
         action: "update_iot_id",
         anydesk_id: adClean,
         iot_id: finalIot
       }).then(() => {
+        let updatedDev = null;
         state.devices.forEach(d => {
           if (String(d.anydesk_id || "").replace(/[\s\-]/g, "") === adClean) {
             d.iot_id = finalIot;
             d.iot = finalIot;
+            updatedDev = d;
           }
         });
         renderDeviceTable();
+        if (isUsingSupabaseBackend() && updatedDev) {
+          apiGasPost({
+            action: "sync_device_to_external_sheet",
+            auto: true,
+            mac: updatedDev.mac || "",
+            anydesk_id: adClean,
+            iot_id: finalIot,
+            mac_ics: updatedDev.mac_ics || "",
+            project: updatedDev.project || "Kho thiết bị"
+          }).catch(() => {});
+        }
       }).catch(() => {});
     }
   }
