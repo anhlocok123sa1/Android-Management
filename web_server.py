@@ -5,6 +5,7 @@ import os
 import re
 import socketserver
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -14,7 +15,11 @@ from sgl_manager.printer_engine import print_box_label
 from sgl_manager.webhook import WebhookClient
 
 PORT = 8080
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 WEB_DIR = os.path.join(BASE_DIR, "web")
 TOKEN_FILE = os.path.join(BASE_DIR, ".sgl_local_token")
 SUPABASE_RPC_URL = "https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_webhook"
@@ -243,7 +248,7 @@ def _cleanup_stale_cloudflared():
 def start_cloudflared_tunnel(port: int = PORT):
     """Tự động kích hoạt Cloudflare Tunnel tạo link HTTPS công khai miễn phí (có tự động thử lại nếu dính 429)."""
     global ACTIVE_TUNNEL_URL
-    cf_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "cloudflared.exe")
+    cf_bin = os.path.join(BASE_DIR, "bin", "cloudflared.exe")
     if not os.path.isfile(cf_bin):
         return
 
@@ -322,17 +327,45 @@ class SGLThreadingTCPServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def run_self_test() -> int:
+    """Kiểm tra nhanh môi trường đóng gói (.exe) gồm thư mục web và engine dựng tem mã vạch."""
+    from sgl_manager.printer_engine import build_d11_raster_payload, render_label_15x40
+
+    index_path = os.path.join(WEB_DIR, "index.html")
+    if not os.path.isfile(index_path):
+        print(f"SELF-TEST FAIL: Khong tim thay {index_path}")
+        return 1
+    img = render_label_15x40("123456789", "11250")
+    payload = build_d11_raster_payload(img)
+    if img.size != (96, 320) or len(payload) < 1000:
+        print(f"SELF-TEST FAIL: Kich thuoc tem khong hop le ({img.size}, {len(payload)} bytes)")
+        return 1
+    print(f"SELF-TEST OK: web={WEB_DIR} | label={img.size} | raster={len(payload)} bytes")
+    return 0
+
+
 def main():
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    start_cloudflared_tunnel(PORT)
+    args = set(sys.argv[1:])
+    if "--self-test" in args:
+        sys.exit(run_self_test())
+
+    no_tunnel = ("--no-tunnel" in args) or (os.environ.get("SGL_NO_TUNNEL", "").strip() == "1")
+    no_browser = ("--no-browser" in args) or (os.environ.get("SGL_NO_BROWSER", "").strip() == "1")
+
+    os.chdir(BASE_DIR)
+    if not no_tunnel:
+        start_cloudflared_tunnel(PORT)
     with SGLThreadingTCPServer(("", PORT), SGLWebHandler) as httpd:
         url = f"http://localhost:{PORT}"
         print("============================================================")
         print("  SGL SMART BROADCAST CLOUD — WEB SERVER QUAN TRI ANDROID")
         print(f"  Dang chay tai: {url}")
+        if no_tunnel:
+            print("  Che do: MAY PHU (khong bat Cloudflare Tunnel, tranh ghi de may in xuong)")
         print("  Bam Ctrl+C de dung server.")
         print("============================================================")
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        if not no_browser:
+            threading.Timer(0.6, lambda: webbrowser.open(url)).start()
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

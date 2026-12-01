@@ -1,0 +1,51 @@
+name: SGL Auto Sync (QA_Logs & Dashboard & Keep-Alive)
+
+on:
+  schedule:
+    # Chay moi 30 phut: giu Supabase Free luon thuc + dong bo tab QA_Logs sang Google Sheet
+    - cron: '*/30 * * * *'
+    # Chay luc 02:00 sang gio Viet Nam (19:00 UTC) hang ngay: dong bo ca QA_Logs + DASHBOARD Tong Quan
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Che do dong bo thu cong'
+        required: true
+        default: 'qa-sync'
+        type: choice
+        options:
+          - qa-sync
+          - full-sync
+
+concurrency:
+  group: sgl-cron-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run SGL Cron Sync
+        env:
+          SGL_AUTH_TOKEN: ${{ secrets.SGL_AUTH_TOKEN }}
+          SGL_LEGACY_TOKEN: ${{ secrets.SGL_LEGACY_TOKEN }}
+        run: |
+          MODE="qa-sync"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MODE="${{ github.event.inputs.mode }}"
+          elif [ "${{ github.event.schedule }}" = "0 19 * * *" ]; then
+            MODE="full-sync"
+          fi
+          python scripts/cron_sync.py --mode "$MODE"

@@ -1374,6 +1374,7 @@ function routeAction(action, params) {
     "set_qa_date": true,
     "get_qa_logs": true,
     "delete_qa_log": true,
+    "sync_qa_logs_from_supabase": true,
     "create_task": true,
     "save_template": true,
     "batch_import_devices": true,
@@ -1423,6 +1424,8 @@ function routeAction(action, params) {
       return handleGetQaLogs(params);
     case "delete_qa_log":
       return handleDeleteQaLog(params);
+    case "sync_qa_logs_from_supabase":
+      return handleSyncQaLogsFromSupabase(params);
     case "create_task":
       return handleCreateTask(params);
     case "save_template":
@@ -3482,6 +3485,132 @@ function handleSyncDashboard(params) {
     };
   } catch (e) {
     return errorResponse("Lỗi cập nhật Sheet DASHBOARD: " + e.message);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * POST action=sync_qa_logs_from_supabase
+ * Đồng bộ toàn bộ bảng qa_logs từ Supabase Cloud về tab QA_Logs trên Google Sheet (không trùng dòng,
+ * chỉ ghi lại khi có thay đổi thực sự). Dùng cho GitHub Actions Cron hoặc gọi thủ công.
+ */
+function handleSyncQaLogsFromSupabase(params) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (e) {
+    return {
+      status: "error",
+      code: "LOCK_BUSY",
+      retryable: true,
+      message: "Hệ thống đang bận, vui lòng thử lại sau."
+    };
+  }
+  try {
+    var authPayload = {
+      auth_token: (params && params.auth_token) || "",
+      legacy_token: (params && params.legacy_token) || ""
+    };
+    var sbQaRes = callSupabaseRpcFromGas(Object.assign({ action: "get_qa_logs" }, authPayload));
+    if (!sbQaRes || sbQaRes.status !== "ok" || !Array.isArray(sbQaRes.logs)) {
+      return errorResponse("Không thể lấy danh sách QA_Logs từ Supabase: " + ((sbQaRes && sbQaRes.message) || "Unknown"));
+    }
+
+    var qaSheet = getOrCreateQaLogsSheet();
+    var headers = getSheetHeaders(qaSheet);
+    var logs = sbQaRes.logs;
+
+    var newRows = [];
+    var newMap = {};
+    for (var i = 0; i < logs.length; i++) {
+      var item = logs[i] || {};
+      var logId = String(item.log_id || "").trim();
+      if (!logId) continue;
+      var rowArr = [];
+      for (var c = 0; c < headers.length; c++) {
+        var h = headers[c];
+        var val = item[h];
+        if (val === null || val === undefined) {
+          rowArr.push("");
+        } else if (h === "qa_round") {
+          rowArr.push(String(val));
+        } else {
+          rowArr.push(String(val));
+        }
+      }
+      newRows.push(rowArr);
+      newMap[logId] = rowArr.join("\u001F");
+    }
+
+    var lastRow = qaSheet.getLastRow();
+    var oldRowCount = lastRow > 1 ? (lastRow - 1) : 0;
+    var oldMap = {};
+    var logIdColIdx = headers.indexOf("log_id");
+    var sameOrderAndContent = (oldRowCount === newRows.length);
+
+    if (oldRowCount > 0) {
+      var oldDisplay = qaSheet.getRange(2, 1, oldRowCount, headers.length).getDisplayValues();
+      for (var r = 0; r < oldDisplay.length; r++) {
+        var oRow = oldDisplay[r];
+        var oId = logIdColIdx !== -1 ? String(oRow[logIdColIdx] || "").trim() : "";
+        var oSig = oRow.map(function(v) { return String(v == null ? "" : v); }).join("\u001F");
+        if (oId) oldMap[oId] = oSig;
+        if (sameOrderAndContent && oSig !== newRows[r].join("\u001F")) {
+          sameOrderAndContent = false;
+        }
+      }
+    }
+
+    var added = 0;
+    var updated = 0;
+    var removed = 0;
+    var newIds = Object.keys(newMap);
+    for (var n = 0; n < newIds.length; n++) {
+      var nid = newIds[n];
+      if (!oldMap.hasOwnProperty(nid)) {
+        added++;
+      } else if (oldMap[nid] !== newMap[nid]) {
+        updated++;
+      }
+    }
+    var oldIds = Object.keys(oldMap);
+    for (var o = 0; o < oldIds.length; o++) {
+      if (!newMap.hasOwnProperty(oldIds[o])) {
+        removed++;
+      }
+    }
+
+    var changed = !sameOrderAndContent || added > 0 || updated > 0 || removed > 0;
+    if (changed) {
+      if (newRows.length > 0) {
+        var targetRange = qaSheet.getRange(2, 1, newRows.length, headers.length);
+        targetRange.setNumberFormat("@");
+        targetRange.setValues(newRows);
+      }
+      if (oldRowCount > newRows.length) {
+        qaSheet.getRange(2 + newRows.length, 1, oldRowCount - newRows.length, headers.length).clearContent();
+      }
+      try {
+        PropertiesService.getScriptProperties().setProperty(QA_LOGS_BOOTSTRAPPED_PROP, "1");
+      } catch (propErr) {}
+      SpreadsheetApp.flush();
+    }
+
+    return {
+      status: "ok",
+      sheet_name: "QA_Logs",
+      total_logs: newRows.length,
+      added: added,
+      updated: updated,
+      removed: removed,
+      changed: changed,
+      message: changed
+        ? ("Đã đồng bộ QA_Logs từ Supabase: " + newRows.length + " dòng (+" + added + " mới, ~" + updated + " sửa, -" + removed + " xóa).")
+        : ("QA_Logs đã khớp hoàn toàn với Supabase (" + newRows.length + " dòng, không có thay đổi).")
+    };
+  } catch (e) {
+    return errorResponse("Lỗi đồng bộ QA_Logs từ Supabase: " + e.message);
   } finally {
     lock.releaseLock();
   }

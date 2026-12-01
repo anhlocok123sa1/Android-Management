@@ -2,8 +2,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
 
 # URL Google Apps Script Web App
 # Thay đổi URL này thành Web App URL mới sau khi deploy backend/Code.gs
