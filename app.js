@@ -1769,6 +1769,20 @@ async function confirmAssignProject() {
   }
 
   const macs = Array.from(state.selectedMacs);
+  // Ghi nhớ trạng thái & dự án cũ trước khi chuyển để tự động gỡ khỏi tab dự án cũ trên Google Sheet ngoài
+  const moveSnapshots = macs.map(m => {
+    const mUpper = String(m || "").trim().toUpperCase();
+    const dev = state.devices.find(d => String(d.mac || "").trim().toUpperCase() === mUpper);
+    return {
+      mac: dev ? dev.mac : m,
+      anydesk_id: dev ? (dev.anydesk_id || "") : "",
+      iot_id: dev ? (dev.iot_id || dev.iot || "") : "",
+      mac_ics: dev ? (dev.mac_ics || "") : "",
+      project: projName,
+      old_project: dev ? (dev.project || "") : ""
+    };
+  });
+
   closeModal("modalAssignProject");
   showToast(`⏳ Đang gán ${macs.length} thiết bị vào dự án '${projName}'...`);
 
@@ -1786,6 +1800,25 @@ async function confirmAssignProject() {
         setProjectFilter(projName);
       }
       refreshAllData();
+
+      // Tự động cập nhật sang Google Sheet ngoài (gỡ khỏi tab dự án cũ -> ghi sang tab dự án mới)
+      if (moveSnapshots.length > 0) {
+        const extSyncCall = isUsingSupabaseBackend()
+          ? apiGasPost({ action: "sync_device_to_external_sheet", auto: true, devices: moveSnapshots })
+          : apiPost({ action: "sync_device_to_external_sheet", auto: true, devices: moveSnapshots });
+        extSyncCall.then(extRes => {
+          if (!extRes || extRes.status !== "ok") return;
+          const sCnt = Number(extRes.synced_count || 0);
+          const rCnt = Number(extRes.removed_count || 0);
+          if (rCnt > 0 && sCnt > 0) {
+            showToast(`📋 Sheet ngoài: đã chuyển ${sCnt} box từ '${extRes.old_sheet_name || "tab cũ"}' → '${extRes.sheet_name || projName}'!`);
+          } else if (sCnt > 0) {
+            showToast(`📋 Sheet ngoài: đã cập nhật ${sCnt} box sang tab '${extRes.sheet_name || projName}'!`);
+          } else if (rCnt > 0) {
+            showToast(`📋 Sheet ngoài: đã gỡ ${rCnt} box khỏi tab cũ '${extRes.old_sheet_name || ""}'!`);
+          }
+        }).catch(() => {});
+      }
     } else {
       showToast(`❌ Lỗi: ${(res && res.message) || "Không thể cập nhật dự án"}`, true);
     }
@@ -2110,6 +2143,14 @@ async function confirmAddDevice() {
     return;
   }
 
+  // Ghi nhớ dự án cũ nếu Box này đã tồn tại trên hệ thống (để tự gỡ khỏi tab cũ trên Sheet ngoài khi đổi dự án)
+  const existingPrevDevice = state.devices.find(d => {
+    const dAd = String(d.anydesk_id || "").replace(/[\s\-\u200B-\u200D\uFEFF]/g, "").trim();
+    const dMac = String(d.mac || "").trim().toUpperCase();
+    return (adId && dAd === adId) || (mac && !isPlaceholderMac(mac) && dMac === mac.toUpperCase());
+  });
+  const existingPrevProj = existingPrevDevice ? String(existingPrevDevice.project || "").trim() : "";
+
   if (!mac && adId) {
     // Kiểm tra xem Box có mã AnyDesk này đã từng gửi MAC thật lên hệ thống chưa
     const existing = state.devices.find(d => {
@@ -2260,7 +2301,8 @@ async function confirmAddDevice() {
           anydesk_id: confirmedAd,
           iot_id: confirmedIot,
           mac_ics: confirmedIcs,
-          project: confirmedProj
+          project: confirmedProj,
+          old_project: (existingPrevProj && existingPrevProj.toLowerCase() !== confirmedProj.toLowerCase()) ? existingPrevProj : ""
         }).catch(() => {});
       }
     } else {
