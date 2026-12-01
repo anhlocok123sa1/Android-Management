@@ -340,6 +340,7 @@ DECLARE
   v_inc_qa TEXT := public.sgl_norm_qa_date(p_data->>'qa_date');
   v_allow_qa BOOLEAN := coalesce((p_data->>'_allowAutoQaStamp')::BOOLEAN, FALSE);
   v_force_qa BOOLEAN := coalesce((p_data->>'_forceQaDate')::BOOLEAN, FALSE);
+  v_bump_order BOOLEAN := coalesce((p_data->>'_bumpOrder')::BOOLEAN, FALSE);
 BEGIN
   IF v_mac <> '' AND NOT public.sgl_is_placeholder_mac(v_mac) THEN
     SELECT * INTO v_mac_row FROM public.devices WHERE mac = v_mac LIMIT 1;
@@ -456,6 +457,7 @@ BEGIN
         task_id = v_target.task_id,
         notes = v_target.notes,
         qa_date = v_target.qa_date,
+        created_at = CASE WHEN v_bump_order THEN clock_timestamp() ELSE created_at END,
         updated_at = now()
     WHERE mac = v_old_pk;
   END IF;
@@ -495,6 +497,10 @@ DECLARE
   v_qa_date TEXT;
   v_qa_ev JSONB;
   v_dev public.devices%ROWTYPE;
+  v_target_dev public.devices%ROWTYPE;
+  v_has_target_dev BOOLEAN := FALSE;
+  v_final_mac TEXT;
+  v_final_proj TEXT;
   v_task public.tasks%ROWTYPE;
   v_steps TEXT;
   v_pending JSONB;
@@ -839,7 +845,8 @@ BEGIN
       'notes', coalesce(payload->>'notes', ''),
       'qa_date', coalesce(payload->>'qa_date', ''),
       '_allowAutoQaStamp', v_is_admin,
-      '_forceQaDate', (v_is_admin AND trim(coalesce(payload->>'qa_date', '')) <> '')
+      '_forceQaDate', (v_is_admin AND trim(coalesce(payload->>'qa_date', '')) <> ''),
+      '_bumpOrder', v_is_admin
     ));
 
     v_qa_ev := NULL;
@@ -862,7 +869,7 @@ BEGIN
     RETURN v_res || jsonb_build_object('status', 'ok', 'qa_event', v_qa_ev, 'device_status', v_res->>'status');
   END IF;
 
-  -- UPDATE IOT ID & ANYDESK
+  -- UPDATE IOT ID & ANYDESK (CO UU TIEN DONG GOC + TU GOP/XOA DONG CHO CHUA_MAC_ TRUNG LAP)
   IF v_action = 'update_iot_id' THEN
     v_old_ad := public.sgl_norm_ad(payload->>'old_anydesk_id');
     v_ad := public.sgl_norm_ad(payload->>'anydesk_id');
@@ -873,35 +880,250 @@ BEGIN
       RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu thông tin nhận diện thiết bị');
     END IF;
 
+    -- 1. Tim DONG GOC dang duoc chinh sua theo thu tu uu tien chat che (KHONG bat nham dong moi truoc!)
     SELECT * INTO v_dev FROM public.devices
     WHERE (v_mac <> '' AND NOT public.sgl_is_placeholder_mac(v_mac) AND mac = v_mac)
        OR (v_old_ad <> '' AND (anydesk_id = v_old_ad OR mac = 'CHUA_MAC_' || v_old_ad OR mac = 'BOX_' || v_old_ad))
-       OR (v_ad <> '' AND (anydesk_id = v_ad OR mac = 'CHUA_MAC_' || v_ad OR mac = 'BOX_' || v_ad))
        OR (v_mac <> '' AND mac = v_mac)
+       OR (v_old_ad = '' AND v_mac = '' AND v_ad <> '' AND (anydesk_id = v_ad OR mac = 'CHUA_MAC_' || v_ad OR mac = 'BOX_' || v_ad))
+    ORDER BY
+      CASE
+        WHEN v_mac <> '' AND NOT public.sgl_is_placeholder_mac(v_mac) AND mac = v_mac THEN 1
+        WHEN v_old_ad <> '' AND (anydesk_id = v_old_ad OR mac = 'CHUA_MAC_' || v_old_ad OR mac = 'BOX_' || v_old_ad) THEN 2
+        WHEN v_mac <> '' AND mac = v_mac THEN 3
+        ELSE 4
+      END ASC,
+      CASE WHEN public.sgl_is_placeholder_mac(mac) THEN 1 ELSE 0 END ASC
     LIMIT 1;
 
+    IF NOT FOUND AND v_ad <> '' THEN
+      SELECT * INTO v_dev FROM public.devices
+      WHERE anydesk_id = v_ad OR mac = 'CHUA_MAC_' || v_ad OR mac = 'BOX_' || v_ad
+      ORDER BY CASE WHEN public.sgl_is_placeholder_mac(mac) THEN 1 ELSE 0 END ASC
+      LIMIT 1;
+    END IF;
+
     IF FOUND THEN
+      -- 2. Kiem tra xem ma AnyDesk moi (v_ad) da ton tai tren MOT DONG KHAC hay chua
+      v_has_target_dev := FALSE;
+      IF v_ad <> '' THEN
+        SELECT * INTO v_target_dev FROM public.devices
+        WHERE mac <> v_dev.mac
+          AND (anydesk_id = v_ad OR mac = 'CHUA_MAC_' || v_ad OR mac = 'BOX_' || v_ad)
+        ORDER BY CASE WHEN public.sgl_is_placeholder_mac(mac) THEN 1 ELSE 0 END ASC
+        LIMIT 1;
+        v_has_target_dev := FOUND;
+      END IF;
+
+      -- 2A. Dong goc la dong cho (CHUA_MAC_...) nhung AnyDesk moi da ton tai (VD: box that trong Kho thiet bi)
+      --     -> Gop du an/IoT/thong tin sang dong dich va XOA DONG CHO CU (chong trung dong & trung QA_Logs!)
+      IF v_has_target_dev AND public.sgl_is_placeholder_mac(v_dev.mac) THEN
+        IF coalesce(trim(v_target_dev.iot_id), '') <> ''
+           AND v_iot <> ''
+           AND trim(v_target_dev.iot_id) <> v_iot
+           AND coalesce(trim(v_target_dev.project), '') NOT IN ('', 'Kho thiết bị')
+           AND trim(v_target_dev.project) <> trim(v_dev.project) THEN
+          RETURN jsonb_build_object(
+            'status', 'error',
+            'message', 'Mã AnyDesk ' || v_ad || ' đã thuộc về Box khác (MAC: ' || v_target_dev.mac || ', Dự án: ' || v_target_dev.project || ', IoT: ' || v_target_dev.iot_id || ')!'
+          );
+        END IF;
+
+        v_final_proj := CASE
+          WHEN coalesce(trim(v_dev.project), '') NOT IN ('', 'Kho thiết bị') THEN trim(v_dev.project)
+          ELSE coalesce(nullif(trim(v_target_dev.project), ''), 'Kho thiết bị')
+        END;
+        v_qa_date := coalesce(nullif(public.sgl_norm_qa_date(v_target_dev.qa_date), ''), public.sgl_norm_qa_date(v_dev.qa_date));
+        IF v_qa_date = '' AND public.sgl_should_auto_qa(v_final_proj, v_iot) THEN
+          v_qa_date := public.sgl_vn_date();
+        END IF;
+
+        UPDATE public.devices
+        SET iot_id = v_iot,
+            anydesk_id = v_ad,
+            project = v_final_proj,
+            software = CASE WHEN coalesce(trim(software), '') IN ('', 'Chưa đồng bộ') AND coalesce(trim(v_dev.software), '') <> '' THEN v_dev.software ELSE software END,
+            mac_ics = coalesce(nullif(trim(mac_ics), ''), v_dev.mac_ics),
+            imei_sim = coalesce(nullif(trim(imei_sim), ''), v_dev.imei_sim),
+            notes = coalesce(nullif(trim(notes), ''), v_dev.notes),
+            qa_date = v_qa_date,
+            created_at = clock_timestamp(),
+            updated_at = now()
+        WHERE mac = v_target_dev.mac;
+
+        DELETE FROM public.devices WHERE mac = v_dev.mac;
+
+        -- Chuyen / chong trung QA_Logs cua dong CHUA_MAC cu sang dong dich
+        SELECT EXISTS(
+          SELECT 1 FROM public.qa_logs
+          WHERE (v_ad <> '' AND anydesk_id = v_ad)
+             OR (NOT public.sgl_is_placeholder_mac(v_target_dev.mac) AND mac = v_target_dev.mac)
+        ) INTO v_has_log;
+        IF v_has_log THEN
+          DELETE FROM public.qa_logs
+          WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id);
+        ELSE
+          UPDATE public.qa_logs
+          SET mac = v_target_dev.mac,
+              anydesk_id = v_ad,
+              iot_id = CASE WHEN v_iot <> '' THEN v_iot ELSE iot_id END,
+              project = v_final_proj
+          WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id);
+        END IF;
+
+        PERFORM public.sgl_record_qa_event(
+          v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id',
+          coalesce(nullif(trim(v_target_dev.notes), ''), v_dev.notes)
+        );
+        RETURN jsonb_build_object(
+          'status', 'ok',
+          'merged', true,
+          'deleted_mac', v_dev.mac,
+          'message', 'Đã gộp & cập nhật sang Box ' || v_target_dev.mac || ' (đã xóa dòng chờ cũ ' || v_dev.mac || ')!',
+          'mac', v_target_dev.mac,
+          'project', v_final_proj,
+          'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
+          'anydesk_id', v_ad,
+          'iot_id', v_iot,
+          'qa_date', v_qa_date
+        );
+      END IF;
+
+      -- 2B. Dong goc co MAC that, dong trung v_ad la dong cho (CHUA_MAC_...) -> Gop vao dong MAC that va xoa dong cho
+      IF v_has_target_dev AND NOT public.sgl_is_placeholder_mac(v_dev.mac) AND public.sgl_is_placeholder_mac(v_target_dev.mac) THEN
+        v_final_proj := CASE
+          WHEN coalesce(trim(v_dev.project), '') NOT IN ('', 'Kho thiết bị') THEN trim(v_dev.project)
+          ELSE coalesce(nullif(trim(v_target_dev.project), ''), 'Kho thiết bị')
+        END;
+        v_qa_date := coalesce(nullif(public.sgl_norm_qa_date(v_dev.qa_date), ''), public.sgl_norm_qa_date(v_target_dev.qa_date));
+        IF v_qa_date = '' AND public.sgl_should_auto_qa(v_final_proj, v_iot) THEN
+          v_qa_date := public.sgl_vn_date();
+        END IF;
+
+        DELETE FROM public.devices WHERE mac = v_target_dev.mac;
+
+        UPDATE public.devices
+        SET iot_id = v_iot,
+            anydesk_id = v_ad,
+            project = v_final_proj,
+            mac_ics = coalesce(nullif(trim(mac_ics), ''), v_target_dev.mac_ics),
+            imei_sim = coalesce(nullif(trim(imei_sim), ''), v_target_dev.imei_sim),
+            notes = coalesce(nullif(trim(notes), ''), v_target_dev.notes),
+            qa_date = v_qa_date,
+            updated_at = now()
+        WHERE mac = v_dev.mac;
+
+        DELETE FROM public.qa_logs WHERE mac = v_target_dev.mac;
+        UPDATE public.qa_logs
+        SET anydesk_id = v_ad, iot_id = CASE WHEN v_iot <> '' THEN v_iot ELSE iot_id END, project = v_final_proj
+        WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id);
+
+        PERFORM public.sgl_record_qa_event(v_ad, v_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_dev.notes);
+        RETURN jsonb_build_object(
+          'status', 'ok',
+          'merged', true,
+          'deleted_mac', v_target_dev.mac,
+          'message', 'Đã cập nhật AnyDesk & gộp dòng chờ trùng lặp trên Supabase!',
+          'mac', v_dev.mac,
+          'project', v_final_proj,
+          'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
+          'anydesk_id', v_ad,
+          'iot_id', v_iot,
+          'qa_date', v_qa_date
+        );
+      END IF;
+
+      -- 2C. Ca 2 dong deu co MAC that khac nhau -> Chan ghi de neu box dich da co IoT khac; neu trong thi chuyen IoT & xoa IoT o box cu
+      IF v_has_target_dev AND NOT public.sgl_is_placeholder_mac(v_dev.mac) AND NOT public.sgl_is_placeholder_mac(v_target_dev.mac) THEN
+        IF coalesce(trim(v_target_dev.iot_id), '') <> '' AND v_iot <> '' AND trim(v_target_dev.iot_id) <> v_iot THEN
+          RETURN jsonb_build_object(
+            'status', 'error',
+            'message', 'Mã AnyDesk ' || v_ad || ' đã thuộc về Box thật khác (MAC: ' || v_target_dev.mac || ', Dự án: ' || v_target_dev.project || ', IoT: ' || v_target_dev.iot_id || ')!'
+          );
+        END IF;
+
+        v_final_proj := CASE
+          WHEN coalesce(trim(v_dev.project), '') NOT IN ('', 'Kho thiết bị') THEN trim(v_dev.project)
+          ELSE coalesce(nullif(trim(v_target_dev.project), ''), 'Kho thiết bị')
+        END;
+        v_qa_date := coalesce(nullif(public.sgl_norm_qa_date(v_target_dev.qa_date), ''), public.sgl_norm_qa_date(v_dev.qa_date));
+        IF v_qa_date = '' AND public.sgl_should_auto_qa(v_final_proj, v_iot) THEN
+          v_qa_date := public.sgl_vn_date();
+        END IF;
+
+        UPDATE public.devices
+        SET iot_id = v_iot,
+            anydesk_id = v_ad,
+            project = v_final_proj,
+            qa_date = v_qa_date,
+            created_at = clock_timestamp(),
+            updated_at = now()
+        WHERE mac = v_target_dev.mac;
+
+        UPDATE public.devices
+        SET iot_id = '',
+            project = CASE WHEN coalesce(trim(project), '') NOT IN ('', 'Kho thiết bị') THEN 'Kho thiết bị' ELSE project END,
+            updated_at = now()
+        WHERE mac = v_dev.mac;
+
+        PERFORM public.sgl_record_qa_event(v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_target_dev.notes);
+        RETURN jsonb_build_object(
+          'status', 'ok',
+          'merged', true,
+          'cleared_mac', v_dev.mac,
+          'cleared_project', 'Kho thiết bị',
+          'message', 'Đã chuyển Mã IoT ' || v_iot || ' sang Box ' || v_target_dev.mac || ' và gỡ IoT khỏi Box cũ ' || v_dev.mac || '!',
+          'mac', v_target_dev.mac,
+          'project', v_final_proj,
+          'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
+          'anydesk_id', v_ad,
+          'iot_id', v_iot,
+          'qa_date', v_qa_date
+        );
+      END IF;
+
+      -- 2D. Truong hop binh thuong (AnyDesk moi chua ton tai tren dong khac): cap nhat tai cho
+      v_final_mac := CASE WHEN v_ad <> '' AND public.sgl_is_placeholder_mac(v_dev.mac) THEN 'CHUA_MAC_' || v_ad ELSE v_dev.mac END;
       v_qa_date := public.sgl_norm_qa_date(v_dev.qa_date);
       IF v_qa_date = '' AND public.sgl_should_auto_qa(v_dev.project, v_iot) THEN
         v_qa_date := public.sgl_vn_date();
       END IF;
+
       UPDATE public.devices
       SET iot_id = v_iot,
           anydesk_id = CASE WHEN v_ad <> '' THEN v_ad ELSE anydesk_id END,
-          mac = CASE WHEN v_ad <> '' AND public.sgl_is_placeholder_mac(mac) THEN 'CHUA_MAC_' || v_ad ELSE mac END,
+          mac = v_final_mac,
           qa_date = v_qa_date,
           updated_at = now()
       WHERE mac = v_dev.mac;
 
+      -- Cap nhat luon AnyDesk/MAC trong QA_Logs de khong bi tinh trung luot QA khi sua AnyDesk
+      IF v_ad <> '' AND (v_dev.anydesk_id <> v_ad OR v_dev.mac <> v_final_mac) THEN
+        UPDATE public.qa_logs
+        SET anydesk_id = v_ad,
+            mac = v_final_mac,
+            iot_id = CASE WHEN v_iot <> '' THEN v_iot ELSE iot_id END
+        WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id);
+      END IF;
+
       PERFORM public.sgl_record_qa_event(
         coalesce(nullif(v_ad, ''), v_dev.anydesk_id),
-        CASE WHEN v_ad <> '' AND public.sgl_is_placeholder_mac(v_dev.mac) THEN 'CHUA_MAC_' || v_ad ELSE v_dev.mac END,
+        v_final_mac,
         v_iot, v_dev.project, v_qa_date, 'update_iot_id', v_dev.notes
       );
-      RETURN jsonb_build_object('status', 'ok', 'message', 'Đã cập nhật AnyDesk & Mã IoT trên Supabase!', 'mac', CASE WHEN v_ad <> '' AND public.sgl_is_placeholder_mac(v_dev.mac) THEN 'CHUA_MAC_' || v_ad ELSE v_dev.mac END, 'old_anydesk_id', v_old_ad, 'anydesk_id', v_ad, 'iot_id', v_iot, 'qa_date', v_qa_date);
+      RETURN jsonb_build_object(
+        'status', 'ok',
+        'message', 'Đã cập nhật AnyDesk & Mã IoT trên Supabase!',
+        'mac', v_final_mac,
+        'project', v_dev.project,
+        'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
+        'anydesk_id', coalesce(nullif(v_ad, ''), v_dev.anydesk_id),
+        'iot_id', v_iot,
+        'qa_date', v_qa_date
+      );
     ELSE
       v_res := public.sgl_upsert_device(coalesce(nullif(v_mac, ''), 'CHUA_MAC_' || v_ad), v_ad, jsonb_build_object('iot_id', v_iot, 'project', 'Kho thiết bị'));
-      RETURN jsonb_build_object('status', 'ok', 'message', 'Đã tạo mới & cập nhật Mã IoT!', 'mac', v_res->>'mac', 'anydesk_id', v_ad, 'iot_id', v_iot, 'qa_date', v_res->>'qa_date');
+      RETURN jsonb_build_object('status', 'ok', 'message', 'Đã tạo mới & cập nhật Mã IoT!', 'mac', v_res->>'mac', 'project', v_res->>'project', 'anydesk_id', v_ad, 'iot_id', v_iot, 'qa_date', v_res->>'qa_date');
     END IF;
   END IF;
 
@@ -930,6 +1152,7 @@ BEGIN
             WHEN (coalesce(qa_date, '') = '' AND public.sgl_should_auto_qa(v_proj, iot_id))
               OR (v_qa_ev->>'action' = 'created' AND coalesce(v_qa_ev->>'qa_date', '') <> '')
             THEN v_qa_date ELSE qa_date END,
+          created_at = clock_timestamp(),
           updated_at = now()
       WHERE mac = v_dev.mac;
 

@@ -2405,49 +2405,157 @@ function handleUpdateIotId(params) {
     }
 
     var lastRow = devicesSheet.getLastRow();
-    var targetRowIdx = -1;
-    var currentAdInRow = "";
-    var currentMacInRow = "";
-    var currentProjInRow = "";
-    var currentQaDateInRow = "";
+    var matchRealMacIdx = -1;
+    var matchOldAdIdx = -1;
+    var matchPlaceholderMacIdx = -1;
+    var matchNewAdIdx = -1;
+    var allValues = [];
 
     if (lastRow > 1) {
-      var values = devicesSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
-      for (var i = 0; i < values.length; i++) {
-        var rMac = String(values[i][macColIdx] || "").trim().replace(/[:\-]/g, "").toUpperCase();
-        var rAd = normalizeAnydeskId(values[i][adColIdx]);
+      allValues = devicesSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+      for (var i = 0; i < allValues.length; i++) {
+        var rMac = String(allValues[i][macColIdx] || "").trim().replace(/[:\-]/g, "").toUpperCase();
+        var rAd = normalizeAnydeskId(allValues[i][adColIdx]);
 
-        if (mac && !isPlaceholderMac(mac) && rMac === mac) {
-          targetRowIdx = i + 2;
-          currentAdInRow = rAd;
-          currentMacInRow = rMac;
-          currentProjInRow = projColIdx !== -1 ? String(values[i][projColIdx] || "").trim() : "";
-          currentQaDateInRow = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
-          break;
+        if (matchRealMacIdx === -1 && mac && !isPlaceholderMac(mac) && rMac === mac) {
+          matchRealMacIdx = i;
         }
         if (oldAnydeskId && (rAd === oldAnydeskId || rMac === ("CHUA_MAC_" + oldAnydeskId) || rMac === ("BOX_" + oldAnydeskId))) {
-          targetRowIdx = i + 2;
-          currentAdInRow = rAd;
-          currentMacInRow = rMac;
-          currentProjInRow = projColIdx !== -1 ? String(values[i][projColIdx] || "").trim() : "";
-          currentQaDateInRow = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
-          break;
+          if (matchOldAdIdx === -1 || (isPlaceholderMac(String(allValues[matchOldAdIdx][macColIdx] || "")) && !isPlaceholderMac(rMac))) {
+            matchOldAdIdx = i;
+          }
+        }
+        if (matchPlaceholderMacIdx === -1 && mac && rMac === mac) {
+          matchPlaceholderMacIdx = i;
         }
         if (anydeskId && (rAd === anydeskId || rMac === ("CHUA_MAC_" + anydeskId) || rMac === ("BOX_" + anydeskId))) {
-          targetRowIdx = i + 2;
-          currentAdInRow = rAd;
-          currentMacInRow = rMac;
-          currentProjInRow = projColIdx !== -1 ? String(values[i][projColIdx] || "").trim() : "";
-          currentQaDateInRow = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
-          break;
+          if (matchNewAdIdx === -1 || (isPlaceholderMac(String(allValues[matchNewAdIdx][macColIdx] || "")) && !isPlaceholderMac(rMac))) {
+            matchNewAdIdx = i;
+          }
         }
       }
     }
 
+    var sourceArrIdx = -1;
+    if (matchRealMacIdx !== -1) sourceArrIdx = matchRealMacIdx;
+    else if (matchOldAdIdx !== -1) sourceArrIdx = matchOldAdIdx;
+    else if (matchPlaceholderMacIdx !== -1) sourceArrIdx = matchPlaceholderMacIdx;
+    else if (matchNewAdIdx !== -1) sourceArrIdx = matchNewAdIdx;
+
+    var targetAdArrIdx = (matchNewAdIdx !== -1 && matchNewAdIdx !== sourceArrIdx) ? matchNewAdIdx : -1;
+
+    var targetRowIdx = sourceArrIdx >= 0 ? (sourceArrIdx + 2) : -1;
+    var currentAdInRow = sourceArrIdx >= 0 ? normalizeAnydeskId(allValues[sourceArrIdx][adColIdx]) : "";
+    var currentMacInRow = sourceArrIdx >= 0 ? String(allValues[sourceArrIdx][macColIdx] || "").trim().replace(/[:\-]/g, "").toUpperCase() : "";
+    var currentIotInRow = sourceArrIdx >= 0 ? String(allValues[sourceArrIdx][iotColIdx] || "").trim() : "";
+    var currentProjInRow = (sourceArrIdx >= 0 && projColIdx !== -1) ? String(allValues[sourceArrIdx][projColIdx] || "").trim() : "";
+    var currentQaDateInRow = (sourceArrIdx >= 0 && qaDateColIdx !== -1) ? normalizeQaDateValue(allValues[sourceArrIdx][qaDateColIdx]) : "";
+
     var effectiveOldAd = oldAnydeskId || currentAdInRow;
     var finalQaDate = currentQaDateInRow;
+    var finalMacOut = currentMacInRow || mac;
+    var finalProjOut = currentProjInRow || "Kho thiết bị";
+    var deletedMacOut = "";
+    var clearedMacOut = "";
+    var mergedOut = false;
 
-    if (targetRowIdx > 0) {
+    if (sourceArrIdx >= 0 && targetAdArrIdx >= 0) {
+      var srcRow = allValues[sourceArrIdx];
+      var dstRow = allValues[targetAdArrIdx];
+      var srcMac = String(srcRow[macColIdx] || "").trim().replace(/[:\-]/g, "").toUpperCase();
+      var dstMac = String(dstRow[macColIdx] || "").trim().replace(/[:\-]/g, "").toUpperCase();
+      var srcProj = projColIdx !== -1 ? String(srcRow[projColIdx] || "").trim() : "";
+      var dstProj = projColIdx !== -1 ? String(dstRow[projColIdx] || "").trim() : "";
+      var dstIot = String(dstRow[iotColIdx] || "").trim();
+      var dstQa = qaDateColIdx !== -1 ? normalizeQaDateValue(dstRow[qaDateColIdx]) : "";
+      var srcIsPlaceholder = isPlaceholderMac(srcMac);
+      var dstIsPlaceholder = isPlaceholderMac(dstMac);
+
+      if (srcIsPlaceholder) {
+        if (dstIot && newIotId && dstIot !== newIotId && dstProj && dstProj !== "Kho thiết bị" && dstProj !== srcProj) {
+          return errorResponse("Mã AnyDesk " + anydeskId + " đã thuộc về Box khác (MAC: " + dstMac + ", Dự án: " + dstProj + ", IoT: " + dstIot + ")!");
+        }
+        var mergedProj = (srcProj && srcProj !== "Kho thiết bị") ? srcProj : (dstProj || "Kho thiết bị");
+        finalQaDate = dstQa || currentQaDateInRow;
+        if (!finalQaDate && shouldAutoStampQaDate(mergedProj, newIotId)) {
+          finalQaDate = getVietnamDateString();
+        }
+        var dstRowNum = targetAdArrIdx + 2;
+        var srcRowNum = sourceArrIdx + 2;
+        devicesSheet.getRange(dstRowNum, iotColIdx + 1).setValue(newIotId);
+        devicesSheet.getRange(dstRowNum, adColIdx + 1).setValue(anydeskId);
+        if (projColIdx !== -1) devicesSheet.getRange(dstRowNum, projColIdx + 1).setValue(mergedProj);
+        if (qaDateColIdx !== -1 && finalQaDate) devicesSheet.getRange(dstRowNum, qaDateColIdx + 1).setValue(finalQaDate);
+        for (var cCopy = 0; cCopy < headers.length; cCopy++) {
+          if (cCopy === macColIdx || cCopy === adColIdx || cCopy === iotColIdx || cCopy === projColIdx || cCopy === qaDateColIdx) continue;
+          if (!String(dstRow[cCopy] || "").trim() && String(srcRow[cCopy] || "").trim()) {
+            devicesSheet.getRange(dstRowNum, cCopy + 1).setValue(srcRow[cCopy]);
+          }
+        }
+        devicesSheet.deleteRow(srcRowNum);
+        targetRowIdx = srcRowNum < dstRowNum ? (dstRowNum - 1) : dstRowNum;
+        finalMacOut = dstMac;
+        finalProjOut = mergedProj;
+        deletedMacOut = srcMac;
+        mergedOut = true;
+      } else if (dstIsPlaceholder) {
+        var mergedProjB = (srcProj && srcProj !== "Kho thiết bị") ? srcProj : (dstProj || "Kho thiết bị");
+        finalQaDate = currentQaDateInRow || dstQa;
+        if (!finalQaDate && shouldAutoStampQaDate(mergedProjB, newIotId)) {
+          finalQaDate = getVietnamDateString();
+        }
+        var srcRowNumB = sourceArrIdx + 2;
+        var dstRowNumB = targetAdArrIdx + 2;
+        devicesSheet.getRange(srcRowNumB, iotColIdx + 1).setValue(newIotId);
+        devicesSheet.getRange(srcRowNumB, adColIdx + 1).setValue(anydeskId);
+        if (projColIdx !== -1) devicesSheet.getRange(srcRowNumB, projColIdx + 1).setValue(mergedProjB);
+        if (qaDateColIdx !== -1 && finalQaDate) devicesSheet.getRange(srcRowNumB, qaDateColIdx + 1).setValue(finalQaDate);
+        devicesSheet.deleteRow(dstRowNumB);
+        targetRowIdx = dstRowNumB < srcRowNumB ? (srcRowNumB - 1) : srcRowNumB;
+        finalMacOut = srcMac;
+        finalProjOut = mergedProjB;
+        deletedMacOut = dstMac;
+        mergedOut = true;
+      } else {
+        if (dstIot && newIotId && dstIot !== newIotId) {
+          return errorResponse("Mã AnyDesk " + anydeskId + " đã thuộc về Box thật khác (MAC: " + dstMac + ", Dự án: " + dstProj + ", IoT: " + dstIot + ")!");
+        }
+        var mergedProjC = (srcProj && srcProj !== "Kho thiết bị") ? srcProj : (dstProj || "Kho thiết bị");
+        finalQaDate = dstQa || currentQaDateInRow;
+        if (!finalQaDate && shouldAutoStampQaDate(mergedProjC, newIotId)) {
+          finalQaDate = getVietnamDateString();
+        }
+        var dstRowNumC = targetAdArrIdx + 2;
+        var srcRowNumC = sourceArrIdx + 2;
+        devicesSheet.getRange(dstRowNumC, iotColIdx + 1).setValue(newIotId);
+        devicesSheet.getRange(dstRowNumC, adColIdx + 1).setValue(anydeskId);
+        if (projColIdx !== -1) devicesSheet.getRange(dstRowNumC, projColIdx + 1).setValue(mergedProjC);
+        if (qaDateColIdx !== -1 && finalQaDate) devicesSheet.getRange(dstRowNumC, qaDateColIdx + 1).setValue(finalQaDate);
+        devicesSheet.getRange(srcRowNumC, iotColIdx + 1).setValue("");
+        if (projColIdx !== -1 && srcProj && srcProj !== "Kho thiết bị") {
+          devicesSheet.getRange(srcRowNumC, projColIdx + 1).setValue("Kho thiết bị");
+        }
+        targetRowIdx = dstRowNumC;
+        finalMacOut = dstMac;
+        finalProjOut = mergedProjC;
+        clearedMacOut = srcMac;
+        mergedOut = true;
+      }
+
+      try {
+        recordQaEventIfNeeded({
+          anydesk_id: anydeskId || currentAdInRow,
+          mac: finalMacOut,
+          iot_id: newIotId,
+          project: finalProjOut,
+          qa_date: finalQaDate || "",
+          source: "update_iot_id",
+          notes: ""
+        });
+      } catch (qaIotErr) {
+        Logger.log("recordQaEventIfNeeded error in handleUpdateIotId: " + qaIotErr.message);
+      }
+    } else if (targetRowIdx > 0) {
       devicesSheet.getRange(targetRowIdx, iotColIdx + 1).setValue(newIotId);
 
       if (anydeskId) {
@@ -2456,6 +2564,7 @@ function handleUpdateIotId(params) {
         if (isPlaceholderMac(currentMacInRow)) {
           var newPlaceholderMac = "CHUA_MAC_" + anydeskId;
           devicesSheet.getRange(targetRowIdx, macColIdx + 1).setValue(newPlaceholderMac);
+          finalMacOut = newPlaceholderMac;
         }
       }
 
@@ -2467,7 +2576,7 @@ function handleUpdateIotId(params) {
       try {
         recordQaEventIfNeeded({
           anydesk_id: anydeskId || currentAdInRow,
-          mac: currentMacInRow || mac,
+          mac: finalMacOut,
           iot_id: newIotId,
           project: currentProjInRow,
           qa_date: finalQaDate || "",
@@ -2533,11 +2642,14 @@ function handleUpdateIotId(params) {
         }
       }
       trySyncDeviceToExternalSheet({
-        mac: mac,
+        mac: finalMacOut,
         anydesk_id: anydeskId || effectiveOldAd,
+        old_anydesk_id: effectiveOldAd,
         iot_id: newIotId,
+        old_iot_id: currentIotInRow,
+        allow_clear_iot: true,
         mac_ics: "",
-        project: deviceProj
+        project: deviceProj || finalProjOut
       });
     } catch (extErr) {
       Logger.log("trySyncDeviceToExternalSheet error in handleUpdateIotId: " + extErr.message);
@@ -2545,10 +2657,17 @@ function handleUpdateIotId(params) {
 
     return {
       status: "ok",
-      message: "Đã cập nhật AnyDesk & Mã IoT thành công!",
-      mac: mac,
+      merged: mergedOut,
+      deleted_mac: deletedMacOut,
+      cleared_mac: clearedMacOut,
+      cleared_project: clearedMacOut ? "Kho thiết bị" : "",
+      message: mergedOut
+        ? ("Đã gộp & cập nhật AnyDesk " + (anydeskId || effectiveOldAd) + " (không trùng dòng)!")
+        : "Đã cập nhật AnyDesk & Mã IoT thành công!",
+      mac: finalMacOut,
+      project: finalProjOut,
       old_anydesk_id: effectiveOldAd,
-      anydesk_id: anydeskId,
+      anydesk_id: anydeskId || effectiveOldAd,
       iot_id: newIotId,
       qa_date: finalQaDate || ""
     };
@@ -5149,7 +5268,11 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
   var numRows = lastRow - startRow + 1;
   var values = numRows > 0 ? sheet.getRange(startRow, 1, numRows, maxCol).getValues() : [];
 
-  var matchedRow = -1;
+  var matchByRealMac = -1;
+  var matchByOldAd = -1;
+  var matchByOldIot = -1;
+  var matchByNewAd = -1;
+  var matchByNewIot = -1;
   var firstEmptyRow = -1;
 
   for (var i = 0; i < values.length; i++) {
@@ -5157,15 +5280,22 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
     var rowAd = cAd > 0 ? normalizeAnydeskId(rowVals[cAd - 1]) : "";
     var rowMac = cMac > 0 ? String(rowVals[cMac - 1] || "").trim().replace(/[:\-]/g, "").toUpperCase() : "";
     var rowIot = cIot > 0 ? String(rowVals[cIot - 1] || "").trim() : "";
+    var curRowNum = startRow + i;
 
-    if (matchedRow === -1) {
-      if ((realMac && rowMac && rowMac === realMac) ||
-          (cleanOldAd && rowAd && rowAd === cleanOldAd) ||
-          (cleanAd && rowAd && rowAd === cleanAd) ||
-          (cleanOldIot && rowIot && rowIot === cleanOldIot) ||
-          (cleanIot && rowIot && rowIot === cleanIot)) {
-        matchedRow = startRow + i;
-      }
+    if (matchByRealMac === -1 && realMac && rowMac && rowMac === realMac) {
+      matchByRealMac = curRowNum;
+    }
+    if (matchByOldAd === -1 && cleanOldAd && rowAd && rowAd === cleanOldAd) {
+      matchByOldAd = curRowNum;
+    }
+    if (matchByOldIot === -1 && cleanOldIot && rowIot && rowIot === cleanOldIot) {
+      matchByOldIot = curRowNum;
+    }
+    if (matchByNewAd === -1 && cleanAd && rowAd && rowAd === cleanAd) {
+      matchByNewAd = curRowNum;
+    }
+    if (matchByNewIot === -1 && cleanIot && rowIot && rowIot === cleanIot) {
+      matchByNewIot = curRowNum;
     }
 
     if (firstEmptyRow === -1) {
@@ -5177,7 +5307,24 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
         }
       }
       if (allTargetEmpty) {
-        firstEmptyRow = startRow + i;
+        firstEmptyRow = curRowNum;
+      }
+    }
+  }
+
+  var matchedRow = matchByRealMac > 0 ? matchByRealMac
+    : (matchByOldAd > 0 ? matchByOldAd
+    : (matchByOldIot > 0 ? matchByOldIot
+    : (matchByNewAd > 0 ? matchByNewAd : matchByNewIot)));
+
+  // Nếu sửa AnyDesk cũ -> mới mà cả dòng cũ lẫn dòng mới cùng đang tồn tại trên cùng tab -> xóa nội dung dòng trùng còn lại
+  if (matchedRow > 0 && cleanOldAd && cleanAd && cleanOldAd !== cleanAd) {
+    var dupRowsToClear = [];
+    if (matchByOldAd > 0 && matchByOldAd !== matchedRow) dupRowsToClear.push(matchByOldAd);
+    if (matchByNewAd > 0 && matchByNewAd !== matchedRow && dupRowsToClear.indexOf(matchByNewAd) === -1) dupRowsToClear.push(matchByNewAd);
+    for (var dr = 0; dr < dupRowsToClear.length; dr++) {
+      for (var acClr = 0; acClr < activeCols.length; acClr++) {
+        sheet.getRange(dupRowsToClear[dr], activeCols[acClr]).clearContent();
       }
     }
   }
