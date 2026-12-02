@@ -417,7 +417,7 @@ BEGIN
   IF v_inc_st <> '' AND NOT (v_inc_st = 'offline' AND v_target.status = 'online' AND public.sgl_is_placeholder_mac(v_mac)) THEN
     v_target.status := v_inc_st;
   ELSIF coalesce(trim(v_target.status), '') = '' THEN
-    v_target.status := CASE WHEN public.sgl_is_placeholder_mac(v_final_mac) THEN 'offline' ELSE 'online' END;
+    v_target.status := CASE WHEN public.sgl_is_placeholder_mac(v_final_mac) OR coalesce(p_data->>'last_seen', '') = '' THEN 'offline' ELSE 'online' END;
   END IF;
 
   IF coalesce(p_data->>'mac_ics', '') <> '' THEN v_target.mac_ics := trim(p_data->>'mac_ics'); ELSE v_target.mac_ics := coalesce(v_target.mac_ics, ''); END IF;
@@ -517,6 +517,7 @@ DECLARE
   v_result_str TEXT;
   v_m TEXT[];
   v_only_missing BOOLEAN;
+  v_preserve_ls BOOLEAN;
   v_filter_month TEXT;
   v_has_log BOOLEAN;
   v_since_ts TIMESTAMPTZ;
@@ -830,11 +831,19 @@ BEGIN
       payload := payload - 'project' - 'iot_id' - 'imei_sim' - 'notes' - 'qa_date';
     END IF;
 
+    v_preserve_ls := v_is_admin OR lower(trim(coalesce(payload->>'preserve_last_seen', ''))) IN ('true', '1', 'yes');
+
     v_res := public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
       'mac', v_mac,
       'anydesk_id', v_ad,
-      'status', coalesce(nullif(trim(coalesce(payload->>'status', '')), ''), CASE WHEN public.sgl_is_placeholder_mac(v_mac) THEN 'offline' ELSE 'online' END),
-      'last_seen', CASE WHEN public.sgl_is_placeholder_mac(v_mac) THEN '' ELSE v_now_iso END,
+      'status', CASE
+        WHEN v_preserve_ls THEN trim(coalesce(payload->>'status', ''))
+        ELSE coalesce(nullif(trim(coalesce(payload->>'status', '')), ''), CASE WHEN public.sgl_is_placeholder_mac(v_mac) THEN 'offline' ELSE 'online' END)
+      END,
+      'last_seen', CASE
+        WHEN v_preserve_ls OR public.sgl_is_placeholder_mac(v_mac) THEN ''
+        ELSE v_now_iso
+      END,
       'project', coalesce(payload->>'project', ''),
       'software', coalesce(payload->>'software', ''),
       'mac_ics', coalesce(payload->>'mac_ics', ''),

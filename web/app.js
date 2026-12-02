@@ -1422,7 +1422,8 @@ function mergeDuplicateAnydeskRows(rawDevices) {
             software: realDev.software || d.software || "Radio 3.6",
             iot_id: realDev.iot_id || "",
             imei_sim: realDev.imei_sim || "",
-            notes: realDev.notes || ""
+            notes: realDev.notes || "",
+            preserve_last_seen: true
           }).catch(() => {
             state.syncedMergeKeys.delete(mergeKey);
           });
@@ -2581,7 +2582,8 @@ async function confirmAddDevice() {
       software: soft,
       mac_ics: ics,
       imei_sim: imei,
-      notes: notes
+      notes: notes,
+      preserve_last_seen: true
     }, {
       maxAttempts: 3,
       baseDelayMs: 1500,
@@ -2623,7 +2625,7 @@ async function confirmAddDevice() {
         imei_sim: res.imei_sim || imei,
         notes: res.notes || notes,
         qa_date: res.qa_date || "",
-        status: res.device_status || (isPlaceholderMac(confirmedMac) ? "offline" : "online"),
+        status: res.device_status || "offline",
         last_seen: res.last_seen || ""
       });
 
