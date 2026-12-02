@@ -1724,8 +1724,23 @@ function flushCachedHeartbeatsToSheet(options) {
             project: rowProj
           });
         }
-        if (hb.last_seen && String(hb.last_seen) !== String(row[lastSeenIdx] || "")) {
-          row[lastSeenIdx] = hb.last_seen;
+        var existingLsRaw = row[lastSeenIdx];
+        var existingLsIso = (existingLsRaw instanceof Date && !isNaN(existingLsRaw.getTime()))
+          ? existingLsRaw.toISOString()
+          : String(existingLsRaw || "").trim();
+        var existingLsMs = existingLsIso ? Date.parse(existingLsIso) : NaN;
+        var hbLsStr = hb.last_seen ? String(hb.last_seen).trim() : "";
+        var hbLsMs = hbLsStr ? Date.parse(hbLsStr) : NaN;
+        var isNewerHeartbeat = false;
+        if (hbLsStr) {
+          if (!isNaN(hbLsMs) && !isNaN(existingLsMs)) {
+            isNewerHeartbeat = (hbLsMs > existingLsMs + 1000);
+          } else {
+            isNewerHeartbeat = (hbLsStr !== existingLsIso);
+          }
+        }
+        if (isNewerHeartbeat) {
+          row[lastSeenIdx] = hbLsStr;
           dirtySheet = true;
           rowChanged = true;
         }
@@ -1745,7 +1760,8 @@ function flushCachedHeartbeatsToSheet(options) {
           rowChanged = true;
         }
         handledMacs[rowMac] = true;
-        if (rowChanged && rowMac && !isPlaceholderMac(rowMac)) {
+        var isFreshHeartbeat = !isNaN(hbLsMs) && ((nowMs - hbLsMs) <= 10 * 60 * 1000);
+        if (isNewerHeartbeat && isFreshHeartbeat && rowMac && !isPlaceholderMac(rowMac)) {
           supabaseForwardQueue.push({
             mac: rowMac,
             anydesk_id: rowAd,
