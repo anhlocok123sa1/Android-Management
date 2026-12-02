@@ -1613,6 +1613,167 @@ table.device-table-v2 td {
   color: var(--accent-cyan-text);
 }
 
+/* Compact inline IoT status badge + top-layer hover/focus tooltip */
+.iot-badge-wrap {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+  margin-top: 2px;
+}
+
+.iot-status-trigger,
+.iot-status-loading {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 2px 8px;
+  gap: 5px;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.iot-status-trigger {
+  cursor: pointer;
+  appearance: none;
+  --interest-delay-start: 0.12s;
+  interest-delay-start: var(--interest-delay-start);
+  --interest-delay-end: 0.15s;
+  interest-delay-end: var(--interest-delay-end);
+  transition: filter 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+tbody:has(.iot-status-trigger:is(:interest-source, .interest-source)) .iot-status-trigger {
+  --interest-delay-start: 0s;
+}
+
+.iot-status-trigger:hover,
+.iot-status-trigger:is(:interest-source, .interest-source) {
+  filter: brightness(1.08);
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.iot-status-trigger:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+.iot-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.iot-info-ic {
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease;
+}
+
+.iot-status-trigger:hover .iot-info-ic,
+.iot-status-trigger:is(:interest-source, .interest-source) .iot-info-ic {
+  opacity: 1;
+}
+
+.iot-tooltip-popover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-modal);
+  padding: 10px 12px;
+  width: max-content;
+  min-inline-size: 216px;
+  max-inline-size: min(330px, calc(100vw - 24px));
+  white-space: normal;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: visible;
+}
+
+.iot-tooltip-popover:is(:popover-open, .\:popover-open, .is-open) {
+  display: block;
+}
+
+@supports not selector(:popover-open) {
+  .iot-tooltip-popover[popover]:not(.\:popover-open):not(.is-open) {
+    display: none;
+  }
+}
+
+.iot-tooltip-popover.is-js-positioned {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 9999;
+}
+
+@supports (position-area: block-start) and (anchor-name: --a) {
+  .iot-tooltip-popover[popover] {
+    inset: auto;
+    margin: 0;
+    margin-block: 8px;
+    position-area: block-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+.iot-tooltip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 7px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.iot-tooltip-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  gap: 5px;
+}
+
+.iot-tooltip-id {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-cyan-text);
+}
+
+.iot-tooltip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+}
+
+.iot-tooltip-row {
+  display: grid;
+  grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.iot-tooltip-row dt {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.iot-tooltip-row dd {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 .row-actions-group {
   display: flex;
   align-items: center;

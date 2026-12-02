@@ -720,6 +720,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
     applySidebarCollapsedState(savedCollapsed);
   } catch (e) {}
+  initIotTooltipSystem();
   if (isSessionAuthenticated()) {
     unlockApplication();
   } else {
@@ -1906,7 +1907,7 @@ function renderDeviceTable() {
                 : `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" onclick="openEditIotModal('${safeMac}', '${safeAd}', '')" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>`
               }
             </div>
-            ${iotId !== "-" ? renderInlineIotBadge(iotId) : ""}
+            ${iotId !== "-" ? renderInlineIotBadge(iotId, idx) : ""}
           </div>
         </td>
         <td>
@@ -3656,40 +3657,390 @@ async function saveCmsIotConfig() {
 
 function interpretCmsIotStatus(item) {
   if (!item || item._notFound) {
-    return { cls: "badge-offline", label: "❓ Không thấy trên CMS", detail: "Không tìm thấy Mã IoT này trên cmsiot.saigoniot.vn" };
+    return {
+      cls: "badge-offline",
+      label: "❓ Không thấy trên CMS",
+      shortLabel: "IoT Offline",
+      cmsStatusText: "Không thấy trên CMS",
+      detail: "Không tìm thấy Mã IoT này trên cmsiot.saigoniot.vn",
+      fields: [
+        { label: "Chi tiết", value: "Không tìm thấy Mã IoT này trên cmsiot.saigoniot.vn" }
+      ]
+    };
   }
   const st = Number(item.status);
   let cls = "badge-offline";
   let label = "🔴 IoT Offline";
-  if (st === 1 || st === 0 && item.android_status === 1) {
+  let shortLabel = "IoT Offline";
+  let cmsStatusText = "Offline";
+  if (st === 1 || (st === 0 && Number(item.android_status) === 1)) {
     cls = "badge-online";
     label = "🟢 IoT Online";
+    shortLabel = "IoT Online";
+    cmsStatusText = "Online";
   } else if (st === 2) {
     cls = "badge-slow";
     label = "🟡 IoT Cảnh báo";
+    shortLabel = "IoT Offline";
+    cmsStatusText = "Cảnh báo";
   } else if (st === 3 || st === 4) {
     cls = "badge-offline";
     label = "🔴 IoT Lỗi / Alarm";
+    shortLabel = "IoT Offline";
+    cmsStatusText = "Lỗi / Alarm";
   }
+
   const parts = [];
-  if (item.name) parts.push(`Trạm: ${item.name}`);
-  if (item.signal !== null && item.signal !== undefined) parts.push(`Sóng 4G: ${item.signal}`);
-  if (item.temp !== null && item.temp !== undefined) parts.push(`Nhiệt độ: ${item.temp}°C`);
-  if (item.firmware) parts.push(`FW: ${item.firmware}`);
-  if (item.last_ping) parts.push(`Ping: ${item.last_ping}`);
-  return { cls, label, detail: parts.join(" | ") };
+  const fields = [];
+  if (item.name) {
+    parts.push(`Trạm: ${item.name}`);
+    fields.push({ label: "Trạm / Box", value: String(item.name) });
+  }
+  if (cmsStatusText !== "Online" && cmsStatusText !== "Offline") {
+    fields.push({ label: "Trạng thái CMS", value: cmsStatusText });
+  }
+  if (item.signal !== null && item.signal !== undefined && item.signal !== "") {
+    parts.push(`Sóng 4G: ${item.signal}`);
+    fields.push({ label: "Sóng 4G", value: String(item.signal) });
+  }
+  if (item.temp !== null && item.temp !== undefined && item.temp !== "") {
+    parts.push(`Nhiệt độ: ${item.temp}°C`);
+    fields.push({ label: "Nhiệt độ", value: `${item.temp}°C` });
+  }
+  if (item.humidity !== null && item.humidity !== undefined && item.humidity !== "") {
+    parts.push(`Độ ẩm: ${item.humidity}%`);
+    fields.push({ label: "Độ ẩm", value: `${item.humidity}%` });
+  }
+  if (item.firmware) {
+    parts.push(`FW: ${item.firmware}`);
+    fields.push({ label: "Firmware", value: String(item.firmware) });
+  }
+  if (item.last_ping) {
+    parts.push(`Ping: ${item.last_ping}`);
+    fields.push({ label: "Ping cuối", value: String(item.last_ping) });
+  }
+  if (item.android_status !== null && item.android_status !== undefined && item.android_status !== "") {
+    const androidOnline = Number(item.android_status) === 1;
+    fields.push({ label: "Android Box", value: androidOnline ? "Online" : "Offline" });
+  }
+  if (fields.length === 0) {
+    fields.push({ label: "Nguồn", value: "cmsiot.saigoniot.vn" });
+  }
+  return { cls, label, shortLabel, cmsStatusText, detail: parts.join(" | "), fields };
 }
 
-function renderInlineIotBadge(iotId) {
+function renderInlineIotBadge(iotId, rowIndex = 0) {
   const key = String(iotId || "").trim();
   if (!key || !state.iotStatusMap || !state.iotStatusMap[key]) return "";
   const info = state.iotStatusMap[key];
   if (info._loading) {
-    return `<div style="margin-top:3px;"><span class="badge badge-slow" style="font-size:10.5px;">⏳ Đang kiểm tra CMS...</span></div>`;
+    return `<div class="iot-badge-wrap"><span class="badge badge-slow iot-status-loading"><span class="iot-status-dot" aria-hidden="true"></span><span>Đang kiểm tra...</span></span></div>`;
   }
   const parsed = interpretCmsIotStatus(info);
-  const shortName = info.name ? ` · ${escapeHtml(info.name.slice(0, 22))}` : "";
-  return `<div style="margin-top:3px;"><span class="badge ${parsed.cls}" style="font-size:10.5px;" title="${escapeHtml(parsed.detail)}">${parsed.label}${shortName}</span></div>`;
+  const safeKey = escapeHtml(key);
+  const idToken = `${rowIndex}-${key.replace(/[^a-zA-Z0-9_-]/g, "") || "id"}`;
+  const tipId = `iot-tip-${idToken}`;
+  const anchorName = `--iot-anchor-${idToken}`;
+  const icInfo = `<svg class="iot-info-ic" width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="2"/><path d="M12 10.5v5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="7.5" r="1.2" fill="currentColor"/></svg>`;
+
+  const rowsHtml = parsed.fields.map(f => `
+    <div class="iot-tooltip-row">
+      <dt>${escapeHtml(f.label)}</dt>
+      <dd>${escapeHtml(f.value)}</dd>
+    </div>
+  `).join("");
+
+  return `
+    <div class="iot-badge-wrap">
+      <button
+        type="button"
+        class="badge ${parsed.cls} iot-status-trigger"
+        interestfor="${tipId}"
+        popovertarget="${tipId}"
+        popovertargetaction="show"
+        aria-expanded="false"
+        aria-label="${escapeHtml(parsed.shortLabel)} — Xem chi tiết Mã IoT ${safeKey}"
+        style="anchor-name:${anchorName};"
+      >
+        <span class="iot-status-dot" aria-hidden="true"></span>
+        <span>${escapeHtml(parsed.shortLabel)}</span>
+        ${icInfo}
+      </button>
+      <div
+        id="${tipId}"
+        popover="hint"
+        role="tooltip"
+        class="iot-tooltip-popover"
+        style="position-anchor:${anchorName};"
+      >
+        <div class="iot-tooltip-head">
+          <span class="badge ${parsed.cls} iot-tooltip-pill">
+            <span class="iot-status-dot" aria-hidden="true"></span>
+            <span>${escapeHtml(parsed.cmsStatusText)}</span>
+          </span>
+          <span class="iot-tooltip-id mono">IoT #${safeKey}</span>
+        </div>
+        <dl class="iot-tooltip-list">${rowsHtml}</dl>
+      </div>
+    </div>
+  `;
+}
+
+let iotTooltipSystemInitialized = false;
+
+function initIotTooltipSystem() {
+  if (iotTooltipSystemInitialized || typeof document === "undefined") return;
+  iotTooltipSystemInitialized = true;
+
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");
+  const supportsInterest = typeof HTMLButtonElement !== "undefined" && ("interestForElement" in HTMLButtonElement.prototype);
+  const supportsAnchorPos = typeof CSS !== "undefined" && typeof CSS.supports === "function"
+    && CSS.supports("position-area: block-start") && CSS.supports("anchor-name: --a");
+
+  let supportsHintPopover = false;
+  if (supportsPopover) {
+    try {
+      const probe = document.createElement("div");
+      probe.popover = "hint";
+      supportsHintPopover = probe.popover === "hint";
+    } catch (e) {
+      supportsHintPopover = false;
+    }
+  }
+
+  let activeTip = null;
+  let activeTrigger = null;
+  let openTimer = null;
+  let closeTimer = null;
+
+  function clearTimers() {
+    if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+  }
+
+  function findTriggerForTip(tipEl) {
+    if (!tipEl || !tipEl.id) return null;
+    const escapedId = (typeof CSS !== "undefined" && CSS.escape) ? CSS.escape(tipEl.id) : tipEl.id;
+    return document.querySelector(`.iot-status-trigger[interestfor="${escapedId}"]`);
+  }
+
+  function positionTipFallback(trigger, tipEl) {
+    if (!trigger || !tipEl) return;
+    tipEl.classList.add("is-js-positioned");
+    const rect = trigger.getBoundingClientRect();
+    const tipRect = tipEl.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+    const gap = 8;
+    const margin = 12;
+
+    const tipW = tipRect.width || 240;
+    const tipH = tipRect.height || 100;
+
+    let top = rect.top - tipH - gap;
+    if (top < margin) {
+      top = Math.min(vh - tipH - margin, rect.bottom + gap);
+    }
+    let left = rect.left + (rect.width / 2) - (tipW / 2);
+    left = Math.max(margin, Math.min(left, vw - tipW - margin));
+
+    tipEl.style.top = `${Math.round(top)}px`;
+    tipEl.style.left = `${Math.round(left)}px`;
+  }
+
+  function showTip(trigger, tipEl) {
+    if (!trigger || !tipEl) return;
+    if (activeTip && activeTip !== tipEl) {
+      hideTip(activeTip);
+    }
+    activeTip = tipEl;
+    activeTrigger = trigger;
+    trigger.classList.add("interest-source");
+    tipEl.classList.add("interest-target");
+
+    if (supportsPopover) {
+      if (!supportsHintPopover && tipEl.getAttribute("popover") === "hint") {
+        tipEl.popover = "auto";
+      }
+      try {
+        if (!tipEl.matches(":popover-open")) {
+          tipEl.showPopover();
+        }
+      } catch (e) {
+        tipEl.classList.add("is-open");
+      }
+    } else {
+      tipEl.classList.add("is-open");
+      trigger.setAttribute("aria-expanded", "true");
+    }
+
+    if (!supportsAnchorPos) {
+      requestAnimationFrame(() => positionTipFallback(trigger, tipEl));
+    }
+  }
+
+  function hideTip(tipEl) {
+    if (!tipEl) return;
+    const trigger = findTriggerForTip(tipEl) || (activeTip === tipEl ? activeTrigger : null);
+    if (trigger) trigger.classList.remove("interest-source");
+    tipEl.classList.remove("interest-target", "is-open");
+
+    if (supportsPopover) {
+      try {
+        if (tipEl.matches(":popover-open")) {
+          tipEl.hidePopover();
+        }
+      } catch (e) {}
+    } else if (trigger) {
+      trigger.setAttribute("aria-expanded", "false");
+    }
+
+    if (activeTip === tipEl) {
+      activeTip = null;
+      activeTrigger = null;
+    }
+  }
+
+  // Capturing beforetoggle: degrade popover="hint" to "auto" when unsupported (for click toggletip)
+  if (supportsPopover && !supportsHintPopover) {
+    document.addEventListener("beforetoggle", (ev) => {
+      const target = ev.target;
+      if (!target || !target.classList || !target.classList.contains("iot-tooltip-popover")) return;
+      if (ev.newState === "open" && target.getAttribute("popover") === "hint") {
+        target.popover = "auto";
+      }
+    }, true);
+  }
+
+  // Capturing toggle: keep aria-expanded in sync and position fallback when anchor positioning is absent
+  if (supportsPopover) {
+    document.addEventListener("toggle", (ev) => {
+      const target = ev.target;
+      if (!target || !target.classList || !target.classList.contains("iot-tooltip-popover")) return;
+      const isOpen = ev.newState === "open";
+      const trigger = findTriggerForTip(target);
+      if (trigger) {
+        trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        trigger.classList.toggle("interest-source", isOpen);
+      }
+      target.classList.toggle("interest-target", isOpen);
+      if (isOpen) {
+        activeTip = target;
+        activeTrigger = trigger;
+        if (!supportsAnchorPos && trigger) {
+          requestAnimationFrame(() => positionTipFallback(trigger, target));
+        }
+      } else if (activeTip === target) {
+        activeTip = null;
+        activeTrigger = null;
+      }
+    }, true);
+  }
+
+  // Hover & focus fallback when native interestfor is not supported
+  if (!supportsInterest) {
+    document.addEventListener("pointerover", (ev) => {
+      const trigger = ev.target && ev.target.closest ? ev.target.closest(".iot-status-trigger[interestfor]") : null;
+      if (trigger) {
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        const tipEl = document.getElementById(trigger.getAttribute("interestfor"));
+        if (!tipEl) return;
+        if (activeTip === tipEl) return;
+        if (openTimer) clearTimeout(openTimer);
+        const delay = activeTip ? 0 : 120;
+        openTimer = setTimeout(() => {
+          openTimer = null;
+          showTip(trigger, tipEl);
+        }, delay);
+        return;
+      }
+      const inTip = ev.target && ev.target.closest ? ev.target.closest(".iot-tooltip-popover") : null;
+      if (inTip && inTip === activeTip && closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    });
+
+    document.addEventListener("pointerout", (ev) => {
+      const fromTrigger = ev.target && ev.target.closest ? ev.target.closest(".iot-status-trigger[interestfor]") : null;
+      const fromTip = ev.target && ev.target.closest ? ev.target.closest(".iot-tooltip-popover") : null;
+      if (!fromTrigger && !fromTip) return;
+
+      const toEl = ev.relatedTarget;
+      if (fromTrigger && toEl && fromTrigger.contains(toEl)) return;
+      if (fromTip && toEl && fromTip.contains(toEl)) return;
+
+      const tipId = fromTrigger ? fromTrigger.getAttribute("interestfor") : (fromTip ? fromTip.id : "");
+      const tipEl = tipId ? document.getElementById(tipId) : null;
+      if (!tipEl) return;
+
+      if (toEl && tipEl.contains(toEl)) return;
+      const trigger = fromTrigger || findTriggerForTip(tipEl);
+      if (trigger && toEl && trigger.contains(toEl)) return;
+
+      if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+      if (closeTimer) clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => {
+        closeTimer = null;
+        if (activeTip === tipEl) hideTip(tipEl);
+      }, 150);
+    });
+
+    document.addEventListener("focusin", (ev) => {
+      const trigger = ev.target && ev.target.closest ? ev.target.closest(".iot-status-trigger[interestfor]") : null;
+      if (!trigger) return;
+      clearTimers();
+      const tipEl = document.getElementById(trigger.getAttribute("interestfor"));
+      if (tipEl) showTip(trigger, tipEl);
+    });
+
+    document.addEventListener("focusout", (ev) => {
+      const trigger = ev.target && ev.target.closest ? ev.target.closest(".iot-status-trigger[interestfor]") : null;
+      if (!trigger) return;
+      const tipEl = document.getElementById(trigger.getAttribute("interestfor"));
+      if (!tipEl) return;
+      const nextFocus = ev.relatedTarget;
+      if (nextFocus && (trigger.contains(nextFocus) || tipEl.contains(nextFocus))) return;
+      if (activeTip === tipEl) hideTip(tipEl);
+    });
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && activeTip) {
+        clearTimers();
+        hideTip(activeTip);
+      }
+    });
+  }
+
+  // Click fallback for ancient browsers without native popovertarget
+  if (!supportsPopover) {
+    document.addEventListener("click", (ev) => {
+      const trigger = ev.target && ev.target.closest ? ev.target.closest(".iot-status-trigger[interestfor]") : null;
+      if (trigger) {
+        const tipEl = document.getElementById(trigger.getAttribute("interestfor"));
+        if (tipEl) showTip(trigger, tipEl);
+        return;
+      }
+      if (activeTip && (!ev.target || !ev.target.closest || !ev.target.closest(".iot-tooltip-popover"))) {
+        hideTip(activeTip);
+      }
+    });
+  }
+
+  // Close JS-positioned fallback tooltip on scroll/resize so it never floats detached
+  if (!supportsAnchorPos) {
+    window.addEventListener("scroll", () => {
+      if (activeTip) {
+        clearTimers();
+        hideTip(activeTip);
+      }
+    }, true);
+    window.addEventListener("resize", () => {
+      if (activeTip && activeTrigger) {
+        positionTipFallback(activeTrigger, activeTip);
+      }
+    });
+  }
 }
 
 async function fetchCmsIotStatusesOnDemand(idsList, forceRefresh = true) {
