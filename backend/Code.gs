@@ -43,10 +43,10 @@ function callSupabaseRpcFromGas(payloadObj) {
 function forwardHeartbeatsBatchToSupabase(items) {
   if (!Array.isArray(items) || items.length === 0) return 0;
   try {
-    var batch = items.slice(0, 30);
+    var maxItems = items.slice(0, 240);
     var reqs = [];
-    for (var i = 0; i < batch.length; i++) {
-      var it = batch[i];
+    for (var i = 0; i < maxItems.length; i++) {
+      var it = maxItems[i];
       if (!it || !it.mac || isPlaceholderMac(it.mac)) continue;
       reqs.push({
         url: SUPABASE_RPC_URL,
@@ -68,8 +68,9 @@ function forwardHeartbeatsBatchToSupabase(items) {
         })
       });
     }
-    if (reqs.length > 0) {
-      UrlFetchApp.fetchAll(reqs);
+    var CHUNK_SIZE = 30;
+    for (var c = 0; c < reqs.length; c += CHUNK_SIZE) {
+      UrlFetchApp.fetchAll(reqs.slice(c, c + CHUNK_SIZE));
     }
     return reqs.length;
   } catch (e) {
@@ -1202,6 +1203,17 @@ function doPost(e) {
   try {
     var params = extractRequestParams(e);
     var action = params.action ? String(params.action).trim() : "";
+    // Tương thích ngược với bộ cài kho LAN bản cũ gửi {sheet_name, sheet_type, anydesk_id, mac} không có trường action
+    if (!action && params.mac && (params.anydesk_id || params.sheet_name || params.sheet_type)) {
+      action = "register_device";
+      if (!params.project && params.sheet_name) {
+        var legacySheet = String(params.sheet_name).trim();
+        params.project = (legacySheet === "Android Mới") ? "Kho thiết bị" : legacySheet;
+      }
+      if (!params.software && String(params.sheet_name || "").trim() === "Android Mới") {
+        params.software = "Radio 3.6 (Test)";
+      }
+    }
     var result = routeAction(action, params);
     return jsonResponse(result);
   } catch (error) {
@@ -1819,6 +1831,18 @@ function flushCachedHeartbeatsToSheet(options) {
             project: eUpsert.project
           });
         }
+        var finalEMac = (eUpsert && eUpsert.mac) ? eUpsert.mac : eHb.mac;
+        if (finalEMac && !isPlaceholderMac(finalEMac)) {
+          supabaseForwardQueue.push({
+            mac: finalEMac,
+            anydesk_id: (eUpsert && eUpsert.anydesk_id) ? eUpsert.anydesk_id : (eHb.anydesk_id || ""),
+            software: (eUpsert && eUpsert.software) ? eUpsert.software : (eHb.software || "Radio 3.6"),
+            mac_ics: (eUpsert && eUpsert.mac_ics) ? eUpsert.mac_ics : (eHb.mac_ics || ""),
+            app_version: eHb.app_version || "",
+            storage_mb: eHb.storage_mb || "",
+            current_task: eHb.current_task || ""
+          });
+        }
         matchedNewBoxOrSoft = true;
       } catch (e) {}
     }
@@ -2298,12 +2322,13 @@ function handleRegisterDevice(params) {
       Logger.log("syncProjectSheets error in register_device: " + syncErr.message);
     }
 
-    // Chuyển tiếp đăng ký từ Box APK cũ (không có admin auth) sang Supabase Cloud
+    // Chuyển tiếp đăng ký từ Box APK cũ hoặc bộ cài kho LAN (cả có/không có admin auth) sang Supabase Cloud
     // và lấy lại project + iot_id thực tế từ Supabase để đẩy Sheet ngoài chính xác!
     var supaSyncRes = null;
-    if (!isAdmin && upsertRes.mac && !isPlaceholderMac(upsertRes.mac)) {
+    var shouldForwardToSupabase = !params.skip_supabase_forward && upsertRes.mac && (isAdmin || !isPlaceholderMac(upsertRes.mac));
+    if (shouldForwardToSupabase) {
       try {
-        supaSyncRes = callSupabaseRpcFromGas({
+        var supaRegPayload = {
           action: "register_device",
           mac: upsertRes.mac,
           anydesk_id: upsertRes.anydesk_id || anydeskId,
@@ -2311,7 +2336,20 @@ function handleRegisterDevice(params) {
           mac_ics: upsertRes.mac_ics || "",
           app_version: params.app_version ? String(params.app_version) : "",
           storage_mb: params.storage_mb ? String(params.storage_mb) : ""
-        });
+        };
+        if (isAdmin) {
+          if (params.auth_token) supaRegPayload.auth_token = String(params.auth_token).trim();
+          if (params.legacy_token) supaRegPayload.legacy_token = String(params.legacy_token).trim();
+          if (params.token) supaRegPayload.token = String(params.token).trim();
+          if (upsertRes.project) supaRegPayload.project = upsertRes.project;
+          if (params.iot_id) supaRegPayload.iot_id = String(params.iot_id).trim();
+          if (params.imei_sim) supaRegPayload.imei_sim = String(params.imei_sim).trim();
+          if (params.notes) supaRegPayload.notes = String(params.notes).trim();
+          if (params.qa_date !== undefined && String(params.qa_date).trim() !== "") {
+            supaRegPayload.qa_date = normalizeQaDateValue(params.qa_date);
+          }
+        }
+        supaSyncRes = callSupabaseRpcFromGas(supaRegPayload);
       } catch (supaFwdErr) {
         Logger.log("register_device forward to Supabase warning: " + supaFwdErr.message);
       }
