@@ -128,7 +128,11 @@ let state = {
   pageSize: 100,
   lastDeltaSyncTs: "",
   deltaSupported: true,
-  deltaBusy: false
+  deltaBusy: false,
+  currentUser: null,
+  usersList: [],
+  auditLogs: [],
+  roleDefinitions: null
 };
 
 let searchDebounceTimer = null;
@@ -383,6 +387,178 @@ const EXPECTED_SERVER_HASH = "9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee559715
 const AUTH_STORAGE_KEY = "sgl_cloud_auth_session_v1";
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+// ============================================================================
+// RBAC ROLES & PERMISSIONS CATALOG (3 VAI TRÒ CHUẨN + 11 QUYỀN CHI TIẾT)
+// ============================================================================
+const RBAC_ROLES = {
+  super_admin: {
+    label: "Quản trị tối cao",
+    shortLabel: "Quản trị",
+    permissions: [
+      "devices.view",
+      "devices.anydesk",
+      "devices.print",
+      "devices.edit",
+      "devices.import",
+      "qa.view",
+      "qa.manage",
+      "ota.deploy",
+      "templates.manage",
+      "settings.manage",
+      "users.manage"
+    ]
+  },
+  technician: {
+    label: "Kỹ thuật / Kho / OTA",
+    shortLabel: "Kỹ thuật",
+    permissions: [
+      "devices.view",
+      "devices.anydesk",
+      "devices.print",
+      "devices.edit",
+      "devices.import",
+      "qa.view",
+      "ota.deploy"
+    ]
+  },
+  viewer: {
+    label: "Chỉ xem / Kế toán",
+    shortLabel: "Chỉ xem",
+    permissions: [
+      "devices.view",
+      "qa.view"
+    ]
+  }
+};
+
+const RBAC_PERMISSION_CATALOG = [
+  { key: "devices.view", group: "Thiết bị", label: "Xem Dashboard, lọc, xuất CSV & Check IoT" },
+  { key: "devices.anydesk", group: "Thiết bị", label: "Kết nối AnyDesk & dùng mật khẩu mặc định" },
+  { key: "devices.print", group: "Thiết bị", label: "In tem mã vạch đơn lẻ & hàng loạt" },
+  { key: "devices.edit", group: "Thiết bị", label: "Thêm Box lẻ, sửa AnyDesk/IoT, gán dự án" },
+  { key: "devices.import", group: "Thiết bị", label: "Import dự án cũ & Đẩy Google Sheet ngoài" },
+  { key: "qa.view", group: "QA & Lương", label: "Xem & xuất báo cáo Thống kê QA tháng" },
+  { key: "qa.manage", group: "QA & Lương", label: "Chốt ngược ngày QA & Xóa lượt QA" },
+  { key: "ota.deploy", group: "Triển khai OTA", label: "Xem Tab OTA & Đẩy lệnh OTA xuống Box" },
+  { key: "templates.manage", group: "Triển khai OTA", label: "Xem & soạn/sửa kịch bản hệ thống (Root)" },
+  { key: "settings.manage", group: "Hệ thống", label: "Cấu hình Backend, Sheet, CMS IoT, Tách Sheet" },
+  { key: "users.manage", group: "Hệ thống", label: "Quản lý Tài khoản, Phân quyền & Audit Log" }
+];
+
+function computeEffectivePermissions(role, extraPermissions, revokedPermissions) {
+  const roleDef = RBAC_ROLES[String(role || "").toLowerCase()] || RBAC_ROLES.viewer;
+  const set = new Set(roleDef.permissions || []);
+  if (Array.isArray(extraPermissions)) {
+    extraPermissions.forEach(p => {
+      if (RBAC_PERMISSION_CATALOG.some(item => item.key === p)) set.add(p);
+    });
+  }
+  if (Array.isArray(revokedPermissions)) {
+    revokedPermissions.forEach(p => set.delete(p));
+  }
+  return Array.from(set);
+}
+
+function getCurrentUser() {
+  if (state.currentUser && state.currentUser.username) return state.currentUser;
+  const sess = getStoredAuthSession();
+  return (sess && sess.user) ? sess.user : null;
+}
+
+function hasPermission(perm) {
+  if (!perm) return true;
+  const user = getCurrentUser();
+  if (!user) return false;
+  const perms = Array.isArray(user.permissions)
+    ? user.permissions
+    : computeEffectivePermissions(user.role, user.extra_permissions, user.revoked_permissions);
+  return perms.includes(perm);
+}
+
+function hasAnyPermission(perms) {
+  if (!Array.isArray(perms) || perms.length === 0) return true;
+  return perms.some(p => hasPermission(p));
+}
+
+function canAccessTab(tabId) {
+  switch (tabId) {
+    case "tab-dashboard": return hasPermission("devices.view");
+    case "tab-deploy": return hasPermission("ota.deploy");
+    case "tab-builder": return hasPermission("templates.manage");
+    case "tab-settings": return hasPermission("settings.manage");
+    case "tab-users": return hasPermission("users.manage");
+    default: return true;
+  }
+}
+
+function requirePermission(perm, customMsg) {
+  if (hasPermission(perm)) return true;
+  const permInfo = RBAC_PERMISSION_CATALOG.find(item => item.key === perm);
+  const label = permInfo ? permInfo.label : perm;
+  showToast(customMsg || `⛔ Tài khoản của bạn chưa được cấp quyền: ${label}`, true);
+  return false;
+}
+
+function applyRolePermissionsToUI() {
+  if (typeof document === "undefined") return;
+  const user = getCurrentUser();
+
+  document.querySelectorAll("[data-perm]").forEach(el => {
+    const req = el.getAttribute("data-perm");
+    const allowed = hasPermission(req);
+    el.hidden = !allowed;
+    el.style.display = allowed ? "" : "none";
+  });
+
+  document.querySelectorAll("[data-any-perm]").forEach(el => {
+    const reqList = String(el.getAttribute("data-any-perm") || "").split(",").map(s => s.trim()).filter(Boolean);
+    const allowed = hasAnyPermission(reqList);
+    el.hidden = !allowed;
+    el.style.display = allowed ? "" : "none";
+  });
+
+  const avatarEl = document.getElementById("sidebarUserAvatar");
+  const nameEl = document.getElementById("sidebarUserName");
+  const roleEl = document.getElementById("sidebarUserRole");
+  if (user) {
+    const displayName = user.full_name || user.username || "Người dùng";
+    const initials = displayName.trim().split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase() || "US";
+    const roleMeta = RBAC_ROLES[user.role] || { shortLabel: user.role || "viewer" };
+    const projScope = Array.isArray(user.allowed_projects) && user.allowed_projects.length > 0
+      ? ` · ${user.allowed_projects.length} dự án`
+      : "";
+    if (avatarEl) {
+      avatarEl.textContent = initials;
+      avatarEl.title = `${displayName} (${user.username})`;
+    }
+    if (nameEl) nameEl.textContent = displayName;
+    if (roleEl) roleEl.textContent = `${user.username} • ${roleMeta.shortLabel}${projScope}`;
+  }
+
+  const kpiProjSub = document.getElementById("kpiProjectsSub");
+  if (kpiProjSub) {
+    kpiProjSub.textContent = hasPermission("settings.manage")
+      ? "Bấm tách Sheet tự động"
+      : "Danh sách dự án quản lý";
+  }
+
+  const btnChangePass = document.getElementById("btnOpenChangePassword");
+  if (btnChangePass) {
+    const sess = getStoredAuthSession();
+    const canSelfPwd = !!(sess && sess.mode === "supabase_rbac");
+    btnChangePass.hidden = !canSelfPwd;
+    btnChangePass.style.display = canSelfPwd ? "" : "none";
+  }
+}
+
+function handleProjectsKpiClick() {
+  if (hasPermission("settings.manage")) {
+    syncSheetsOnCloud();
+  } else {
+    toggleProjectComboMenu();
+  }
+}
+
 let syncIntervalId = null;
 let failedLoginAttempts = 0;
 let loginLockUntil = 0;
@@ -479,12 +655,51 @@ function sha256PureJS(ascii) {
 
 function validateAndNormalizeSessionObj(parsed) {
   if (!parsed || typeof parsed !== "object") return null;
+
+  // 1. Phiên RBAC mới qua Supabase (session_token = sgl_sess_...)
+  if (parsed.mode === "supabase_rbac" && typeof parsed.token === "string" && parsed.token.startsWith("sgl_sess_")) {
+    const u = parsed.user && typeof parsed.user === "object" ? parsed.user : null;
+    if (!u || !u.username) return null;
+    const role = RBAC_ROLES[u.role] ? u.role : "viewer";
+    const normUser = {
+      id: u.id || 0,
+      username: String(u.username),
+      full_name: String(u.full_name || u.username),
+      role: role,
+      extra_permissions: Array.isArray(u.extra_permissions) ? u.extra_permissions : [],
+      revoked_permissions: Array.isArray(u.revoked_permissions) ? u.revoked_permissions : [],
+      allowed_projects: Array.isArray(u.allowed_projects) ? u.allowed_projects : [],
+      permissions: computeEffectivePermissions(role, u.extra_permissions, u.revoked_permissions)
+    };
+    return {
+      mode: "supabase_rbac",
+      user: normUser,
+      username: normUser.username,
+      token: parsed.token,
+      legacyToken: parsed.legacyToken || "",
+      expiresAt: parsed.expiresAt || (Date.now() + SEVEN_DAYS_MS)
+    };
+  }
+
+  // 2. Phiên legacy Admin (Google Apps Script fallback hoặc phiên cũ trước nâng cấp)
   const legacyToken = parsed.legacyToken || parsed.hash || "";
   if (!legacyToken) return null;
   const computedVerify = sha256PureJS(`${legacyToken}:${SERVER_PEPPER}`);
   if (computedVerify !== EXPECTED_SERVER_HASH) return null;
+  const legacyAdminUser = {
+    id: 0,
+    username: (typeof parsed.user === "string" ? parsed.user : (parsed.user && parsed.user.username)) || "admin",
+    full_name: "Quản trị viên",
+    role: "super_admin",
+    extra_permissions: [],
+    revoked_permissions: [],
+    allowed_projects: [],
+    permissions: RBAC_ROLES.super_admin.permissions.slice()
+  };
   return {
-    user: parsed.user || "admin",
+    mode: "legacy_admin",
+    user: legacyAdminUser,
+    username: legacyAdminUser.username,
     token: parsed.token || legacyToken,
     legacyToken: legacyToken,
     verifyHash: computedVerify,
@@ -497,7 +712,8 @@ function getStoredAuthSession() {
     const rawSession = sessionStorage.getItem(AUTH_STORAGE_KEY);
     if (rawSession) {
       const norm = validateAndNormalizeSessionObj(JSON.parse(rawSession));
-      if (norm) return norm;
+      if (norm && norm.expiresAt > Date.now()) return norm;
+      sessionStorage.removeItem(AUTH_STORAGE_KEY);
     }
     const rawLocal = localStorage.getItem(AUTH_STORAGE_KEY);
     if (rawLocal) {
@@ -513,6 +729,17 @@ function getStoredAuthSession() {
     // Ignore storage errors
   }
   return null;
+}
+
+function saveStoredAuthSession(tokenObj, remember) {
+  try {
+    sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokenObj));
+    if (remember) {
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokenObj));
+    } else {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    }
+  } catch (e) {}
 }
 
 function isSessionAuthenticated() {
@@ -534,20 +761,51 @@ function decryptDefaultAdPassSync(legacyToken) {
 }
 
 function getDecryptedDefaultAdPass() {
+  if (!hasPermission("devices.anydesk")) return "";
   const sess = getStoredAuthSession();
   if (!sess || !sess.legacyToken) return "";
   return decryptDefaultAdPassSync(sess.legacyToken);
 }
 
+async function syncCurrentUserSession() {
+  const sess = getStoredAuthSession();
+  if (!sess || sess.mode !== "supabase_rbac" || !isUsingSupabaseBackend()) return;
+  try {
+    const res = await apiSupabaseRpc({ action: "verify_auth", auth_token: sess.token });
+    if (res && res.status === "ok" && res.user) {
+      const role = RBAC_ROLES[res.user.role] ? res.user.role : "viewer";
+      res.user.permissions = computeEffectivePermissions(role, res.user.extra_permissions, res.user.revoked_permissions);
+      state.currentUser = res.user;
+      if (hasPermission("devices.anydesk")) {
+        if (res.default_ad_pass) {
+          state.adPass = res.default_ad_pass;
+        }
+      } else {
+        state.adPass = "";
+      }
+      const updated = Object.assign({}, sess, { user: res.user });
+      const hadLocal = !!localStorage.getItem(AUTH_STORAGE_KEY);
+      saveStoredAuthSession(updated, hadLocal);
+      applyRolePermissionsToUI();
+      renderDeviceTable();
+    }
+  } catch (e) {}
+}
+
 function unlockApplication() {
   const sess = getStoredAuthSession();
   if (!sess) {
-    handleLogout("🔒 Vui lòng đăng nhập tài khoản Quản trị viên!");
+    handleLogout("🔒 Vui lòng đăng nhập để sử dụng hệ thống!");
     return;
   }
 
-  if (!state.adPass) {
-    state.adPass = decryptDefaultAdPassSync(sess.legacyToken);
+  state.currentUser = sess.user;
+  if (hasPermission("devices.anydesk")) {
+    if (!state.adPass && sess.legacyToken) {
+      state.adPass = decryptDefaultAdPassSync(sess.legacyToken);
+    }
+  } else {
+    state.adPass = "";
   }
 
   const gate = document.getElementById("loginGate");
@@ -557,18 +815,34 @@ function unlockApplication() {
   if (topbar) topbar.style.display = "flex";
   if (main) main.style.display = "block";
 
-  document.getElementById("txtWebhookUrl").value = state.webhookUrl;
-  document.getElementById("txtSheetUrl").value = state.sheetUrl;
-  document.getElementById("txtDefaultAdPass").value = state.adPass;
+  if (document.getElementById("txtWebhookUrl")) document.getElementById("txtWebhookUrl").value = state.webhookUrl;
+  if (document.getElementById("txtSheetUrl")) document.getElementById("txtSheetUrl").value = state.sheetUrl;
+  if (document.getElementById("txtDefaultAdPass")) {
+    document.getElementById("txtDefaultAdPass").value = hasPermission("settings.manage") ? state.adPass : "";
+  }
   if (document.getElementById("txtPrintServerUrl")) {
     document.getElementById("txtPrintServerUrl").value = state.printServerUrl;
   }
   updateTopBackendButton();
+  applyRolePermissionsToUI();
 
+  // Đảm bảo tab đang kích hoạt phù hợp với quyền hiện tại
+  const activeTabEl = document.querySelector(".tab-panel.active");
+  const activeTabId = activeTabEl ? activeTabEl.id : "tab-dashboard";
+  if (!canAccessTab(activeTabId)) {
+    const firstAllowed = ["tab-dashboard", "tab-deploy", "tab-builder", "tab-settings", "tab-users"].find(canAccessTab);
+    if (firstAllowed) switchTab(firstAllowed);
+  }
+
+  syncCurrentUserSession();
   refreshAllData();
-  autoSyncLocalTunnel();
-  loadExternalSheetConfig();
-  loadCmsIotConfigStatus();
+  if (hasPermission("settings.manage") || hasPermission("devices.print")) {
+    autoSyncLocalTunnel();
+  }
+  if (hasPermission("settings.manage")) {
+    loadExternalSheetConfig();
+    loadCmsIotConfigStatus();
+  }
   if (syncIntervalId) clearInterval(syncIntervalId);
   // Tối ưu băng thông cho Supabase Free (5GB/tháng): đồng bộ đầy đủ 5 phút/lần + delta siêu nhẹ mỗi 4 giây
   const syncPeriodMs = isUsingSupabaseBackend() ? 300000 : 30000;
@@ -597,6 +871,7 @@ async function handleLoginSubmit(event) {
   event.preventDefault();
   const errBox = document.getElementById("loginErrorBox");
   const card = document.getElementById("loginCard");
+  const submitBtn = document.getElementById("btnLoginSubmit");
 
   if (Date.now() < loginLockUntil) {
     const remainSec = Math.ceil((loginLockUntil - Date.now()) / 1000);
@@ -609,6 +884,100 @@ async function handleLoginSubmit(event) {
   const password = (document.getElementById("loginPassword").value || "").trim();
   const remember = document.getElementById("loginRemember").checked;
 
+  // 1. Chế độ RBAC qua Supabase Backend
+  if (isUsingSupabaseBackend()) {
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiSupabaseRpc({
+        action: "login",
+        username,
+        password,
+        remember,
+        user_agent: (typeof navigator !== "undefined" ? navigator.userAgent : "")
+      });
+      if (res && res.status === "ok" && res.session_token && res.user) {
+        failedLoginAttempts = 0;
+        errBox.style.display = "none";
+
+        let legacyToken = "";
+        if (username === "admin") {
+          const candLegacy = await sha256Hex(`${username}:${password}:${AUTH_SALT}`);
+          const candVerify = await sha256Hex(`${candLegacy}:${SERVER_PEPPER}`);
+          if (candVerify === EXPECTED_SERVER_HASH) {
+            legacyToken = candLegacy;
+          }
+        }
+
+        const u = res.user;
+        const role = RBAC_ROLES[u.role] ? u.role : "viewer";
+        u.permissions = computeEffectivePermissions(role, u.extra_permissions, u.revoked_permissions);
+
+        const tokenObj = {
+          mode: "supabase_rbac",
+          user: u,
+          username: u.username,
+          token: res.session_token,
+          legacyToken: legacyToken,
+          expiresAt: res.expires_at ? new Date(res.expires_at).getTime() : (Date.now() + (remember ? SEVEN_DAYS_MS : 24 * 60 * 60 * 1000))
+        };
+        saveStoredAuthSession(tokenObj, remember);
+        state.currentUser = u;
+
+        if (u.permissions.includes("devices.anydesk")) {
+          const serverAdPass = String(res.default_ad_pass || "").trim();
+          if (serverAdPass) {
+            state.adPass = serverAdPass;
+          } else if (legacyToken) {
+            const decrypted = decryptDefaultAdPassSync(legacyToken);
+            state.adPass = localStorage.getItem("sgl_ad_pass") || decrypted;
+            if (decrypted && u.permissions.includes("settings.manage")) {
+              apiSupabaseRpc({
+                action: "save_system_settings",
+                auth_token: res.session_token,
+                default_ad_pass: state.adPass
+              }).catch(() => {});
+            }
+          }
+        } else {
+          state.adPass = "";
+        }
+
+        document.getElementById("loginPassword").value = "";
+        const roleLabel = (RBAC_ROLES[u.role] && RBAC_ROLES[u.role].shortLabel) || u.role;
+        showToast(`🔓 Xin chào ${u.full_name || u.username} (${roleLabel})!`);
+        unlockApplication();
+        return;
+      }
+
+      if (res && res.code === "ACCOUNT_DISABLED") {
+        errBox.textContent = `🚫 ${res.message || "Tài khoản đã bị khóa."}`;
+        errBox.style.display = "block";
+        return;
+      }
+
+      failedLoginAttempts++;
+      card.classList.remove("shake");
+      void card.offsetWidth;
+      card.classList.add("shake");
+      if (failedLoginAttempts >= 5) {
+        loginLockUntil = Date.now() + 30000;
+        failedLoginAttempts = 0;
+        errBox.textContent = "🚫 Nhập sai 5 lần liên tiếp! Tạm khóa đăng nhập trong 30 giây.";
+      } else {
+        errBox.textContent = `❌ ${(res && res.message) || "Sai tài khoản hoặc mật khẩu!"} (Còn ${5 - failedLoginAttempts} lần thử)`;
+      }
+      errBox.style.display = "block";
+      return;
+    } catch (err) {
+      errBox.textContent = `⚠️ Không thể kết nối máy chủ xác thực: ${err.message}`;
+      errBox.style.display = "block";
+      return;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  // 2. Fallback xác thực Admin cục bộ khi dùng Google Sheet thuần
   const legacyToken = await sha256Hex(`${username}:${password}:${AUTH_SALT}`);
   const v2Token = await sha256Hex(`${username}:${password}:${AUTH_SALT_V2}`);
   const verifyHash = await sha256Hex(`${legacyToken}:${SERVER_PEPPER}`);
@@ -617,23 +986,29 @@ async function handleLoginSubmit(event) {
     failedLoginAttempts = 0;
     errBox.style.display = "none";
     const tokenObj = {
-      user: "admin",
+      mode: "legacy_admin",
+      user: {
+        id: 0,
+        username: "admin",
+        full_name: "Quản trị viên",
+        role: "super_admin",
+        extra_permissions: [],
+        revoked_permissions: [],
+        allowed_projects: [],
+        permissions: RBAC_ROLES.super_admin.permissions.slice()
+      },
+      username: "admin",
       token: v2Token,
       legacyToken: legacyToken,
       verifyHash: verifyHash,
       expiresAt: Date.now() + SEVEN_DAYS_MS
     };
-    sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokenObj));
-    if (remember) {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokenObj));
-    } else {
-      localStorage.removeItem(AUTH_STORAGE_KEY);
-    }
+    saveStoredAuthSession(tokenObj, remember);
+    state.currentUser = tokenObj.user;
 
     state.adPass = localStorage.getItem("sgl_ad_pass") || decryptDefaultAdPassSync(legacyToken);
     document.getElementById("loginPassword").value = "";
 
-    // Tự động nâng cấp & khóa cứng Token V2 trên Google Apps Script PropertiesService
     apiPost({ action: "bind_v2_auth", auth_token: v2Token, legacy_token: legacyToken }).catch(() => {});
 
     showToast("🔓 Đăng nhập thành công! Chào mừng Quản trị viên.");
@@ -670,21 +1045,44 @@ function togglePasswordVisibility() {
 }
 
 function handleLogout(customMsg) {
+  const prevSess = getStoredAuthSession();
+  if (prevSess && prevSess.mode === "supabase_rbac" && prevSess.token && isUsingSupabaseBackend()) {
+    try {
+      fetch(state.webhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "apikey": state.supabaseKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY
+        },
+        body: JSON.stringify({ payload: { action: "logout", auth_token: prevSess.token } })
+      }).catch(() => {});
+    } catch (e) {}
+  }
+
   sessionStorage.removeItem(AUTH_STORAGE_KEY);
   localStorage.removeItem(AUTH_STORAGE_KEY);
   localStorage.removeItem("sgl_ad_pass");
+  state.currentUser = null;
+  state.usersList = [];
+  state.auditLogs = [];
   state.adPass = "";
   state.devices = [];
+  state.qaLogs = [];
+  state.qaLogsLoaded = false;
   if (syncIntervalId) {
     clearInterval(syncIntervalId);
     syncIntervalId = null;
   }
+  if (deltaIntervalId) {
+    clearInterval(deltaIntervalId);
+    deltaIntervalId = null;
+  }
   const adPassInput = document.getElementById("txtDefaultAdPass");
   if (adPassInput) adPassInput.value = "";
-  document.getElementById("appTopbar").style.display = "none";
-  document.getElementById("appMain").style.display = "none";
-  document.getElementById("loginGate").style.display = "flex";
-  document.getElementById("loginPassword").value = "";
+  if (document.getElementById("appTopbar")) document.getElementById("appTopbar").style.display = "none";
+  if (document.getElementById("appMain")) document.getElementById("appMain").style.display = "none";
+  if (document.getElementById("loginGate")) document.getElementById("loginGate").style.display = "flex";
+  if (document.getElementById("loginPassword")) document.getElementById("loginPassword").value = "";
   showToast(typeof customMsg === "string" && customMsg ? customMsg : "🔒 Đã đăng xuất khỏi hệ thống an toàn.");
 }
 
@@ -803,7 +1201,15 @@ async function apiGasGet(params, options = {}) {
     clearTimeout(timerId);
   }
   const rawText = await resp.text();
-  return parseApiJsonResponse(rawText, resp.status);
+  const data = parseApiJsonResponse(rawText, resp.status);
+  if (data && data.code === "UNAUTHORIZED") {
+    handleLogout("🔒 Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại!");
+    throw new Error(data.message || "UNAUTHORIZED");
+  }
+  if (data && data.code === "FORBIDDEN") {
+    showToast(`⛔ ${data.message || "Bạn không có quyền thực hiện thao tác này."}`, true);
+  }
+  return data;
 }
 
 async function apiGasPost(payload, options = {}) {
@@ -833,7 +1239,15 @@ async function apiGasPost(payload, options = {}) {
     clearTimeout(timerId);
   }
   const rawText = await resp.text();
-  return parseApiJsonResponse(rawText, resp.status);
+  const data = parseApiJsonResponse(rawText, resp.status);
+  if (data && data.code === "UNAUTHORIZED") {
+    handleLogout("🔒 Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại!");
+    throw new Error(data.message || "UNAUTHORIZED");
+  }
+  if (data && data.code === "FORBIDDEN") {
+    showToast(`⛔ ${data.message || "Bạn không có quyền thực hiện thao tác này."}`, true);
+  }
+  return data;
 }
 
 async function apiSupabaseRpc(bodyObj, options = {}) {
@@ -858,9 +1272,12 @@ async function apiSupabaseRpc(bodyObj, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
-  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth") {
-    handleLogout("🔒 Từ chối truy cập: Vui lòng đăng nhập lại tài khoản Quản trị viên!");
+  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth" && bodyObj.action !== "login") {
+    handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
+  }
+  if (data && data.code === "FORBIDDEN") {
+    showToast(`⛔ ${data.message || "Bạn không có quyền thực hiện chức năng này."}`, true);
   }
   return data;
 }
@@ -900,8 +1317,11 @@ async function apiGet(params, options = {}) {
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
   if (data && data.code === "UNAUTHORIZED") {
-    handleLogout("🔒 Từ chối truy cập: Vui lòng đăng nhập lại tài khoản Quản trị viên!");
+    handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
+  }
+  if (data && data.code === "FORBIDDEN") {
+    showToast(`⛔ ${data.message || "Bạn không có quyền thực hiện chức năng này."}`, true);
   }
   return data;
 }
@@ -939,9 +1359,12 @@ async function apiPost(payload, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
-  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth") {
-    handleLogout("🔒 Từ chối truy cập: Vui lòng đăng nhập lại tài khoản Quản trị viên!");
+  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth" && bodyObj.action !== "login") {
+    handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
+  }
+  if (data && data.code === "FORBIDDEN") {
+    showToast(`⛔ ${data.message || "Bạn không có quyền thực hiện chức năng này."}`, true);
   }
   return data;
 }
@@ -1122,9 +1545,17 @@ const TAB_META = {
     title: "Cấu Hình Hệ Thống & Đồng Bộ Cloud",
     subtitle: "Quản lý kết nối Supabase Webhook, AnyDesk, máy in xưởng Cloudflare Tunnel, Google Sheet ngoài & SaigonIoT CMS",
   },
+  "tab-users": {
+    title: "Quản Lý Tài Khoản & Phân Quyền",
+    subtitle: "Cấp tài khoản nhân viên, tùy chỉnh quyền chi tiết, giới hạn dự án & theo dõi nhật ký thao tác hệ thống",
+  },
 };
 
 function switchTab(tabId) {
+  if (!canAccessTab(tabId)) {
+    showToast("⛔ Tài khoản của bạn chưa được cấp quyền truy cập mục này!", true);
+    return;
+  }
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
   document.querySelectorAll(".nav-tab").forEach(b => b.classList.remove("active"));
 
@@ -1145,6 +1576,8 @@ function switchTab(tabId) {
   if (tabId === "tab-deploy") {
     syncSelectedMacsToDeployBox();
     loadTasksQueue();
+  } else if (tabId === "tab-users") {
+    refreshUsersAndAuditTab();
   }
 }
 
@@ -1154,13 +1587,15 @@ function switchTab(tabId) {
 async function refreshAllData() {
   const mySeq = ++state.refreshSeq;
   const lblSync = document.getElementById("lblLastSync");
-  lblSync.textContent = "⏳ Đang đồng bộ...";
+  if (lblSync) lblSync.textContent = "⏳ Đang đồng bộ...";
 
   try {
+    const canQaView = hasPermission("qa.view");
+    const canFetchTpl = hasAnyPermission(["ota.deploy", "templates.manage", "devices.print", "devices.view"]);
     const [devRes, tplRes, qaRes] = await Promise.all([
       apiGet({ action: "get_devices" }),
-      apiGet({ action: "get_templates" }),
-      apiGet({ action: "get_qa_logs" }).catch(() => null)
+      canFetchTpl ? apiGet({ action: "get_templates" }).catch(() => null) : Promise.resolve(null),
+      canQaView ? apiGet({ action: "get_qa_logs" }).catch(() => null) : Promise.resolve(null)
     ]);
 
     // Bỏ qua phản hồi cũ nếu trong lúc chờ đã có thao tác thêm/sửa Box hoặc lần đồng bộ mới hơn
@@ -1612,7 +2047,7 @@ function selectProjectFromCombo(projName) {
   setProjectFilter(projName);
 }
 
-if (typeof document !== "undefined") {
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
   document.addEventListener("click", (e) => {
     const combo = document.getElementById("projectCombobox");
     if (combo && !combo.contains(e.target)) {
@@ -1844,6 +2279,10 @@ function renderDeviceTable() {
   const icPrint = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/><rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/></svg>`;
   const icClock = `<svg width="10.5" height="10.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><polyline points="12 7 12 12 15 14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 
+  const canEdit = hasPermission("devices.edit");
+  const canAnydesk = hasPermission("devices.anydesk");
+  const canPrint = hasPermission("devices.print");
+
   let html = "";
   pageItems.forEach((d, pageOffset) => {
     const idx = startIdx + pageOffset;
@@ -1872,6 +2311,12 @@ function renderDeviceTable() {
     const isPendingMac = isPlaceholderMac(mac);
     const isErrProj = isErrorStyleProject(proj);
     const isRecent = getDeviceRecentRank(d, state.sessionRecentOrder, normalizeMacKey(mac), normalizeAnydeskKey(adId)) > 0;
+
+    const rowActionBtns = [
+      canAnydesk ? `<button type="button" class="btn btn-primary btn-sm" onclick="connectAnyDesk('${safeAd}')" title="Mở AnyDesk &amp; tự nạp mật khẩu">${icMonitor}<span>AnyDesk</span></button>` : "",
+      canEdit ? `<button type="button" class="btn btn-outline btn-sm" onclick="quickAssignSingle('${safeMac}')" title="Đổi dự án">${icFolder}<span class="act-proj-label">Dự án</span></button>` : "",
+      canPrint ? `<button type="button" class="btn btn-success btn-sm" onclick="printDeviceLabel('${safeAd}', '${safeIot}')" title="In tem dán vỏ Box (AiYin D11S)">${icPrint}<span>In Tem</span></button>` : ""
+    ].filter(Boolean).join("");
 
     html += `
       <tr class="${isChecked ? 'selected-row' : ''} ${isRecent ? 'newly-added-row' : ''}">
@@ -1904,8 +2349,8 @@ function renderDeviceTable() {
               ${iotId !== "-"
                 ? `<span class="copy-chip cell-trunc" style="color:var(--accent-cyan-text); font-weight:700;" onclick="copyText('${safeIot}', 'Đã chép Mã IoT: ${safeIot}')" title="Bấm để sao chép Mã IoT: ${safeIot}">${safeIot}</span>
                    <button type="button" class="iot-mini-btn" onclick="checkSingleIotStatus('${safeIot}')" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn" aria-label="Check IoT ${safeIot}">${icCheckIot}</button>
-                   <button type="button" class="iot-mini-btn" onclick="openEditIotModal('${safeMac}', '${safeAd}', '${escapeHtml(d.iot_id || '')}')" title="Sửa AnyDesk &amp; Mã IoT" aria-label="Sửa IoT ${safeIot}">${icEdit}</button>`
-                : `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" onclick="openEditIotModal('${safeMac}', '${safeAd}', '')" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>`
+                   ${canEdit ? `<button type="button" class="iot-mini-btn" onclick="openEditIotModal('${safeMac}', '${safeAd}', '${escapeHtml(d.iot_id || '')}')" title="Sửa AnyDesk &amp; Mã IoT" aria-label="Sửa IoT ${safeIot}">${icEdit}</button>` : ""}`
+                : (canEdit ? `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" onclick="openEditIotModal('${safeMac}', '${safeAd}', '')" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>` : `<span class="cell-sub">—</span>`)
               }
             </div>
             ${iotId !== "-" ? renderInlineIotBadge(iotId, idx) : ""}
@@ -1934,15 +2379,7 @@ function renderDeviceTable() {
         </td>
         <td>
           <div class="row-actions-group">
-            <button type="button" class="btn btn-primary btn-sm" onclick="connectAnyDesk('${safeAd}')" title="Mở AnyDesk &amp; tự nạp mật khẩu ${state.adPass}">
-              ${icMonitor}<span>AnyDesk</span>
-            </button>
-            <button type="button" class="btn btn-outline btn-sm" onclick="quickAssignSingle('${safeMac}')" title="Đổi dự án">
-              ${icFolder}<span class="act-proj-label">Dự án</span>
-            </button>
-            <button type="button" class="btn btn-success btn-sm" onclick="printDeviceLabel('${safeAd}', '${safeIot}')" title="In tem dán vỏ Box (AiYin D11S)">
-              ${icPrint}<span>In Tem</span>
-            </button>
+            ${rowActionBtns || `<span class="badge badge-soft">Chỉ xem</span>`}
           </div>
         </td>
       </tr>
@@ -2027,6 +2464,7 @@ async function copyText(text, msg) {
 // ANYDESK LAUNCHER (LOCAL HELPER + URI FALLBACK)
 // ============================================================================
 async function connectAnyDesk(adId) {
+  if (!requirePermission("devices.anydesk")) return;
   if (!adId || adId === "Chưa có") {
     showToast("Thiết bị này chưa có mã AnyDesk ID!", true);
     return;
@@ -2085,6 +2523,7 @@ async function connectAnyDesk(adId) {
 // ASSIGN PROJECT MODAL
 // ============================================================================
 function openAssignProjectModal() {
+  if (!requirePermission("devices.edit")) return;
   if (state.selectedMacs.size === 0) {
     showToast("Vui lòng tick chọn ít nhất 1 thiết bị trong bảng!", true);
     return;
@@ -2094,6 +2533,7 @@ function openAssignProjectModal() {
 }
 
 function quickAssignSingle(mac) {
+  if (!requirePermission("devices.edit")) return;
   state.selectedMacs.clear();
   state.selectedMacs.add(mac);
   updateSelectedCounter();
@@ -2110,6 +2550,7 @@ function closeModal(modalId) {
 }
 
 async function confirmAssignProject() {
+  if (!requirePermission("devices.edit")) return;
   const projName = (document.getElementById("txtModalProjectName").value || "").trim();
   const software = document.getElementById("selModalSoftware").value;
   if (!projName) {
@@ -2184,6 +2625,7 @@ async function confirmAssignProject() {
 // EDIT ANYDESK & IOT ID MODAL
 // ============================================================================
 function openEditIotModal(mac, anydeskId, currentIot) {
+  if (!requirePermission("devices.edit")) return;
   const cleanAd = String(anydeskId || "").trim();
   const cleanMac = String(mac || "").trim();
   const cleanIot = (currentIot && currentIot !== "-") ? String(currentIot).trim() : "";
@@ -2213,6 +2655,7 @@ function openEditIotModal(mac, anydeskId, currentIot) {
 }
 
 async function confirmSaveEditIot() {
+  if (!requirePermission("devices.edit")) return;
   const mac = (document.getElementById("hidEditIotMac").value || "").trim();
   const oldAnydeskId = (document.getElementById("hidEditIotOldAnydesk").value || "").trim();
   const newAnydeskId = (document.getElementById("txtEditAnydeskValue").value || "").replace(/[\s\-]/g, "").trim();
@@ -2395,6 +2838,7 @@ function setAddDeviceSavingState(isSaving, buttonText) {
 }
 
 function openAddDeviceModal() {
+  if (!requirePermission("devices.edit")) return;
   if (state.isAddingDevice) return;
   document.getElementById("txtAddMac").value = "";
   document.getElementById("txtAddAnydesk").value = "";
@@ -2521,6 +2965,7 @@ function handleAddDeviceSubmit(event) {
 }
 
 async function confirmAddDevice() {
+  if (!requirePermission("devices.edit")) return;
   if (state.isAddingDevice) return;
 
   const adInput = document.getElementById("txtAddAnydesk");
@@ -2736,12 +3181,14 @@ async function confirmAddDevice() {
 }
 
 function openBulkImportOldProjectModal() {
+  if (!requirePermission("devices.import")) return;
   document.getElementById("txtBulkOldProjectName").value = "";
   document.getElementById("txtBulkOldAnydeskList").value = "";
   document.getElementById("modalBulkImportOldProject").classList.add("open");
 }
 
 async function confirmBulkImportOldProject() {
+  if (!requirePermission("devices.import")) return;
   const projName = document.getElementById("txtBulkOldProjectName").value.trim();
   const defaultSoft = document.getElementById("selBulkOldSoftware").value;
   const rawText = document.getElementById("txtBulkOldAnydeskList").value || "";
@@ -2833,6 +3280,7 @@ async function confirmBulkImportOldProject() {
 // REMOTE DEPLOYMENT (STAGE 2) & TASKS QUEUE
 // ============================================================================
 function openQuickDeployModal() {
+  if (!requirePermission("ota.deploy")) return;
   if (state.selectedMacs.size === 0) {
     showToast("Vui lòng tick chọn các thiết bị cần chốt dự án từ xa!", true);
     return;
@@ -2905,6 +3353,7 @@ function onDeployTemplateChange() {
 }
 
 async function executeRemoteDeploy() {
+  if (!requirePermission("ota.deploy")) return;
   const tplName = document.getElementById("selDeployTemplate").value;
   const rawMacs = document.getElementById("txtDeployTargetMacs").value || "";
   const macList = rawMacs.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean);
@@ -3040,6 +3489,7 @@ function addBuilderStep(actionType) {
 }
 
 async function saveCustomTemplate() {
+  if (!requirePermission("templates.manage")) return;
   const name = (document.getElementById("txtBuilderName").value || "").trim();
   const desc = (document.getElementById("txtBuilderDesc").value || "").trim();
   const rawJson = (document.getElementById("txtBuilderJson").value || "").trim();
@@ -3078,6 +3528,7 @@ async function saveCustomTemplate() {
 // CLOUD SHEET SYNC & CSV EXPORT
 // ============================================================================
 async function syncSheetsOnCloud() {
+  if (!requirePermission("settings.manage")) return;
   showToast("⏳ Đang yêu cầu Google Sheet tách các Sheet Dự Án & Sheet Final...");
   try {
     const res = await apiPost({ action: "sync_project_sheets" });
@@ -3132,6 +3583,7 @@ function exportCurrentViewCsv() {
 // REMOTE THERMAL PRINT (AIYIN D11S VIA CLOUDFLARE TUNNEL / LOCALHOST)
 // ============================================================================
 async function printDeviceLabel(anydeskId, iotId) {
+  if (!requirePermission("devices.print")) return false;
   const adClean = String(anydeskId || "").trim();
   if (!adClean || adClean === "Chưa có") {
     showToast("❌ Box chưa có AnyDesk ID để tạo mã vạch in!");
@@ -3264,6 +3716,7 @@ async function printDeviceLabel(anydeskId, iotId) {
 }
 
 async function printSelectedDevices() {
+  if (!requirePermission("devices.print")) return;
   if (!state.selectedMacs || state.selectedMacs.size === 0) {
     showToast("⚠️ Vui lòng tick chọn [X] ít nhất 1 box để in tem!");
     return;
@@ -3303,11 +3756,19 @@ async function printSelectedDevices() {
 // SETTINGS
 // ============================================================================
 function saveSettings() {
+  if (!requirePermission("settings.manage")) return;
   const defaultAdPass = getDecryptedDefaultAdPass();
 
   state.webhookUrl = (document.getElementById("txtWebhookUrl").value || DEFAULT_WEBHOOK_URL).trim();
   state.sheetUrl = (document.getElementById("txtSheetUrl").value || DEFAULT_SHEET_URL).trim();
   state.adPass = (document.getElementById("txtDefaultAdPass").value || defaultAdPass).trim();
+
+  if (isUsingSupabaseBackend() && state.adPass) {
+    apiPost({
+      action: "save_system_settings",
+      default_ad_pass: state.adPass
+    }).catch(() => {});
+  }
 
   const printUrlInput = document.getElementById("txtPrintServerUrl");
   if (printUrlInput) {
@@ -3343,6 +3804,7 @@ function saveSettings() {
 }
 
 function useSupabaseBackend() {
+  if (!requirePermission("settings.manage")) return;
   state.webhookUrl = DEFAULT_SUPABASE_WEBHOOK;
   localStorage.setItem(SB_WEBHOOK_STORAGE_KEY, state.webhookUrl);
   const inp = document.getElementById("txtWebhookUrl");
@@ -3353,6 +3815,7 @@ function useSupabaseBackend() {
 }
 
 function useGoogleSheetBackend() {
+  if (!requirePermission("settings.manage")) return;
   state.webhookUrl = DEFAULT_GAS_WEBHOOK_URL;
   localStorage.setItem(SB_WEBHOOK_STORAGE_KEY, state.webhookUrl);
   const inp = document.getElementById("txtWebhookUrl");
@@ -3363,6 +3826,7 @@ function useGoogleSheetBackend() {
 }
 
 function resetDefaultSettings() {
+  if (!requirePermission("settings.manage")) return;
   localStorage.removeItem(SB_WEBHOOK_STORAGE_KEY);
   localStorage.removeItem("sgl_sheet_url");
   localStorage.removeItem("sgl_ad_pass");
@@ -3508,6 +3972,7 @@ async function loadExternalSheetConfig() {
 }
 
 async function saveExternalSheetConfig() {
+  if (!requirePermission("settings.manage")) return;
   const btn = document.getElementById("btnSaveExtSheet");
   const enabled = !!(document.getElementById("chkExtSheetEnabled") && document.getElementById("chkExtSheetEnabled").checked);
   const sheet_url = (document.getElementById("txtExtSheetUrl").value || "").trim();
@@ -3556,6 +4021,7 @@ async function saveExternalSheetConfig() {
 }
 
 async function pushSelectedToExternalSheet() {
+  if (!requirePermission("devices.import")) return;
   if (!state.selectedMacs || state.selectedMacs.size === 0) {
     showToast("⚠️ Vui lòng tick chọn [X] ít nhất 1 box để đẩy sang Google Sheet ngoài!", true);
     return;
@@ -3620,6 +4086,7 @@ async function loadCmsIotConfigStatus() {
 }
 
 async function saveCmsIotConfig() {
+  if (!requirePermission("settings.manage")) return;
   const u = (document.getElementById("txtCmsIotUser").value || "").trim();
   const p = (document.getElementById("txtCmsIotPass").value || "").trim();
   if (!u || !p) {
@@ -4419,6 +4886,7 @@ function switchQaModalTab(tabName) {
 }
 
 function openQaStatsModal() {
+  if (!requirePermission("qa.view")) return;
   const inp = document.getElementById("inpQaStatsMonth");
   if (inp && !inp.value) {
     inp.value = getCurrentVietnamMonth();
@@ -4508,12 +4976,13 @@ function renderQaStatsModal() {
   }
 
   // Render tab Nhật ký từng lượt QA (QA_Logs)
+  const canQaManage = hasPermission("qa.manage");
   const logsTbody = document.getElementById("qaLogsTableBody");
   if (logsTbody) {
     if (stats.matchedLogs.length === 0) {
       logsTbody.innerHTML = `
         <tr>
-          <td colspan="7" style="text-align:center; padding:22px; color:var(--text-secondary);">
+          <td colspan="8" style="text-align:center; padding:22px; color:var(--text-secondary);">
             Chưa có lượt QA nào trong tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>.
           </td>
         </tr>
@@ -4527,7 +4996,7 @@ function renderQaStatsModal() {
         const roundBadge = (l.qa_round || 1) >= 2
           ? `<span class="badge badge-proj">Lần ${l.qa_round}</span>`
           : `<span class="mono" style="color:var(--text-secondary);">Lần 1</span>`;
-        const delBtn = l.log_id
+        const delBtn = (canQaManage && l.log_id)
           ? `<button type="button" class="btn btn-danger btn-sm" onclick="deleteQaLogEntry('${escapeHtml(l.log_id)}', this)" title="Xóa lượt QA nhập nhầm">🗑️</button>`
           : "";
         return `
@@ -4538,7 +5007,8 @@ function renderQaStatsModal() {
             <td><span class="badge badge-proj">${escapeHtml(l.project || "-")}</span></td>
             <td>${roundBadge}</td>
             <td>${resBadge}</td>
-            <td style="text-align:right;">${delBtn}</td>
+            <td class="mono" style="font-size:11.5px; color:var(--text-secondary);">${escapeHtml(l.performed_by || "-")}</td>
+            ${canQaManage ? `<td style="text-align:right;">${delBtn}</td>` : ""}
           </tr>
         `;
       }).join("");
@@ -4552,7 +5022,8 @@ function renderQaStatsModal() {
     missingSummary.textContent = `🗓️ Dữ liệu cũ chưa có ngày QA (${stats.missingDateTotal} box / ${stats.missingDateProjects.length} dự án)`;
   }
   if (missingDetails) {
-    missingDetails.hidden = stats.missingDateTotal === 0;
+    missingDetails.hidden = !canQaManage || stats.missingDateTotal === 0;
+    missingDetails.style.display = (canQaManage && stats.missingDateTotal > 0) ? "" : "none";
   }
   if (missingList) {
     if (stats.missingDateProjects.length === 0) {
@@ -4579,6 +5050,7 @@ function renderQaStatsModal() {
 }
 
 async function deleteQaLogEntry(logId, btnEl) {
+  if (!requirePermission("qa.manage")) return;
   if (!logId) return;
   if (typeof confirm === "function" && !confirm("Bạn chắc chắn muốn xóa lượt QA này khỏi bảng tính lương tháng?")) {
     return;
@@ -4625,6 +5097,7 @@ function filterTableFromQaStats(projName) {
 }
 
 async function backfillProjectQaDate(projName, btnEl) {
+  if (!requirePermission("qa.manage")) return;
   const inp = document.getElementById("inpQaStatsMonth");
   const monthKey = (inp && /^\d{4}-\d{2}$/.test(inp.value)) ? inp.value : getCurrentVietnamMonth();
   const todayVn = getCurrentVietnamDate();
@@ -4685,6 +5158,7 @@ async function backfillProjectQaDate(projName, btnEl) {
 }
 
 async function syncDashboardSheetOnCloud() {
+  if (!requirePermission("settings.manage")) return;
   const btn = document.getElementById("btnSyncDashboardSheet");
   if (btn) {
     btn.disabled = true;
@@ -4727,7 +5201,7 @@ function exportQaMonthCsv() {
     lines.push(`${idx + 1},"${p.project.replace(/"/g, '""')}","${p.isError ? "Luot loi" : "Luot dat"}",${p.count},${p.uniqueBoxesCount},${p.retestCount}`);
   });
   lines.push("");
-  lines.push("STT,Ngay_QA,Lan_QA,Ket_Qua,Du_An,AnyDesk_ID,Ma_IoT,MAC,Nguon,Ghi_Chu");
+  lines.push("STT,Ngay_QA,Lan_QA,Ket_Qua,Du_An,AnyDesk_ID,Ma_IoT,MAC,Nguon,Nguoi_QA,Ghi_Chu");
   stats.matchedLogs.forEach((l, idx) => {
     const proj = String(l.project || "").trim();
     const isErr = String(l.result || "").toUpperCase() === "ERROR" || isErrorProjectName(proj);
@@ -4741,6 +5215,7 @@ function exportQaMonthCsv() {
       `"${String(l.iot_id || "").replace(/"/g, '""')}"`,
       l.mac || "",
       l.source || "",
+      `"${String(l.performed_by || "").replace(/"/g, '""')}"`,
       `"${String(l.notes || "").replace(/"/g, '""')}"`
     ].join(","));
   });
@@ -4754,4 +5229,532 @@ function exportQaMonthCsv() {
   a.click();
   URL.revokeObjectURL(url);
   showToast(`📥 Đã xuất bảng lương QA tháng ${formatMonthVi(monthKey)} (${stats.totalCount} lượt QA)!`);
+}
+
+
+// ============================================================================
+// RBAC USER MANAGEMENT, PERMISSIONS MATRIX, PASSWORD & AUDIT LOGS
+// ============================================================================
+let auditDebounceTimer = null;
+
+function formatIsoVn(isoStr) {
+  if (!isoStr) return "—";
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return isoStr;
+  return d.toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
+}
+
+function switchUsersSubtab(tabName) {
+  const panels = {
+    list: document.getElementById("usersPanelList"),
+    matrix: document.getElementById("usersPanelMatrix"),
+    audit: document.getElementById("usersPanelAudit")
+  };
+  const btns = {
+    list: document.getElementById("btnUsersSubtabList"),
+    matrix: document.getElementById("btnUsersSubtabMatrix"),
+    audit: document.getElementById("btnUsersSubtabAudit")
+  };
+  Object.keys(panels).forEach(k => {
+    const active = k === tabName;
+    if (panels[k]) panels[k].hidden = !active;
+    if (btns[k]) {
+      btns[k].classList.toggle("active", active);
+      btns[k].setAttribute("aria-selected", String(active));
+    }
+  });
+  if (tabName === "matrix") {
+    renderRbacMatrix();
+  } else if (tabName === "audit") {
+    loadAuditLogs();
+  }
+}
+
+async function refreshUsersAndAuditTab() {
+  if (!hasPermission("users.manage")) return;
+  if (!isUsingSupabaseBackend()) {
+    const tbody = document.getElementById("usersTableBody");
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text-secondary);">Chức năng quản lý nhiều tài khoản chỉ hỗ trợ khi dùng Backend Supabase Cloud.</td></tr>`;
+    }
+    renderRbacMatrix();
+    return;
+  }
+
+  try {
+    const res = await apiPost({ action: "list_users" });
+    if (res && res.status === "ok" && Array.isArray(res.users)) {
+      state.usersList = res.users;
+      if (res.role_definitions) state.roleDefinitions = res.role_definitions;
+      const cntEl = document.getElementById("lblUsersTotalCount");
+      if (cntEl) cntEl.textContent = res.users.length;
+      renderUsersTable();
+      renderRbacMatrix();
+    } else if (res && res.message) {
+      showToast(`❌ Không thể tải danh sách tài khoản: ${res.message}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi tải danh sách tài khoản: ${err.message}`, true);
+  }
+}
+
+function renderUsersTable() {
+  const tbody = document.getElementById("usersTableBody");
+  if (!tbody) return;
+  const search = (document.getElementById("txtUserSearch") ? document.getElementById("txtUserSearch").value : "").trim().toLowerCase();
+  const roleFilter = document.getElementById("selUserRoleFilter") ? document.getElementById("selUserRoleFilter").value : "ALL";
+  const me = getCurrentUser();
+
+  const filtered = (state.usersList || []).filter(u => {
+    if (roleFilter !== "ALL" && u.role !== roleFilter) return false;
+    if (search) {
+      const projStr = Array.isArray(u.allowed_projects) ? u.allowed_projects.join(" ") : "";
+      const hay = `${u.username || ""} ${u.full_name || ""} ${projStr}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:26px; color:var(--text-secondary);">Không có tài khoản nào phù hợp bộ lọc.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(u => {
+    const roleMeta = RBAC_ROLES[u.role] || { shortLabel: u.role };
+    const extra = Array.isArray(u.extra_permissions) ? u.extra_permissions : [];
+    const revoked = Array.isArray(u.revoked_permissions) ? u.revoked_permissions : [];
+    const eff = Array.isArray(u.effective_permissions) ? u.effective_permissions : computeEffectivePermissions(u.role, extra, revoked);
+    const projs = Array.isArray(u.allowed_projects) ? u.allowed_projects : [];
+    const isMe = !!(me && me.username === u.username);
+
+    const permChips = [
+      `<span class="perm-chip-mini mono">${eff.length}/${RBAC_PERMISSION_CATALOG.length} quyền</span>`,
+      ...extra.map(p => `<span class="perm-chip-mini is-extra mono" title="Cấp thêm">+${escapeHtml(p)}</span>`),
+      ...revoked.map(p => `<span class="perm-chip-mini is-revoked mono" title="Thu hồi">-${escapeHtml(p)}</span>`)
+    ].join("");
+
+    const projHtml = projs.length > 0
+      ? projs.map(p => `<span class="badge badge-proj">${escapeHtml(p)}</span>`).join(" ")
+      : `<span class="badge badge-soft">Tất cả dự án</span>`;
+
+    const statusBadge = u.is_active
+      ? `<span class="badge badge-online">Hoạt động</span>`
+      : `<span class="badge badge-offline">Đã khóa</span>`;
+
+    const toggleLabel = u.is_active ? "Khóa" : "Mở khóa";
+    const canDisableOrDelete = !isMe && u.username !== "admin";
+
+    return `
+      <tr>
+        <td>
+          <div class="cell-stack">
+            <strong>${escapeHtml(u.full_name || u.username)} ${isMe ? '<span class="badge badge-proj">Bạn</span>' : ''}</strong>
+            <span class="cell-sub mono">@${escapeHtml(u.username)}</span>
+          </div>
+        </td>
+        <td>
+          <span class="role-pill role-${escapeHtml(u.role)}">${escapeHtml(roleMeta.shortLabel)}</span>
+        </td>
+        <td>
+          <div>${permChips}</div>
+        </td>
+        <td>${projHtml}</td>
+        <td>
+          <div class="cell-stack">
+            <div>${statusBadge} <span class="cell-sub mono">· ${u.active_sessions || 0} phiên</span></div>
+            <span class="cell-sub">${u.last_login_at ? escapeHtml(formatIsoVn(u.last_login_at)) : "Chưa đăng nhập"}</span>
+          </div>
+        </td>
+        <td style="text-align:right;">
+          <div class="row-actions-group" style="justify-content:flex-end;">
+            <button type="button" class="btn btn-outline btn-sm" onclick="openUserFormModal(${u.id})">Sửa quyền</button>
+            <button type="button" class="btn btn-amber btn-sm" onclick="openResetPasswordModal(${u.id}, '${escapeHtml(u.username)}')">Đổi MK</button>
+            ${u.active_sessions > 0 ? `<button type="button" class="btn btn-outline btn-sm" onclick="revokeUserSessions(${u.id}, '${escapeHtml(u.username)}')">Đá phiên</button>` : ""}
+            ${canDisableOrDelete ? `<button type="button" class="btn btn-outline btn-sm" onclick="toggleUserActive(${u.id}, ${!u.is_active}, '${escapeHtml(u.username)}')">${toggleLabel}</button>` : ""}
+            ${canDisableOrDelete ? `<button type="button" class="btn btn-danger btn-sm" onclick="deleteUserAccount(${u.id}, '${escapeHtml(u.username)}')">Xóa</button>` : ""}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderRbacMatrix() {
+  const tbody = document.getElementById("rbacMatrixBody");
+  if (!tbody) return;
+  const roles = ["super_admin", "technician", "viewer"];
+  tbody.innerHTML = RBAC_PERMISSION_CATALOG.map(item => {
+    const cells = roles.map(r => {
+      const ok = (RBAC_ROLES[r] && RBAC_ROLES[r].permissions || []).includes(item.key);
+      return `<td style="text-align:center;">${ok ? '<span class="badge badge-online">✓ Có</span>' : '<span class="cell-sub">—</span>'}</td>`;
+    }).join("");
+    return `
+      <tr>
+        <td>
+          <div class="cell-stack">
+            <span class="badge badge-soft" style="width:fit-content;">${escapeHtml(item.group)}</span>
+            <code class="mono" style="font-size:11.5px;">${escapeHtml(item.key)}</code>
+          </div>
+        </td>
+        <td>${escapeHtml(item.label)}</td>
+        ${cells}
+      </tr>
+    `;
+  }).join("");
+}
+
+function debouncedLoadAuditLogs() {
+  if (auditDebounceTimer) clearTimeout(auditDebounceTimer);
+  auditDebounceTimer = setTimeout(() => loadAuditLogs(), 300);
+}
+
+async function loadAuditLogs() {
+  if (!hasPermission("users.manage") || !isUsingSupabaseBackend()) return;
+  const tbody = document.getElementById("auditLogsTableBody");
+  if (!tbody) return;
+  const actor = (document.getElementById("txtAuditActorFilter") ? document.getElementById("txtAuditActorFilter").value : "").trim();
+  const actionFilter = document.getElementById("selAuditActionFilter") ? document.getElementById("selAuditActionFilter").value : "";
+
+  try {
+    const res = await apiPost({
+      action: "get_audit_logs",
+      actor,
+      action_filter: actionFilter
+    });
+    if (res && res.status === "ok" && Array.isArray(res.logs)) {
+      state.auditLogs = res.logs;
+      if (res.logs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-secondary);">Chưa có nhật ký thao tác nào khớp bộ lọc.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = res.logs.map(l => {
+        const detailsStr = l.details && Object.keys(l.details).length > 0 ? JSON.stringify(l.details) : "—";
+        return `
+          <tr>
+            <td class="mono" style="font-size:11.5px;">${escapeHtml(formatIsoVn(l.created_at))}</td>
+            <td>
+              <div class="cell-stack">
+                <strong class="mono">${escapeHtml(l.actor_username || "system")}</strong>
+                <span class="cell-sub">${escapeHtml(l.actor_role || "")}</span>
+              </div>
+            </td>
+            <td><span class="badge badge-proj mono">${escapeHtml(l.action)}</span></td>
+            <td class="mono" style="font-size:12px;">${escapeHtml(l.target || "—")}</td>
+            <td class="mono" style="font-size:11px; color:var(--text-secondary); max-width:340px; word-break:break-word;">${escapeHtml(detailsStr)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--accent-red-text);">Lỗi tải nhật ký: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function setUserFormFeedback(type, msg) {
+  const fb = document.getElementById("userFormFeedback");
+  if (!fb) return;
+  if (!type) {
+    fb.hidden = true;
+    fb.textContent = "";
+    fb.className = "modal-feedback";
+    return;
+  }
+  fb.hidden = false;
+  fb.className = `modal-feedback is-${type}`;
+  fb.textContent = msg;
+}
+
+function openUserFormModal(userId) {
+  if (!requirePermission("users.manage")) return;
+  const userObj = userId ? (state.usersList || []).find(u => Number(u.id) === Number(userId)) : null;
+
+  document.getElementById("hidUserEditId").value = userObj ? String(userObj.id) : "";
+  document.getElementById("modalUserFormTitle").textContent = userObj
+    ? `Chỉnh Sửa Tài Khoản: @${userObj.username}`
+    : "Tạo Tài Khoản Mới";
+
+  const userInp = document.getElementById("txtUserFormUsername");
+  const nameInp = document.getElementById("txtUserFormFullName");
+  const passRow = document.getElementById("rowUserFormPassword");
+  const passInp = document.getElementById("txtUserFormPassword");
+  const roleSel = document.getElementById("selUserFormRole");
+  const projInp = document.getElementById("txtUserFormProjects");
+  const activeChk = document.getElementById("chkUserFormActive");
+
+  if (userObj) {
+    userInp.value = userObj.username || "";
+    userInp.disabled = true;
+    nameInp.value = userObj.full_name || "";
+    passRow.hidden = true;
+    passInp.required = false;
+    passInp.value = "";
+    roleSel.value = userObj.role || "viewer";
+    projInp.value = Array.isArray(userObj.allowed_projects) ? userObj.allowed_projects.join(", ") : "";
+    activeChk.checked = !!userObj.is_active;
+  } else {
+    userInp.value = "";
+    userInp.disabled = false;
+    nameInp.value = "";
+    passRow.hidden = false;
+    passInp.required = true;
+    passInp.value = "";
+    roleSel.value = "technician";
+    projInp.value = "";
+    activeChk.checked = true;
+  }
+
+  setUserFormFeedback(null, "");
+  renderUserPermOverridesEditor(
+    userObj ? (userObj.extra_permissions || []) : [],
+    userObj ? (userObj.revoked_permissions || []) : []
+  );
+  document.getElementById("modalUserForm").classList.add("open");
+}
+
+function renderUserPermOverridesEditor(presetExtra, presetRevoked) {
+  const grid = document.getElementById("userPermOverridesGrid");
+  if (!grid) return;
+  const role = document.getElementById("selUserFormRole") ? document.getElementById("selUserFormRole").value : "technician";
+  const basePerms = (RBAC_ROLES[role] && RBAC_ROLES[role].permissions) || [];
+
+  let curExtra = Array.isArray(presetExtra) ? presetExtra : null;
+  let curRevoked = Array.isArray(presetRevoked) ? presetRevoked : null;
+  if (!curExtra || !curRevoked) {
+    curExtra = [];
+    curRevoked = [];
+    grid.querySelectorAll("select[data-perm-key]").forEach(sel => {
+      if (sel.value === "grant") curExtra.push(sel.getAttribute("data-perm-key"));
+      if (sel.value === "revoke") curRevoked.push(sel.getAttribute("data-perm-key"));
+    });
+  }
+
+  grid.innerHTML = RBAC_PERMISSION_CATALOG.map(item => {
+    const inBase = basePerms.includes(item.key);
+    let mode = "default";
+    if (curExtra.includes(item.key) && !inBase) mode = "grant";
+    else if (curRevoked.includes(item.key) && inBase) mode = "revoke";
+    const cls = mode === "grant" ? "is-grant" : (mode === "revoke" ? "is-revoke" : "");
+    return `
+      <div class="perm-override-item ${cls}">
+        <div class="perm-override-meta">
+          <div class="perm-override-name">${escapeHtml(item.label)}</div>
+          <div class="perm-override-key mono">${escapeHtml(item.key)} · Vai trò: ${inBase ? "Có" : "Không"}</div>
+        </div>
+        <select class="select-control perm-override-select" data-perm-key="${escapeHtml(item.key)}" data-in-base="${inBase ? "1" : "0"}" onchange="onPermOverrideSelectChange(this)">
+          <option value="default" ${mode === "default" ? "selected" : ""}>Mặc định (${inBase ? "Bật" : "Tắt"})</option>
+          ${!inBase ? `<option value="grant" ${mode === "grant" ? "selected" : ""}>+ Cấp thêm</option>` : ""}
+          ${inBase ? `<option value="revoke" ${mode === "revoke" ? "selected" : ""}>- Thu hồi</option>` : ""}
+        </select>
+      </div>
+    `;
+  }).join("");
+}
+
+function onPermOverrideSelectChange(sel) {
+  const card = sel.closest(".perm-override-item");
+  if (!card) return;
+  card.classList.remove("is-grant", "is-revoke");
+  if (sel.value === "grant") card.classList.add("is-grant");
+  if (sel.value === "revoke") card.classList.add("is-revoke");
+}
+
+async function submitUserForm(event) {
+  event.preventDefault();
+  if (!requirePermission("users.manage")) return;
+  const editId = document.getElementById("hidUserEditId").value.trim();
+  const username = document.getElementById("txtUserFormUsername").value.trim().toLowerCase();
+  const fullName = document.getElementById("txtUserFormFullName").value.trim();
+  const password = document.getElementById("txtUserFormPassword").value;
+  const role = document.getElementById("selUserFormRole").value;
+  const rawProjects = document.getElementById("txtUserFormProjects").value || "";
+  const isActive = !!document.getElementById("chkUserFormActive").checked;
+
+  const allowedProjects = rawProjects.split(",").map(s => s.trim()).filter(Boolean);
+  const extraPermissions = [];
+  const revokedPermissions = [];
+  document.querySelectorAll("#userPermOverridesGrid select[data-perm-key]").forEach(sel => {
+    const key = sel.getAttribute("data-perm-key");
+    if (sel.value === "grant") extraPermissions.push(key);
+    if (sel.value === "revoke") revokedPermissions.push(key);
+  });
+
+  const btn = document.getElementById("btnSubmitUserForm");
+  if (btn) btn.disabled = true;
+  setUserFormFeedback("loading", "⏳ Đang lưu thông tin tài khoản...");
+
+  try {
+    const payload = editId
+      ? {
+          action: "update_user",
+          user_id: Number(editId),
+          full_name: fullName,
+          role,
+          extra_permissions: extraPermissions,
+          revoked_permissions: revokedPermissions,
+          allowed_projects: allowedProjects,
+          is_active: isActive
+        }
+      : {
+          action: "create_user",
+          username,
+          full_name: fullName,
+          password,
+          role,
+          extra_permissions: extraPermissions,
+          revoked_permissions: revokedPermissions,
+          allowed_projects: allowedProjects,
+          is_active: isActive
+        };
+
+    const res = await apiPost(payload);
+    if (res && res.status === "ok") {
+      closeModal("modalUserForm");
+      showToast(`✔ ${res.message || "Đã lưu tài khoản thành công!"}`);
+      await refreshUsersAndAuditTab();
+      syncCurrentUserSession();
+    } else {
+      setUserFormFeedback("error", (res && res.message) || "Không thể lưu tài khoản.");
+    }
+  } catch (err) {
+    setUserFormFeedback("error", `Lỗi kết nối: ${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function toggleUserActive(userId, nextActive, username) {
+  if (!requirePermission("users.manage")) return;
+  const verb = nextActive ? "mở khóa" : "khóa";
+  if (typeof confirm === "function" && !confirm(`Bạn chắc chắn muốn ${verb} tài khoản "@${username}"?`)) return;
+  try {
+    const res = await apiPost({ action: "update_user", user_id: userId, is_active: nextActive });
+    if (res && res.status === "ok") {
+      showToast(`✔ Đã ${verb} tài khoản "@${username}".`);
+      refreshUsersAndAuditTab();
+    } else {
+      showToast(`❌ ${(res && res.message) || "Thao tác thất bại"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`, true);
+  }
+}
+
+function openResetPasswordModal(userId, username) {
+  if (!requirePermission("users.manage")) return;
+  document.getElementById("hidResetPassUserId").value = String(userId);
+  document.getElementById("lblResetPassUsername").textContent = `@${username}`;
+  document.getElementById("txtResetPassNew").value = "";
+  document.getElementById("txtResetPassConfirm").value = "";
+  document.getElementById("modalResetPassword").classList.add("open");
+}
+
+async function submitResetUserPassword(event) {
+  event.preventDefault();
+  if (!requirePermission("users.manage")) return;
+  const userId = Number(document.getElementById("hidResetPassUserId").value);
+  const p1 = document.getElementById("txtResetPassNew").value;
+  const p2 = document.getElementById("txtResetPassConfirm").value;
+  if (p1.length < 6) {
+    showToast("❌ Mật khẩu mới phải có ít nhất 6 ký tự!", true);
+    return;
+  }
+  if (p1 !== p2) {
+    showToast("❌ Xác nhận mật khẩu không khớp!", true);
+    return;
+  }
+  const btn = document.getElementById("btnSubmitResetPass");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiPost({ action: "reset_user_password", user_id: userId, new_password: p1 });
+    if (res && res.status === "ok") {
+      closeModal("modalResetPassword");
+      showToast(`✔ ${res.message}`);
+      refreshUsersAndAuditTab();
+    } else {
+      showToast(`❌ ${(res && res.message) || "Không thể đặt lại mật khẩu"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function revokeUserSessions(userId, username) {
+  if (!requirePermission("users.manage")) return;
+  if (typeof confirm === "function" && !confirm(`Đăng xuất toàn bộ phiên làm việc của "@${username}"?`)) return;
+  try {
+    const res = await apiPost({ action: "revoke_user_sessions", user_id: userId });
+    if (res && res.status === "ok") {
+      showToast(`✔ ${res.message}`);
+      refreshUsersAndAuditTab();
+    } else {
+      showToast(`❌ ${(res && res.message) || "Không thể thu hồi phiên"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`, true);
+  }
+}
+
+async function deleteUserAccount(userId, username) {
+  if (!requirePermission("users.manage")) return;
+  if (typeof confirm === "function" && !confirm(`Xóa vĩnh viễn tài khoản "@${username}"?`)) return;
+  try {
+    const res = await apiPost({ action: "delete_user", user_id: userId });
+    if (res && res.status === "ok") {
+      showToast(`🗑️ ${res.message}`);
+      refreshUsersAndAuditTab();
+    } else {
+      showToast(`❌ ${(res && res.message) || "Không thể xóa tài khoản"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`, true);
+  }
+}
+
+function openChangePasswordModal() {
+  const sess = getStoredAuthSession();
+  if (!sess || sess.mode !== "supabase_rbac") {
+    showToast("⚠️ Đổi mật khẩu chỉ khả dụng khi đăng nhập bằng Supabase RBAC.", true);
+    return;
+  }
+  document.getElementById("txtChangePassOld").value = "";
+  document.getElementById("txtChangePassNew").value = "";
+  document.getElementById("txtChangePassConfirm").value = "";
+  document.getElementById("modalChangePassword").classList.add("open");
+}
+
+async function submitChangeMyPassword(event) {
+  event.preventDefault();
+  const oldPassword = document.getElementById("txtChangePassOld").value;
+  const newPassword = document.getElementById("txtChangePassNew").value;
+  const confirmPass = document.getElementById("txtChangePassConfirm").value;
+  if (newPassword.length < 6) {
+    showToast("❌ Mật khẩu mới phải có ít nhất 6 ký tự!", true);
+    return;
+  }
+  if (newPassword !== confirmPass) {
+    showToast("❌ Mật khẩu xác nhận không khớp!", true);
+    return;
+  }
+  const btn = document.getElementById("btnSubmitChangeMyPass");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiPost({
+      action: "change_password",
+      old_password: oldPassword,
+      new_password: newPassword
+    });
+    if (res && res.status === "ok") {
+      closeModal("modalChangePassword");
+      showToast(`✔ ${res.message || "Đã đổi mật khẩu thành công!"}`);
+    } else {
+      showToast(`❌ ${(res && res.message) || "Không thể đổi mật khẩu"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi: ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }

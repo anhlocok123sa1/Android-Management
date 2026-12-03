@@ -378,6 +378,14 @@ function loadFrontendSandbox(fetchHandler) {
   vm.createContext(sandbox);
   vm.runInContext(appCode, sandbox, { filename: "app.js" });
   const getState = () => vm.runInContext("state", sandbox);
+  const rbacRoles = vm.runInContext("RBAC_ROLES", sandbox);
+  getState().currentUser = {
+    id: 1,
+    username: "admin",
+    full_name: "Quản trị viên",
+    role: "super_admin",
+    permissions: rbacRoles.super_admin.permissions.slice()
+  };
   return { sandbox, elements, getState };
 }
 
@@ -438,11 +446,15 @@ async function runFrontendQaTests() {
     let capturedPayload = null;
     const { sandbox, elements, getState } = loadFrontendSandbox(async (url, init) => {
       if (init && init.method === "POST") {
-        capturedPayload = JSON.parse(init.body);
-        return {
-          status: 200,
-          text: async () => JSON.stringify({ status: "ok", updated_count: 1, qa_date: capturedPayload.qa_date })
-        };
+        const raw = JSON.parse(init.body);
+        const body = raw.payload || raw;
+        if (body.action === "set_qa_date") {
+          capturedPayload = body;
+          return {
+            status: 200,
+            text: async () => JSON.stringify({ status: "ok", updated_count: 1, qa_date: capturedPayload.qa_date })
+          };
+        }
       }
       return {
         status: 200,

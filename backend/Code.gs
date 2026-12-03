@@ -1311,6 +1311,100 @@ function requireAdminAuth(params) {
   return null;
 }
 
+var GAS_ACTION_PERMISSIONS = {
+  "assign_project": "devices.edit",
+  "update_iot_id": "devices.edit",
+  "set_qa_date": "qa.manage",
+  "get_qa_logs": "qa.view",
+  "delete_qa_log": "qa.manage",
+  "sync_qa_logs_from_supabase": "settings.manage",
+  "create_task": "ota.deploy",
+  "save_template": "templates.manage",
+  "batch_import_devices": "devices.import",
+  "sync_project_sheets": "settings.manage",
+  "sync_dashboard": "settings.manage",
+  "cleanup_google_sheet": "settings.manage",
+  "get_devices": "devices.view",
+  "get_templates": "ota.deploy",
+  "get_tasks": "ota.deploy",
+  "verify_auth": null,
+  "get_external_sheet_config": "settings.manage",
+  "save_external_sheet_config": "settings.manage",
+  "sync_device_to_external_sheet": "devices.import",
+  "get_cmsiot_config_status": "settings.manage",
+  "save_cmsiot_config": "settings.manage",
+  "get_iot_statuses": "devices.view"
+};
+
+/**
+ * Xác thực session_token (sgl_sess_...) qua Supabase RPC và cache 60 giây.
+ */
+function resolveSupabaseActorFromGas(params) {
+  if (!params) return null;
+  var token = params.session_token ? String(params.session_token).trim() : (params.auth_token ? String(params.auth_token).trim() : "");
+  if (!token || token.indexOf("sgl_sess_") !== 0) return null;
+
+  var cache = null;
+  var cacheKey = "";
+  try {
+    cache = CacheService.getScriptCache();
+    cacheKey = "sgl_rbac_actor_" + sha256HexServer(token).slice(0, 32);
+    var cachedStr = cache.get(cacheKey);
+    if (cachedStr) {
+      var cachedObj = JSON.parse(cachedStr);
+      if (cachedObj && cachedObj.username) return cachedObj;
+    }
+  } catch (e) {}
+
+  try {
+    var res = callSupabaseRpcFromGas({ action: "verify_auth", auth_token: token });
+    if (res && res.status === "ok" && res.user && res.user.username) {
+      if (cache && cacheKey) {
+        try { cache.put(cacheKey, JSON.stringify(res.user), 60); } catch (ce) {}
+      }
+      return res.user;
+    }
+  } catch (err) {
+    Logger.log("resolveSupabaseActorFromGas error: " + err.message);
+  }
+  return null;
+}
+
+/**
+ * Kiểm tra quyền cho từng action (hỗ trợ cả token admin cũ và session RBAC từ Supabase).
+ */
+function requireActionAuth(action, params) {
+  if (isAdminAuthenticated(params)) {
+    return null;
+  }
+
+  var token = params && (params.session_token ? String(params.session_token).trim() : (params.auth_token ? String(params.auth_token).trim() : ""));
+  if (token && token.indexOf("sgl_sess_") === 0) {
+    var actor = resolveSupabaseActorFromGas(params);
+    if (!actor) {
+      return {
+        status: "error",
+        code: "UNAUTHORIZED",
+        message: "Từ chối truy cập: Phiên đăng nhập không hợp lệ hoặc đã hết hạn."
+      };
+    }
+    var reqPerm = GAS_ACTION_PERMISSIONS[action];
+    if (reqPerm) {
+      var perms = Array.isArray(actor.permissions) ? actor.permissions : [];
+      if (perms.indexOf(reqPerm) === -1) {
+        return {
+          status: "error",
+          code: "FORBIDDEN",
+          message: "Bạn không có quyền thực hiện chức năng này (" + reqPerm + ")."
+        };
+      }
+    }
+    return null;
+  }
+
+  return requireAdminAuth(params);
+}
+
 /**
  * Kích hoạt và khóa cứng Token V2 vào PropertiesService ngay khi Admin đăng nhập bằng mật khẩu.
  */
@@ -1379,34 +1473,9 @@ function routeAction(action, params) {
     };
   }
 
-  // Các hành động Quản trị bắt buộc phải có auth_token hợp lệ của Admin
-  var adminActions = {
-    "assign_project": true,
-    "update_iot_id": true,
-    "set_qa_date": true,
-    "get_qa_logs": true,
-    "delete_qa_log": true,
-    "sync_qa_logs_from_supabase": true,
-    "create_task": true,
-    "save_template": true,
-    "batch_import_devices": true,
-    "sync_project_sheets": true,
-    "sync_dashboard": true,
-    "cleanup_google_sheet": true,
-    "get_devices": true,
-    "get_templates": true,
-    "get_tasks": true,
-    "verify_auth": true,
-    "get_external_sheet_config": true,
-    "save_external_sheet_config": true,
-    "sync_device_to_external_sheet": true,
-    "get_cmsiot_config_status": true,
-    "save_cmsiot_config": true,
-    "get_iot_statuses": true
-  };
-
-  if (adminActions[action]) {
-    var authErr = requireAdminAuth(params);
+  // Các hành động Quản trị / Phân quyền bắt buộc phải có phiên hợp lệ
+  if (Object.prototype.hasOwnProperty.call(GAS_ACTION_PERMISSIONS, action)) {
+    var authErr = requireActionAuth(action, params);
     if (authErr) return authErr;
   }
 
@@ -1414,8 +1483,13 @@ function routeAction(action, params) {
     // Auth & Security Actions
     case "bind_v2_auth":
       return handleBindV2Auth(params);
-    case "verify_auth":
+    case "verify_auth": {
+      var gasActor = resolveSupabaseActorFromGas(params);
+      if (gasActor) {
+        return { status: "ok", authenticated: true, user: gasActor, version: "5.0.0-rbac" };
+      }
       return { status: "ok", authenticated: true, version: "2.2.0-auth-secured" };
+    }
 
     // POST Actions (Agent & Admin)
     case "heartbeat":
@@ -2198,6 +2272,18 @@ function handleCompleteTask(params) {
  */
 function handleRegisterDevice(params) {
   var isAdmin = isAdminAuthenticated(params);
+  var rbacActor = !isAdmin ? resolveSupabaseActorFromGas(params) : null;
+  if (rbacActor) {
+    var actorPerms = Array.isArray(rbacActor.permissions) ? rbacActor.permissions : [];
+    if (actorPerms.indexOf("devices.edit") === -1) {
+      return {
+        status: "error",
+        code: "FORBIDDEN",
+        message: "Bạn không có quyền thêm hoặc sửa thông tin thiết bị."
+      };
+    }
+    isAdmin = true;
+  }
   var mac = params.mac ? String(params.mac).trim() : "";
   var anydeskId = params.anydesk_id ? normalizeAnydeskId(params.anydesk_id) : "";
 

@@ -455,6 +455,14 @@ function loadFrontendSandbox(fetchHandler) {
   vm.createContext(sandbox);
   vm.runInContext(appCode, sandbox, { filename: "app.js" });
   const getState = () => vm.runInContext("state", sandbox);
+  const rbacRoles = vm.runInContext("RBAC_ROLES", sandbox);
+  getState().currentUser = {
+    id: 1,
+    username: "admin",
+    full_name: "Quản trị viên",
+    role: "super_admin",
+    permissions: rbacRoles.super_admin.permissions.slice()
+  };
   return { sandbox, elements, tableScroll, getState };
 }
 
@@ -489,30 +497,34 @@ async function runFrontendTests() {
     let postAttempt = 0;
     const { sandbox, elements, tableScroll, getState } = loadFrontendSandbox(async (url, init) => {
       if (init && init.method === "POST") {
-        postAttempt++;
-        if (postAttempt === 1) {
+        const raw = JSON.parse(init.body || "{}");
+        const body = raw.payload || raw;
+        if (body.action === "register_device") {
+          postAttempt++;
+          if (postAttempt === 1) {
+            return {
+              status: 200,
+              text: async () => JSON.stringify({ status: "error", code: "LOCK_BUSY", retryable: true, message: "Hệ thống đang bận" })
+            };
+          }
+          if (postAttempt === 2) {
+            throw new TypeError("Failed to fetch");
+          }
           return {
             status: 200,
-            text: async () => JSON.stringify({ status: "error", code: "LOCK_BUSY", retryable: true, message: "Hệ thống đang bận" })
+            text: async () => JSON.stringify({
+              status: "ok",
+              is_new: true,
+              mac: "CHUA_MAC_1371078125",
+              anydesk_id: "1371078125",
+              iot_id: "11738",
+              project: "Xã Mới 2026",
+              software: "Radio 3.6",
+              device_status: "offline",
+              last_seen: ""
+            })
           };
         }
-        if (postAttempt === 2) {
-          throw new TypeError("Failed to fetch");
-        }
-        return {
-          status: 200,
-          text: async () => JSON.stringify({
-            status: "ok",
-            is_new: true,
-            mac: "CHUA_MAC_1371078125",
-            anydesk_id: "1371078125",
-            iot_id: "11738",
-            project: "Xã Mới 2026",
-            software: "Radio 3.6",
-            device_status: "offline",
-            last_seen: ""
-          })
-        };
       }
       // GET get_devices / get_templates
       return {
@@ -592,21 +604,25 @@ async function runFrontendTests() {
     let getCalls = 0;
     const { sandbox, elements, getState } = loadFrontendSandbox(async (url, init) => {
       if (init && init.method === "POST") {
-        return {
-          status: 200,
-          text: async () => JSON.stringify({
-            status: "ok",
-            is_new: true,
-            mac: "CHUA_MAC_1888888888",
-            anydesk_id: "1888888888",
-            project: "Kho thiết bị",
-            software: "Radio 3.6"
-          })
-        };
+        const raw = JSON.parse(init.body || "{}");
+        const body = raw.payload || raw;
+        if (body.action === "register_device" || body.action === "sync_device_to_external_sheet") {
+          return {
+            status: 200,
+            text: async () => JSON.stringify({
+              status: "ok",
+              is_new: true,
+              mac: "CHUA_MAC_1888888888",
+              anydesk_id: "1888888888",
+              project: "Kho thiết bị",
+              software: "Radio 3.6"
+            })
+          };
+        }
       }
       getCalls++;
-      if (getCalls <= 2) {
-        // First refreshAllData() (2 GETs: devices + templates) hangs until AFTER add finishes
+      if (getCalls <= 3) {
+        // First refreshAllData() (devices + templates + qa_logs) hangs until AFTER add finishes
         return new Promise(resolve => {
           const prev = resolveStaleGet;
           resolveStaleGet = () => {

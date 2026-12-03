@@ -349,7 +349,8 @@ async function runFrontendPayrollTests() {
     sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     fetch: async (url, init) => {
       if (init && init.method === "POST") {
-        const body = JSON.parse(init.body);
+        const raw = JSON.parse(init.body);
+        const body = raw.payload || raw;
         if (body.action === "delete_qa_log") {
           deletedLogId = body.log_id;
           return { status: 200, text: async () => JSON.stringify({ status: "ok", deleted_log_id: body.log_id }) };
@@ -375,6 +376,14 @@ async function runFrontendPayrollTests() {
   vm.runInContext(appCode, sandbox, { filename: "app.js" });
 
   const state = vm.runInContext("state", sandbox);
+  const rbacRoles = vm.runInContext("RBAC_ROLES", sandbox);
+  state.currentUser = {
+    id: 1,
+    username: "admin",
+    full_name: "Quản trị viên",
+    role: "super_admin",
+    permissions: rbacRoles.super_admin.permissions.slice()
+  };
   state.qaLogsLoaded = true;
   state.qaLogs = [
     { log_id: "L1", qa_date: "2026-11-20", qa_month: "2026-11", anydesk_id: "1371078125", iot_id: "11738", project: "Dự án lỗi", result: "ERROR", qa_round: 1 },

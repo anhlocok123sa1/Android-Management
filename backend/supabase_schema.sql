@@ -94,6 +94,54 @@ CREATE TABLE IF NOT EXISTS public.app_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- BẢNG PHÂN QUYỀN RBAC (NGƯỜI DÙNG, PHIÊN ĐĂNG NHẬP, NHẬT KÝ THAO TÁC)
+ALTER TABLE public.qa_logs ADD COLUMN IF NOT EXISTS performed_by TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS public.app_users (
+  id                  BIGSERIAL PRIMARY KEY,
+  username            TEXT UNIQUE NOT NULL,
+  full_name           TEXT NOT NULL DEFAULT '',
+  password_hash       TEXT NOT NULL DEFAULT '',
+  role                TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('super_admin', 'technician', 'viewer')),
+  extra_permissions   JSONB NOT NULL DEFAULT '[]'::JSONB,
+  revoked_permissions JSONB NOT NULL DEFAULT '[]'::JSONB,
+  allowed_projects    JSONB NOT NULL DEFAULT '[]'::JSONB,
+  is_active           BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by          TEXT NOT NULL DEFAULT 'system',
+  last_login_at       TIMESTAMPTZ,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.app_sessions (
+  token_hash   TEXT PRIMARY KEY,
+  user_id      BIGINT NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+  expires_at   TIMESTAMPTZ NOT NULL,
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  user_agent   TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_sessions_user_id ON public.app_sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_app_sessions_expires ON public.app_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+  id             BIGSERIAL PRIMARY KEY,
+  actor_username TEXT NOT NULL DEFAULT '',
+  actor_role     TEXT NOT NULL DEFAULT '',
+  action         TEXT NOT NULL,
+  target         TEXT NOT NULL DEFAULT '',
+  details        JSONB NOT NULL DEFAULT '{}'::JSONB,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON public.audit_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor   ON public.audit_logs (actor_username);
+
+INSERT INTO public.app_users (username, full_name, password_hash, role, is_active, created_by)
+VALUES ('admin', 'Quản trị viên', '', 'super_admin', TRUE, 'system')
+ON CONFLICT (username) DO NOTHING;
+
 -- 2. BẬT BẢO MẬT ROW LEVEL SECURITY (CHẶN TRUY CẬP BẢNG TRỰC TIẾP TỪ PUBLISHABLE KEY)
 ALTER TABLE public.devices      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.qa_logs      ENABLE ROW LEVEL SECURITY;
@@ -101,6 +149,9 @@ ALTER TABLE public.tasks        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.templates    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.heartbeats   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_users    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs   ENABLE ROW LEVEL SECURITY;
 
 -- 3. CÁC HÀM TIỆN ÍCH CHUẨN HÓA & XÁC THỰC ADMIN (SHA-256 + PEPPER)
 CREATE OR REPLACE FUNCTION public.sgl_norm_ad(val TEXT)
@@ -199,7 +250,245 @@ BEGIN
 END;
 $$;
 
+-- 3B. HỆ THỐNG PHÂN QUYỀN RBAC & NHẬT KÝ THAO TÁC
+CREATE OR REPLACE FUNCTION public.sgl_all_permissions()
+RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
+  SELECT ARRAY[
+    'devices.view',
+    'devices.anydesk',
+    'devices.print',
+    'devices.edit',
+    'devices.import',
+    'qa.view',
+    'qa.manage',
+    'ota.deploy',
+    'templates.manage',
+    'settings.manage',
+    'users.manage'
+  ];
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_role_permissions(p_role TEXT)
+RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
+  SELECT CASE lower(trim(coalesce(p_role, '')))
+    WHEN 'super_admin' THEN public.sgl_all_permissions()
+    WHEN 'technician' THEN ARRAY[
+      'devices.view',
+      'devices.anydesk',
+      'devices.print',
+      'devices.edit',
+      'devices.import',
+      'qa.view',
+      'ota.deploy'
+    ]
+    WHEN 'viewer' THEN ARRAY[
+      'devices.view',
+      'qa.view'
+    ]
+    ELSE ARRAY[]::TEXT[]
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_effective_permissions(
+  p_role TEXT,
+  p_extra JSONB DEFAULT '[]'::JSONB,
+  p_revoked JSONB DEFAULT '[]'::JSONB
+)
+RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
+  WITH base AS (
+    SELECT unnest(public.sgl_role_permissions(p_role)) AS perm
+  ),
+  extra AS (
+    SELECT jsonb_array_elements_text(
+      CASE WHEN p_extra IS NOT NULL AND jsonb_typeof(p_extra) = 'array' THEN p_extra ELSE '[]'::JSONB END
+    ) AS perm
+  ),
+  revoked AS (
+    SELECT jsonb_array_elements_text(
+      CASE WHEN p_revoked IS NOT NULL AND jsonb_typeof(p_revoked) = 'array' THEN p_revoked ELSE '[]'::JSONB END
+    ) AS perm
+  ),
+  combined AS (
+    SELECT perm FROM base
+    UNION
+    SELECT perm FROM extra
+  )
+  SELECT coalesce(array_agg(c.perm ORDER BY c.perm), ARRAY[]::TEXT[])
+  FROM combined c
+  WHERE c.perm = ANY(public.sgl_all_permissions())
+    AND c.perm NOT IN (SELECT r.perm FROM revoked r);
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_project_allowed(p_allowed JSONB, p_project TEXT)
+RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS $$
+  SELECT CASE
+    WHEN p_allowed IS NULL OR jsonb_typeof(p_allowed) <> 'array' OR jsonb_array_length(p_allowed) = 0 THEN TRUE
+    ELSE EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(p_allowed) elem
+      WHERE lower(trim(elem)) = lower(trim(coalesce(NULLIF(p_project, ''), 'Kho thiết bị')))
+    )
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_validate_safe_steps(steps_str TEXT)
+RETURNS TEXT LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  s TEXT := coalesce(steps_str, '');
+BEGIN
+  IF s ~* 'rm\s+-rf\s+/\M'
+     OR s ~* '\bmkfs\b'
+     OR s ~* '\bdd\s+if='
+     OR s ~* '\breboot\s+bootloader\b'
+     OR s ~* '/dev/tcp/'
+     OR s ~* '\bnc\s+-e\b'
+     OR s ~* '\bncat\b' THEN
+    RETURN 'Từ chối kịch bản: Phát hiện lệnh hệ thống nguy hiểm bị cấm.';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_resolve_actor(payload JSONB DEFAULT '{}'::JSONB)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
+DECLARE
+  v_tok TEXT := coalesce(nullif(trim(coalesce(payload->>'session_token', '')), ''), trim(coalesce(payload->>'auth_token', '')));
+  v_sess_hash TEXT;
+  v_rec RECORD;
+  v_perms TEXT[];
+  v_admin public.app_users%ROWTYPE;
+BEGIN
+  IF current_user = 'service_role' THEN
+    v_perms := public.sgl_all_permissions();
+    RETURN jsonb_build_object(
+      'authenticated', TRUE,
+      'user_id', 0,
+      'username', 'service_role',
+      'full_name', 'Service Role',
+      'role', 'super_admin',
+      'permissions', to_jsonb(v_perms),
+      'extra_permissions', '[]'::JSONB,
+      'revoked_permissions', '[]'::JSONB,
+      'allowed_projects', '[]'::JSONB,
+      'is_legacy', TRUE
+    );
+  END IF;
+
+  IF v_tok LIKE 'sgl_sess_%' THEN
+    v_sess_hash := public.sgl_sha256_hex(v_tok || ':SGL_SESSION_PEPPER_2026');
+    SELECT
+      s.token_hash,
+      s.expires_at,
+      s.last_used_at,
+      u.id AS user_id,
+      u.username,
+      u.full_name,
+      u.role,
+      u.extra_permissions,
+      u.revoked_permissions,
+      u.allowed_projects,
+      u.is_active
+    INTO v_rec
+    FROM public.app_sessions s
+    JOIN public.app_users u ON u.id = s.user_id
+    WHERE s.token_hash = v_sess_hash
+      AND s.expires_at > now()
+    LIMIT 1;
+
+    IF FOUND AND v_rec.is_active THEN
+      IF v_rec.last_used_at IS NULL OR (now() - v_rec.last_used_at) > interval '5 minutes' THEN
+        UPDATE public.app_sessions SET last_used_at = now() WHERE token_hash = v_rec.token_hash;
+      END IF;
+      v_perms := public.sgl_effective_permissions(v_rec.role, v_rec.extra_permissions, v_rec.revoked_permissions);
+      RETURN jsonb_build_object(
+        'authenticated', TRUE,
+        'user_id', v_rec.user_id,
+        'username', v_rec.username,
+        'full_name', v_rec.full_name,
+        'role', v_rec.role,
+        'permissions', to_jsonb(v_perms),
+        'extra_permissions', coalesce(v_rec.extra_permissions, '[]'::JSONB),
+        'revoked_permissions', coalesce(v_rec.revoked_permissions, '[]'::JSONB),
+        'allowed_projects', coalesce(v_rec.allowed_projects, '[]'::JSONB),
+        'is_legacy', FALSE
+      );
+    END IF;
+    RETURN jsonb_build_object('authenticated', FALSE);
+  END IF;
+
+  IF public.sgl_is_admin(payload) THEN
+    SELECT * INTO v_admin FROM public.app_users WHERE username = 'admin' LIMIT 1;
+    IF FOUND AND NOT v_admin.is_active THEN
+      RETURN jsonb_build_object('authenticated', FALSE);
+    END IF;
+    IF FOUND THEN
+      v_perms := public.sgl_effective_permissions(v_admin.role, v_admin.extra_permissions, v_admin.revoked_permissions);
+      RETURN jsonb_build_object(
+        'authenticated', TRUE,
+        'user_id', v_admin.id,
+        'username', v_admin.username,
+        'full_name', v_admin.full_name,
+        'role', v_admin.role,
+        'permissions', to_jsonb(v_perms),
+        'extra_permissions', coalesce(v_admin.extra_permissions, '[]'::JSONB),
+        'revoked_permissions', coalesce(v_admin.revoked_permissions, '[]'::JSONB),
+        'allowed_projects', coalesce(v_admin.allowed_projects, '[]'::JSONB),
+        'is_legacy', TRUE
+      );
+    END IF;
+
+    v_perms := public.sgl_all_permissions();
+    RETURN jsonb_build_object(
+      'authenticated', TRUE,
+      'user_id', 0,
+      'username', 'admin',
+      'full_name', 'Quản trị viên',
+      'role', 'super_admin',
+      'permissions', to_jsonb(v_perms),
+      'extra_permissions', '[]'::JSONB,
+      'revoked_permissions', '[]'::JSONB,
+      'allowed_projects', '[]'::JSONB,
+      'is_legacy', TRUE
+    );
+  END IF;
+
+  RETURN jsonb_build_object('authenticated', FALSE);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_actor_has_perm(p_actor JSONB, p_perm TEXT)
+RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS $$
+  SELECT coalesce((p_actor->>'authenticated')::BOOLEAN, FALSE)
+     AND EXISTS (
+       SELECT 1
+       FROM jsonb_array_elements_text(coalesce(p_actor->'permissions', '[]'::JSONB)) x
+       WHERE x = p_perm
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_write_audit(
+  p_actor JSONB,
+  p_action TEXT,
+  p_target TEXT DEFAULT '',
+  p_details JSONB DEFAULT '{}'::JSONB
+)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
+BEGIN
+  INSERT INTO public.audit_logs(actor_username, actor_role, action, target, details)
+  VALUES (
+    coalesce(nullif(p_actor->>'username', ''), 'system'),
+    coalesce(p_actor->>'role', ''),
+    coalesce(p_action, ''),
+    coalesce(p_target, ''),
+    coalesce(p_details, '{}'::JSONB)
+  );
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END;
+$$;
+
 -- 4. STATE MACHINE GHI NHẬN LƯỢT QA (QA_LOGS)
+DROP FUNCTION IF EXISTS public.sgl_record_qa_event(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT);
 CREATE OR REPLACE FUNCTION public.sgl_record_qa_event(
   p_anydesk TEXT,
   p_mac TEXT,
@@ -207,7 +496,8 @@ CREATE OR REPLACE FUNCTION public.sgl_record_qa_event(
   p_project TEXT,
   p_qa_date TEXT,
   p_source TEXT,
-  p_notes TEXT
+  p_notes TEXT,
+  p_performed_by TEXT DEFAULT ''
 )
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
@@ -222,6 +512,7 @@ DECLARE
   v_now_iso TEXT := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   v_src TEXT := coalesce(nullif(trim(p_source), ''), 'register_device');
   v_notes TEXT := trim(coalesce(p_notes, ''));
+  v_perf TEXT := trim(coalesce(p_performed_by, ''));
   v_cnt INTEGER := 0;
   v_last RECORD;
   v_last_month TEXT;
@@ -244,8 +535,8 @@ BEGIN
 
   IF v_cnt = 0 THEN
     v_new_id := 'QA_' || (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || floor(random() * 10000)::INT;
-    INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes)
-    VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, v_target_res, 1, v_src, v_notes);
+    INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes, performed_by)
+    VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, v_target_res, 1, v_src, v_notes, v_perf);
     RETURN jsonb_build_object('action', 'created', 'log_id', v_new_id, 'qa_date', v_ev_date, 'qa_month', v_ev_month, 'result', v_target_res, 'qa_round', 1);
   END IF;
 
@@ -268,13 +559,14 @@ BEGIN
             anydesk_id = CASE WHEN v_ad <> '' THEN v_ad ELSE anydesk_id END,
             mac = CASE WHEN v_has_real_mac THEN v_mac ELSE mac END,
             iot_id = CASE WHEN public.sgl_has_valid_iot(v_iot) THEN v_iot ELSE iot_id END,
-            notes = CASE WHEN v_notes <> '' THEN v_notes ELSE notes END
+            notes = CASE WHEN v_notes <> '' THEN v_notes ELSE notes END,
+            performed_by = CASE WHEN v_perf <> '' THEN v_perf ELSE performed_by END
         WHERE log_id = v_last.log_id;
         RETURN jsonb_build_object('action', 'flipped_pass_to_error', 'log_id', v_last.log_id, 'qa_date', coalesce(nullif(v_last.qa_date, ''), v_ev_date), 'qa_month', coalesce(nullif(v_last_month, ''), v_ev_month), 'result', 'ERROR', 'qa_round', coalesce(v_last.qa_round, v_cnt));
       ELSE
         v_new_id := 'QA_' || (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || floor(random() * 10000)::INT;
-        INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes)
-        VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, 'ERROR', v_cnt + 1, v_src, v_notes);
+        INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes, performed_by)
+        VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, 'ERROR', v_cnt + 1, v_src, v_notes, v_perf);
         RETURN jsonb_build_object('action', 'created', 'log_id', v_new_id, 'qa_date', v_ev_date, 'qa_month', v_ev_month, 'result', 'ERROR', 'qa_round', v_cnt + 1);
       END IF;
     ELSE
@@ -284,7 +576,8 @@ BEGIN
             anydesk_id = CASE WHEN v_ad <> '' THEN v_ad ELSE anydesk_id END,
             mac = CASE WHEN v_has_real_mac THEN v_mac ELSE mac END,
             iot_id = CASE WHEN public.sgl_has_valid_iot(v_iot) THEN v_iot ELSE iot_id END,
-            notes = CASE WHEN v_notes <> '' THEN v_notes ELSE notes END
+            notes = CASE WHEN v_notes <> '' THEN v_notes ELSE notes END,
+            performed_by = CASE WHEN v_perf <> '' AND coalesce(performed_by, '') = '' THEN v_perf ELSE performed_by END
         WHERE log_id = v_last.log_id;
       END IF;
       RETURN jsonb_build_object('action', 'updated_existing_pass', 'log_id', v_last.log_id, 'qa_date', coalesce(nullif(v_last.qa_date, ''), v_ev_date), 'qa_month', coalesce(nullif(v_last_month, ''), v_ev_month), 'result', 'PASS', 'qa_round', coalesce(v_last.qa_round, v_cnt));
@@ -294,8 +587,8 @@ BEGIN
   -- Lan gan nhat la ERROR
   IF v_target_res = 'PASS' THEN
     v_new_id := 'QA_' || (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || floor(random() * 10000)::INT;
-    INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes)
-    VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, 'PASS', v_cnt + 1, v_src, v_notes);
+    INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes, performed_by)
+    VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, 'PASS', v_cnt + 1, v_src, v_notes, v_perf);
     RETURN jsonb_build_object('action', 'created', 'log_id', v_new_id, 'qa_date', v_ev_date, 'qa_month', v_ev_month, 'result', 'PASS', 'qa_round', v_cnt + 1);
   ELSE
     BEGIN
@@ -305,8 +598,8 @@ BEGIN
     END;
     IF v_src = 'register_device' AND (coalesce(v_last.qa_date, '') <> v_ev_date OR (v_last_ts IS NOT NULL AND now() - v_last_ts > interval '5 minutes')) THEN
       v_new_id := 'QA_' || (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || floor(random() * 10000)::INT;
-      INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes)
-      VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, 'ERROR', v_cnt + 1, v_src, v_notes);
+      INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes, performed_by)
+      VALUES (v_new_id, v_ev_date, v_ev_month, v_now_iso, v_ad, v_mac, v_iot, v_proj, 'ERROR', v_cnt + 1, v_src, v_notes, v_perf);
       RETURN jsonb_build_object('action', 'created', 'log_id', v_new_id, 'qa_date', v_ev_date, 'qa_month', v_ev_month, 'result', 'ERROR', 'qa_round', v_cnt + 1);
     END IF;
     RETURN jsonb_build_object('action', 'skipped_duplicate_error', 'log_id', v_last.log_id, 'qa_date', coalesce(nullif(v_last.qa_date, ''), v_ev_date), 'qa_month', coalesce(nullif(v_last_month, ''), v_ev_month), 'result', 'ERROR', 'qa_round', coalesce(v_last.qa_round, v_cnt));
@@ -480,12 +773,15 @@ BEGIN
 END;
 $$;
 
--- 6. ENTRY POINT CHÍNH: POST /rest/v1/rpc/sgl_webhook (TƯƠNG THÍCH 100% VỚI WEB & ANDROID AGENT)
+-- 6. ENTRY POINT CHÍNH: POST /rest/v1/rpc/sgl_webhook (TƯƠNG THÍCH 100% VỚI WEB, RBAC & ANDROID AGENT)
 CREATE OR REPLACE FUNCTION public.sgl_webhook(payload JSONB DEFAULT '{}'::JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
   v_action TEXT := trim(coalesce(payload->>'action', ''));
-  v_is_admin BOOLEAN;
+  v_actor JSONB;
+  v_is_authed BOOLEAN := FALSE;
+  v_actor_user TEXT := '';
+  v_allowed_projs JSONB := '[]'::JSONB;
   v_now_iso TEXT := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   v_res JSONB;
   v_mac TEXT;
@@ -503,6 +799,7 @@ DECLARE
   v_final_proj TEXT;
   v_task public.tasks%ROWTYPE;
   v_steps TEXT;
+  v_safe_err TEXT;
   v_pending JSONB;
   v_macs JSONB;
   v_elem TEXT;
@@ -522,34 +819,130 @@ DECLARE
   v_has_log BOOLEAN;
   v_since_ts TIMESTAMPTZ;
   v_max_upd TEXT;
-  v_admin_actions TEXT[] := ARRAY[
-    'assign_project','update_iot_id','set_qa_date','get_qa_logs','delete_qa_log',
-    'create_task','save_template','batch_import_devices','sync_project_sheets','sync_dashboard',
-    'get_devices','get_device_updates','get_templates','get_tasks','verify_auth',
-    'get_external_sheet_config','save_external_sheet_config','sync_device_to_external_sheet',
-    'get_cmsiot_config_status','save_cmsiot_config','get_iot_statuses'
-  ];
+  v_username TEXT;
+  v_password TEXT;
+  v_old_password TEXT;
+  v_new_password TEXT;
+  v_full_name TEXT;
+  v_role TEXT;
+  v_remember BOOLEAN;
+  v_raw_tok TEXT;
+  v_sess_hash TEXT;
+  v_expires_at TIMESTAMPTZ;
+  v_u public.app_users%ROWTYPE;
+  v_target_u public.app_users%ROWTYPE;
+  v_leg_tok TEXT;
+  v_leg_hash TEXT;
+  v_pw_ok BOOLEAN := FALSE;
+  v_ad_pass TEXT := '';
+  v_target_uid BIGINT;
+  v_extra_perms JSONB;
+  v_revoked_perms JSONB;
+  v_allow_projs JSONB;
+  v_new_active BOOLEAN;
+  v_new_perms TEXT[];
+  v_other_admins INTEGER := 0;
+  v_filter_actor TEXT;
+  v_filter_act TEXT;
+  v_is_printer_cfg BOOLEAN := FALSE;
+  v_steps_json JSONB;
 BEGIN
   IF v_action = '' THEN
     RETURN jsonb_build_object(
       'status', 'ok',
-      'version', '4.0.0-supabase',
+      'version', '5.0.0-rbac',
       'backend', 'supabase',
       'message', 'SGL Smart Broadcast Supabase API is online',
       'timestamp', v_now_iso
     );
   END IF;
 
-  v_is_admin := public.sgl_is_admin(payload);
-  IF v_action = ANY(v_admin_actions) AND NOT v_is_admin THEN
+  -- LOGIN (KHONG CAN TOKEN TRUOC)
+  IF v_action = 'login' THEN
+    v_username := lower(trim(coalesce(payload->>'username', '')));
+    v_password := coalesce(payload->>'password', '');
+    v_remember := coalesce((payload->>'remember')::BOOLEAN, TRUE);
+
+    IF v_username = '' OR v_password = '' THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_CREDENTIALS', 'message', 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.');
+    END IF;
+
+    SELECT * INTO v_u FROM public.app_users WHERE username = v_username LIMIT 1;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_CREDENTIALS', 'message', 'Sai tài khoản hoặc mật khẩu bảo mật.');
+    END IF;
+
+    v_pw_ok := FALSE;
+    IF coalesce(v_u.password_hash, '') LIKE '$2%' THEN
+      v_pw_ok := (extensions.crypt(v_password, v_u.password_hash) = v_u.password_hash);
+    ELSIF v_username = 'admin' AND coalesce(v_u.password_hash, '') = '' THEN
+      v_leg_tok := public.sgl_sha256_hex(v_username || ':' || v_password || ':SGL_BROADCAST_AUTH_2026');
+      v_leg_hash := public.sgl_sha256_hex(v_leg_tok || ':SGL_SERVER_PEPPER_2026');
+      IF v_leg_hash = '9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee5597153184a5284b32a4' THEN
+        v_pw_ok := TRUE;
+        UPDATE public.app_users
+        SET password_hash = extensions.crypt(v_password, extensions.gen_salt('bf', 10)),
+            updated_at = now()
+        WHERE id = v_u.id;
+      END IF;
+    END IF;
+
+    IF NOT v_pw_ok THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_CREDENTIALS', 'message', 'Sai tài khoản hoặc mật khẩu bảo mật.');
+    END IF;
+
+    IF NOT v_u.is_active THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'ACCOUNT_DISABLED', 'message', 'Tài khoản đã bị khóa. Vui lòng liên hệ Quản trị viên.');
+    END IF;
+
+    v_raw_tok := 'sgl_sess_' || encode(extensions.gen_random_bytes(32), 'hex');
+    v_sess_hash := public.sgl_sha256_hex(v_raw_tok || ':SGL_SESSION_PEPPER_2026');
+    v_expires_at := CASE WHEN v_remember THEN now() + interval '7 days' ELSE now() + interval '1 day' END;
+
+    DELETE FROM public.app_sessions WHERE expires_at <= now();
+    INSERT INTO public.app_sessions(token_hash, user_id, expires_at, last_used_at, user_agent)
+    VALUES (v_sess_hash, v_u.id, v_expires_at, now(), left(trim(coalesce(payload->>'user_agent', '')), 255));
+
+    UPDATE public.app_users SET last_login_at = now(), updated_at = now() WHERE id = v_u.id;
+
+    v_new_perms := public.sgl_effective_permissions(v_u.role, v_u.extra_permissions, v_u.revoked_permissions);
+    v_actor := jsonb_build_object(
+      'authenticated', TRUE,
+      'user_id', v_u.id,
+      'username', v_u.username,
+      'full_name', v_u.full_name,
+      'role', v_u.role,
+      'permissions', to_jsonb(v_new_perms),
+      'extra_permissions', coalesce(v_u.extra_permissions, '[]'::JSONB),
+      'revoked_permissions', coalesce(v_u.revoked_permissions, '[]'::JSONB),
+      'allowed_projects', coalesce(v_u.allowed_projects, '[]'::JSONB)
+    );
+
+    PERFORM public.sgl_write_audit(v_actor, 'login', v_u.username, jsonb_build_object('remember', v_remember));
+
+    IF 'devices.anydesk' = ANY(v_new_perms) THEN
+      SELECT coalesce(value, '') INTO v_ad_pass FROM public.app_settings WHERE key = 'DEFAULT_ANYDESK_PASS';
+    END IF;
+
     RETURN jsonb_build_object(
-      'status', 'error',
-      'code', 'UNAUTHORIZED',
-      'message', 'Từ chối truy cập: Yêu cầu xác thực Quản trị viên.'
+      'status', 'ok',
+      'session_token', v_raw_tok,
+      'expires_at', to_char(v_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'default_ad_pass', coalesce(v_ad_pass, ''),
+      'user', jsonb_build_object(
+        'id', v_u.id,
+        'username', v_u.username,
+        'full_name', v_u.full_name,
+        'role', v_u.role,
+        'permissions', to_jsonb(v_new_perms),
+        'extra_permissions', coalesce(v_u.extra_permissions, '[]'::JSONB),
+        'revoked_permissions', coalesce(v_u.revoked_permissions, '[]'::JSONB),
+        'allowed_projects', coalesce(v_u.allowed_projects, '[]'::JSONB)
+      )
     );
   END IF;
 
-  -- AUTH
+  -- LEGACY BIND V2 AUTH (GIU TUONG THICH NGUOC)
   IF v_action = 'bind_v2_auth' THEN
     IF trim(coalesce(payload->>'auth_token', '')) = '' OR trim(coalesce(payload->>'legacy_token', '')) = '' THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu thông tin khóa V2.');
@@ -563,171 +956,25 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok', 'v2_bound', true);
   END IF;
 
-  IF v_action = 'verify_auth' THEN
-    RETURN jsonb_build_object('status', 'ok', 'authenticated', true, 'version', '4.0.0-supabase', 'backend', 'supabase');
-  END IF;
+  -- GIAI MA PHIEN / NGUOI DUNG HIEN TAI
+  v_actor := public.sgl_resolve_actor(payload);
+  v_is_authed := coalesce((v_actor->>'authenticated')::BOOLEAN, FALSE);
+  v_actor_user := coalesce(v_actor->>'username', '');
+  v_allowed_projs := coalesce(v_actor->'allowed_projects', '[]'::JSONB);
 
-  -- READ: GET_DEVICES
-  IF v_action = 'get_devices' THEN
-    SELECT coalesce(jsonb_agg(
-      jsonb_build_object(
-        'mac', d.mac,
-        'anydesk_id', d.anydesk_id,
-        'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
-        'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
-        'mac_ics', d.mac_ics,
-        'iot_id', d.iot_id,
-        'imei_sim', d.imei_sim,
-        'status', CASE
-          WHEN lower(d.status) = 'busy' THEN 'busy'
-          WHEN d.last_seen <> '' AND (
-            CASE WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T' THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes' ELSE FALSE END
-          ) THEN 'online'
-          ELSE 'offline'
-        END,
-        'last_seen', d.last_seen,
-        'app_version', d.app_version,
-        'storage_mb', d.storage_mb,
-        'task_id', d.task_id,
-        'notes', d.notes,
-        'qa_date', d.qa_date
-      ) ORDER BY d.created_at ASC
-    ), '[]'::JSONB) INTO v_res
-    FROM public.devices d;
-
-    RETURN jsonb_build_object('status', 'ok', 'version', '4.1.0-supabase', 'backend', 'supabase', 'server_time', v_now_iso, 'devices', v_res);
-  END IF;
-
-  -- READ: GET_DEVICE_UPDATES (DELTA REALTIME SYNC — CHI TAI CAC BOX VUA THAY DOI, SIEU NHE < 100 BYTES KHI KHONG DOI)
-  IF v_action = 'get_device_updates' THEN
-    BEGIN
-      v_since_ts := NULLIF(trim(coalesce(payload->>'since', '')), '')::TIMESTAMPTZ;
-    EXCEPTION WHEN OTHERS THEN
-      v_since_ts := NULL;
-    END;
-    IF v_since_ts IS NULL THEN
-      v_since_ts := now() - interval '30 seconds';
+  -- LOGOUT
+  IF v_action = 'logout' THEN
+    v_raw_tok := coalesce(nullif(trim(coalesce(payload->>'session_token', '')), ''), trim(coalesce(payload->>'auth_token', '')));
+    IF v_raw_tok LIKE 'sgl_sess_%' THEN
+      DELETE FROM public.app_sessions WHERE token_hash = public.sgl_sha256_hex(v_raw_tok || ':SGL_SESSION_PEPPER_2026');
     END IF;
-
-    SELECT
-      coalesce(jsonb_agg(sub.obj ORDER BY sub.updated_at ASC), '[]'::JSONB),
-      to_char(max(sub.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-    INTO v_res, v_max_upd
-    FROM (
-      SELECT d.updated_at, jsonb_build_object(
-        'mac', d.mac,
-        'anydesk_id', d.anydesk_id,
-        'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
-        'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
-        'mac_ics', d.mac_ics,
-        'iot_id', d.iot_id,
-        'imei_sim', d.imei_sim,
-        'status', CASE
-          WHEN lower(d.status) = 'busy' THEN 'busy'
-          WHEN d.last_seen <> '' AND (
-            CASE WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T' THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes' ELSE FALSE END
-          ) THEN 'online'
-          ELSE 'offline'
-        END,
-        'last_seen', d.last_seen,
-        'app_version', d.app_version,
-        'storage_mb', d.storage_mb,
-        'task_id', d.task_id,
-        'notes', d.notes,
-        'qa_date', d.qa_date,
-        'updated_at', to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-      ) AS obj
-      FROM public.devices d
-      WHERE d.updated_at > v_since_ts
-      ORDER BY d.updated_at ASC
-      LIMIT 200
-    ) sub;
-
-    RETURN jsonb_build_object(
-      'status', 'ok',
-      'version', '4.1.0-supabase',
-      'backend', 'supabase',
-      'server_time', v_now_iso,
-      'next_cursor', coalesce(
-        v_max_upd,
-        to_char(GREATEST(v_since_ts, now() - interval '3 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-      ),
-      'devices', v_res
-    );
+    IF v_is_authed THEN
+      PERFORM public.sgl_write_audit(v_actor, 'logout', v_actor_user, '{}'::JSONB);
+    END IF;
+    RETURN jsonb_build_object('status', 'ok', 'logged_out', true);
   END IF;
 
-  -- READ: GET_TEMPLATES
-  IF v_action = 'get_templates' THEN
-    SELECT coalesce(jsonb_agg(
-      jsonb_build_object(
-        'template_name', t.template_name,
-        'steps_json', t.steps_json,
-        'description', t.description,
-        'created_by', t.created_by,
-        'created_at', t.created_at
-      ) ORDER BY t.template_name ASC
-    ), '[]'::JSONB) INTO v_res
-    FROM public.templates t;
-    RETURN jsonb_build_object('status', 'ok', 'templates', v_res);
-  END IF;
-
-  -- READ: GET_TASKS (50 gan nhat)
-  IF v_action = 'get_tasks' THEN
-    v_mac := public.sgl_norm_mac(payload->>'mac');
-    SELECT coalesce(jsonb_agg(sub.obj ORDER BY sub.created_at ASC), '[]'::JSONB) INTO v_res
-    FROM (
-      SELECT t.created_at, jsonb_build_object(
-        'task_id', t.task_id,
-        'template_name', t.template_name,
-        'target_mac', t.target_mac,
-        'status', t.status,
-        'created_at', t.created_at,
-        'claimed_at', t.claimed_at,
-        'completed_at', t.completed_at,
-        'result', t.result
-      ) AS obj
-      FROM public.tasks t
-      WHERE (v_mac = '' OR upper(t.target_mac) = v_mac)
-      ORDER BY t.created_at DESC
-      LIMIT 50
-    ) sub;
-    RETURN jsonb_build_object('status', 'ok', 'tasks', v_res);
-  END IF;
-
-  -- READ: GET_QA_LOGS (ho tro loc theo thang de tiet kiem bang thong!)
-  IF v_action = 'get_qa_logs' THEN
-    v_filter_month := trim(coalesce(payload->>'month', ''));
-    SELECT coalesce(jsonb_agg(
-      jsonb_build_object(
-        'log_id', q.log_id,
-        'qa_date', q.qa_date,
-        'qa_month', q.qa_month,
-        'timestamp', q."timestamp",
-        'anydesk_id', q.anydesk_id,
-        'mac', q.mac,
-        'iot_id', q.iot_id,
-        'project', q.project,
-        'result', q.result,
-        'qa_round', q.qa_round,
-        'source', q.source,
-        'notes', q.notes
-      ) ORDER BY q.qa_date DESC, q."timestamp" DESC
-    ), '[]'::JSONB) INTO v_res
-    FROM public.qa_logs q
-    WHERE (v_filter_month = '' OR v_filter_month !~ '^\d{4}-\d{2}$' OR q.qa_month = v_filter_month);
-    RETURN jsonb_build_object('status', 'ok', 'logs', v_res);
-  END IF;
-
-  -- DELETE QA LOG
-  IF v_action = 'delete_qa_log' THEN
-    v_tid := trim(coalesce(payload->>'log_id', ''));
-    IF v_tid = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu log_id'); END IF;
-    DELETE FROM public.qa_logs WHERE log_id = v_tid;
-    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy dòng QA log: ' || v_tid); END IF;
-    RETURN jsonb_build_object('status', 'ok', 'deleted_log_id', v_tid, 'message', 'Đã xóa lượt QA thành công.');
-  END IF;
-
-  -- HEARTBEAT (ANDROID BOX AGENT)
+  -- HEARTBEAT (ANDROID BOX AGENT — KHONG CAN DANG NHAP USER)
   IF v_action = 'heartbeat' THEN
     v_mac := public.sgl_norm_mac(payload->>'mac');
     IF v_mac = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu tham số bắt buộc: mac'); END IF;
@@ -767,7 +1014,7 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok', 'pending_task', v_pending);
   END IF;
 
-  -- CLAIM TASK
+  -- CLAIM TASK (ANDROID BOX AGENT)
   IF v_action = 'claim_task' THEN
     v_tid := trim(coalesce(payload->>'task_id', ''));
     v_mac := public.sgl_norm_mac(payload->>'mac');
@@ -788,7 +1035,7 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok', 'task_id', v_task.task_id);
   END IF;
 
-  -- COMPLETE TASK
+  -- COMPLETE TASK (ANDROID BOX AGENT)
   IF v_action = 'complete_task' THEN
     v_tid := trim(coalesce(payload->>'task_id', ''));
     v_mac := public.sgl_norm_mac(payload->>'mac');
@@ -817,21 +1064,36 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok');
   END IF;
 
-  -- REGISTER DEVICE
+  -- REGISTER DEVICE (HO TRO CA ANDROID BOX AGENT LAN USER WEB CO QUYEN devices.edit)
   IF v_action = 'register_device' THEN
     v_mac := public.sgl_norm_mac(payload->>'mac');
     v_ad := public.sgl_norm_ad(payload->>'anydesk_id');
     IF v_mac = '' AND v_ad = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu mac hoặc anydesk_id'); END IF;
     IF v_mac = '' AND v_ad <> '' THEN v_mac := 'CHUA_MAC_' || v_ad; END IF;
 
-    IF NOT v_is_admin THEN
+    IF NOT v_is_authed THEN
       IF public.sgl_is_placeholder_mac(v_mac) OR v_mac !~ '^[0-9A-F]{12}$' THEN
-        RETURN jsonb_build_object('status', 'error', 'code', 'UNAUTHORIZED', 'message', 'Chỉ Quản trị viên mới được phép thêm Box lẻ.');
+        RETURN jsonb_build_object('status', 'error', 'code', 'UNAUTHORIZED', 'message', 'Từ chối truy cập: Vui lòng đăng nhập lại hệ thống.');
       END IF;
       payload := payload - 'project' - 'iot_id' - 'imei_sim' - 'notes' - 'qa_date';
+    ELSE
+      IF NOT public.sgl_actor_has_perm(v_actor, 'devices.edit') THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền thêm hoặc sửa thông tin thiết bị.');
+      END IF;
+      v_proj := coalesce(nullif(trim(coalesce(payload->>'project', '')), ''), 'Kho thiết bị');
+      IF NOT public.sgl_project_allowed(v_allowed_projs, v_proj) THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Tài khoản của bạn không được phép thao tác trên dự án: ' || v_proj);
+      END IF;
+      SELECT * INTO v_dev FROM public.devices
+      WHERE (NOT public.sgl_is_placeholder_mac(v_mac) AND mac = v_mac)
+         OR (v_ad <> '' AND (anydesk_id = v_ad OR mac = 'CHUA_MAC_' || v_ad OR mac = 'BOX_' || v_ad))
+      LIMIT 1;
+      IF FOUND AND NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị thuộc dự án ngoài phạm vi quyền của bạn.');
+      END IF;
     END IF;
 
-    v_preserve_ls := v_is_admin OR lower(trim(coalesce(payload->>'preserve_last_seen', ''))) IN ('true', '1', 'yes');
+    v_preserve_ls := v_is_authed OR lower(trim(coalesce(payload->>'preserve_last_seen', ''))) IN ('true', '1', 'yes');
 
     v_res := public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
       'mac', v_mac,
@@ -853,13 +1115,13 @@ BEGIN
       'storage_mb', coalesce(payload->>'storage_mb', ''),
       'notes', coalesce(payload->>'notes', ''),
       'qa_date', coalesce(payload->>'qa_date', ''),
-      '_allowAutoQaStamp', v_is_admin,
-      '_forceQaDate', (v_is_admin AND trim(coalesce(payload->>'qa_date', '')) <> ''),
-      '_bumpOrder', v_is_admin
+      '_allowAutoQaStamp', v_is_authed,
+      '_forceQaDate', (v_is_authed AND trim(coalesce(payload->>'qa_date', '')) <> ''),
+      '_bumpOrder', v_is_authed
     ));
 
     v_qa_ev := NULL;
-    IF v_is_admin THEN
+    IF v_is_authed THEN
       v_qa_ev := public.sgl_record_qa_event(
         coalesce(nullif(v_res->>'anydesk_id', ''), v_ad),
         v_res->>'mac',
@@ -867,19 +1129,583 @@ BEGIN
         coalesce(v_res->>'project', ''),
         coalesce(payload->>'qa_date', ''),
         'register_device',
-        coalesce(v_res->>'notes', '')
+        coalesce(v_res->>'notes', ''),
+        v_actor_user
       );
       IF v_qa_ev->>'action' = 'created' AND coalesce(v_qa_ev->>'qa_date', '') <> '' THEN
         UPDATE public.devices SET qa_date = v_qa_ev->>'qa_date', updated_at = now() WHERE mac = v_res->>'mac';
         v_res := jsonb_set(v_res, '{qa_date}', to_jsonb(v_qa_ev->>'qa_date'));
       END IF;
+      PERFORM public.sgl_write_audit(v_actor, 'register_device', coalesce(v_res->>'mac', v_mac), jsonb_build_object(
+        'anydesk_id', coalesce(v_res->>'anydesk_id', v_ad),
+        'project', coalesce(v_res->>'project', ''),
+        'iot_id', coalesce(v_res->>'iot_id', '')
+      ));
     END IF;
 
     RETURN v_res || jsonb_build_object('status', 'ok', 'qa_event', v_qa_ev, 'device_status', v_res->>'status');
   END IF;
 
-  -- UPDATE IOT ID & ANYDESK (CO UU TIEN DONG GOC + TU GOP/XOA DONG CHO CHUA_MAC_ TRUNG LAP)
+  -- TAT CA CAC ACTION CON LAI DEU BAT BUOC PHAI DANG NHAP
+  IF NOT v_is_authed THEN
+    RETURN jsonb_build_object(
+      'status', 'error',
+      'code', 'UNAUTHORIZED',
+      'message', 'Từ chối truy cập: Phiên đăng nhập không hợp lệ hoặc đã hết hạn.'
+    );
+  END IF;
+
+  -- VERIFY AUTH / GET ME
+  IF v_action IN ('verify_auth', 'get_me') THEN
+    IF public.sgl_actor_has_perm(v_actor, 'devices.anydesk') THEN
+      SELECT coalesce(value, '') INTO v_ad_pass FROM public.app_settings WHERE key = 'DEFAULT_ANYDESK_PASS';
+    END IF;
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'authenticated', TRUE,
+      'version', '5.0.0-rbac',
+      'backend', 'supabase',
+      'default_ad_pass', coalesce(v_ad_pass, ''),
+      'user', jsonb_build_object(
+        'id', (v_actor->>'user_id')::BIGINT,
+        'username', v_actor->>'username',
+        'full_name', v_actor->>'full_name',
+        'role', v_actor->>'role',
+        'permissions', v_actor->'permissions',
+        'extra_permissions', v_actor->'extra_permissions',
+        'revoked_permissions', v_actor->'revoked_permissions',
+        'allowed_projects', v_allowed_projs
+      )
+    );
+  END IF;
+
+  -- CHANGE PASSWORD (MOI USER TU DOI MAT KHAU CUA CHINH MINH)
+  IF v_action = 'change_password' THEN
+    IF coalesce((v_actor->>'user_id')::BIGINT, 0) <= 0 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Tài khoản hệ thống không hỗ trợ đổi mật khẩu qua API này.');
+    END IF;
+    v_old_password := coalesce(payload->>'old_password', '');
+    v_new_password := coalesce(payload->>'new_password', '');
+    IF length(v_new_password) < 6 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Mật khẩu mới phải có ít nhất 6 ký tự.');
+    END IF;
+
+    SELECT * INTO v_u FROM public.app_users WHERE id = (v_actor->>'user_id')::BIGINT LIMIT 1;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.');
+    END IF;
+
+    v_pw_ok := FALSE;
+    IF coalesce(v_u.password_hash, '') LIKE '$2%' THEN
+      v_pw_ok := (extensions.crypt(v_old_password, v_u.password_hash) = v_u.password_hash);
+    ELSIF v_u.username = 'admin' AND coalesce(v_u.password_hash, '') = '' THEN
+      v_leg_tok := public.sgl_sha256_hex('admin:' || v_old_password || ':SGL_BROADCAST_AUTH_2026');
+      v_leg_hash := public.sgl_sha256_hex(v_leg_tok || ':SGL_SERVER_PEPPER_2026');
+      v_pw_ok := (v_leg_hash = '9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee5597153184a5284b32a4');
+    END IF;
+    IF NOT v_pw_ok THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Mật khẩu hiện tại không chính xác.');
+    END IF;
+
+    UPDATE public.app_users
+    SET password_hash = extensions.crypt(v_new_password, extensions.gen_salt('bf', 10)),
+        updated_at = now()
+    WHERE id = v_u.id;
+
+    v_raw_tok := coalesce(nullif(trim(coalesce(payload->>'session_token', '')), ''), trim(coalesce(payload->>'auth_token', '')));
+    v_sess_hash := CASE WHEN v_raw_tok LIKE 'sgl_sess_%' THEN public.sgl_sha256_hex(v_raw_tok || ':SGL_SESSION_PEPPER_2026') ELSE '' END;
+    DELETE FROM public.app_sessions WHERE user_id = v_u.id AND (v_sess_hash = '' OR token_hash <> v_sess_hash);
+
+    PERFORM public.sgl_write_audit(v_actor, 'change_password', v_u.username, '{}'::JSONB);
+    RETURN jsonb_build_object('status', 'ok', 'message', 'Đã đổi mật khẩu thành công.');
+  END IF;
+
+  -- SYSTEM SETTINGS (DEFAULT ANYDESK PASS...)
+  IF v_action = 'get_system_settings' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'settings.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem cấu hình hệ thống.');
+    END IF;
+    SELECT coalesce(value, '') INTO v_ad_pass FROM public.app_settings WHERE key = 'DEFAULT_ANYDESK_PASS';
+    RETURN jsonb_build_object('status', 'ok', 'default_ad_pass', coalesce(v_ad_pass, ''));
+  END IF;
+
+  IF v_action = 'save_system_settings' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'settings.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền thay đổi cấu hình hệ thống.');
+    END IF;
+    IF payload ? 'default_ad_pass' THEN
+      v_ad_pass := trim(coalesce(payload->>'default_ad_pass', ''));
+      INSERT INTO public.app_settings(key, value, updated_at)
+      VALUES ('DEFAULT_ANYDESK_PASS', v_ad_pass, now())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+      PERFORM public.sgl_write_audit(v_actor, 'save_system_settings', 'DEFAULT_ANYDESK_PASS', jsonb_build_object('updated', true));
+    END IF;
+    RETURN jsonb_build_object('status', 'ok', 'message', 'Đã lưu cấu hình hệ thống lên Supabase.');
+  END IF;
+
+  -- USER & PERMISSION MANAGEMENT (YEU CAU users.manage)
+  IF v_action = 'list_users' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền quản lý tài khoản.');
+    END IF;
+    SELECT coalesce(jsonb_agg(
+      jsonb_build_object(
+        'id', u.id,
+        'username', u.username,
+        'full_name', u.full_name,
+        'role', u.role,
+        'extra_permissions', coalesce(u.extra_permissions, '[]'::JSONB),
+        'revoked_permissions', coalesce(u.revoked_permissions, '[]'::JSONB),
+        'effective_permissions', to_jsonb(public.sgl_effective_permissions(u.role, u.extra_permissions, u.revoked_permissions)),
+        'allowed_projects', coalesce(u.allowed_projects, '[]'::JSONB),
+        'is_active', u.is_active,
+        'created_by', u.created_by,
+        'last_login_at', CASE WHEN u.last_login_at IS NOT NULL THEN to_char(u.last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ELSE '' END,
+        'created_at', to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'active_sessions', (SELECT count(*) FROM public.app_sessions s WHERE s.user_id = u.id AND s.expires_at > now())
+      ) ORDER BY (CASE u.role WHEN 'super_admin' THEN 1 WHEN 'technician' THEN 2 ELSE 3 END), u.username ASC
+    ), '[]'::JSONB) INTO v_res
+    FROM public.app_users u;
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'users', v_res,
+      'all_permissions', to_jsonb(public.sgl_all_permissions()),
+      'role_definitions', jsonb_build_object(
+        'super_admin', to_jsonb(public.sgl_role_permissions('super_admin')),
+        'technician', to_jsonb(public.sgl_role_permissions('technician')),
+        'viewer', to_jsonb(public.sgl_role_permissions('viewer'))
+      )
+    );
+  END IF;
+
+  IF v_action = 'create_user' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền tạo tài khoản.');
+    END IF;
+    v_username := lower(trim(coalesce(payload->>'username', '')));
+    v_full_name := trim(coalesce(payload->>'full_name', ''));
+    v_password := coalesce(payload->>'password', '');
+    v_role := lower(trim(coalesce(payload->>'role', 'viewer')));
+    v_extra_perms := CASE WHEN jsonb_typeof(payload->'extra_permissions') = 'array' THEN payload->'extra_permissions' ELSE '[]'::JSONB END;
+    v_revoked_perms := CASE WHEN jsonb_typeof(payload->'revoked_permissions') = 'array' THEN payload->'revoked_permissions' ELSE '[]'::JSONB END;
+    v_allow_projs := CASE WHEN jsonb_typeof(payload->'allowed_projects') = 'array' THEN payload->'allowed_projects' ELSE '[]'::JSONB END;
+    v_new_active := coalesce((payload->>'is_active')::BOOLEAN, TRUE);
+
+    IF v_username !~ '^[a-z0-9._-]{3,32}$' THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Tên đăng nhập phải từ 3–32 ký tự (chữ thường, số, dấu chấm, gạch dưới, gạch ngang).');
+    END IF;
+    IF length(v_password) < 6 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Mật khẩu phải có ít nhất 6 ký tự.');
+    END IF;
+    IF v_role NOT IN ('super_admin', 'technician', 'viewer') THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Vai trò không hợp lệ (chỉ hỗ trợ super_admin, technician, viewer).');
+    END IF;
+    IF EXISTS(SELECT 1 FROM public.app_users WHERE username = v_username) THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Tên đăng nhập "' || v_username || '" đã tồn tại.');
+    END IF;
+
+    INSERT INTO public.app_users(username, full_name, password_hash, role, extra_permissions, revoked_permissions, allowed_projects, is_active, created_by)
+    VALUES (
+      v_username,
+      coalesce(nullif(v_full_name, ''), v_username),
+      extensions.crypt(v_password, extensions.gen_salt('bf', 10)),
+      v_role,
+      v_extra_perms,
+      v_revoked_perms,
+      v_allow_projs,
+      v_new_active,
+      v_actor_user
+    )
+    RETURNING * INTO v_u;
+
+    PERFORM public.sgl_write_audit(v_actor, 'create_user', v_u.username, jsonb_build_object('role', v_u.role, 'is_active', v_u.is_active));
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'message', 'Đã tạo tài khoản "' || v_u.username || '" thành công.',
+      'user', jsonb_build_object(
+        'id', v_u.id,
+        'username', v_u.username,
+        'full_name', v_u.full_name,
+        'role', v_u.role,
+        'is_active', v_u.is_active,
+        'effective_permissions', to_jsonb(public.sgl_effective_permissions(v_u.role, v_u.extra_permissions, v_u.revoked_permissions))
+      )
+    );
+  END IF;
+
+  IF v_action = 'update_user' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền chỉnh sửa tài khoản.');
+    END IF;
+    v_target_uid := NULLIF(trim(coalesce(payload->>'user_id', '')), '')::BIGINT;
+    v_username := lower(trim(coalesce(payload->>'username', '')));
+    IF v_target_uid IS NOT NULL THEN
+      SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
+    ELSIF v_username <> '' THEN
+      SELECT * INTO v_target_u FROM public.app_users WHERE username = v_username LIMIT 1;
+    END IF;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản cần cập nhật.');
+    END IF;
+
+    v_full_name := CASE WHEN payload ? 'full_name' THEN trim(coalesce(payload->>'full_name', '')) ELSE v_target_u.full_name END;
+    v_role := CASE WHEN payload ? 'role' THEN lower(trim(coalesce(payload->>'role', ''))) ELSE v_target_u.role END;
+    v_extra_perms := CASE WHEN payload ? 'extra_permissions' AND jsonb_typeof(payload->'extra_permissions') = 'array' THEN payload->'extra_permissions' ELSE v_target_u.extra_permissions END;
+    v_revoked_perms := CASE WHEN payload ? 'revoked_permissions' AND jsonb_typeof(payload->'revoked_permissions') = 'array' THEN payload->'revoked_permissions' ELSE v_target_u.revoked_permissions END;
+    v_allow_projs := CASE WHEN payload ? 'allowed_projects' AND jsonb_typeof(payload->'allowed_projects') = 'array' THEN payload->'allowed_projects' ELSE v_target_u.allowed_projects END;
+    v_new_active := CASE WHEN payload ? 'is_active' THEN coalesce((payload->>'is_active')::BOOLEAN, TRUE) ELSE v_target_u.is_active END;
+
+    IF v_role NOT IN ('super_admin', 'technician', 'viewer') THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Vai trò không hợp lệ.');
+    END IF;
+
+    -- Chong tu khoa chinh minh
+    IF coalesce((v_actor->>'user_id')::BIGINT, -1) = v_target_u.id AND NOT v_new_active THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không thể tự khóa tài khoản đang đăng nhập.');
+    END IF;
+
+    -- Chong mat quyen quan tri cao nhat cuoi cung (Anti-lockout)
+    v_new_perms := public.sgl_effective_permissions(v_role, v_extra_perms, v_revoked_perms);
+    IF v_target_u.role = 'super_admin' AND v_target_u.is_active THEN
+      IF NOT (v_new_active AND v_role = 'super_admin' AND ('users.manage' = ANY(v_new_perms))) THEN
+        SELECT count(*) INTO v_other_admins
+        FROM public.app_users u
+        WHERE u.id <> v_target_u.id
+          AND u.is_active = TRUE
+          AND u.role = 'super_admin'
+          AND ('users.manage' = ANY(public.sgl_effective_permissions(u.role, u.extra_permissions, u.revoked_permissions)));
+        IF v_other_admins = 0 THEN
+          RETURN jsonb_build_object('status', 'error', 'message', 'Không thể hạ quyền hoặc khóa Quản trị tối cao (super_admin) đang hoạt động cuối cùng.');
+        END IF;
+      END IF;
+    END IF;
+
+    UPDATE public.app_users
+    SET full_name = coalesce(nullif(v_full_name, ''), v_target_u.username),
+        role = v_role,
+        extra_permissions = v_extra_perms,
+        revoked_permissions = v_revoked_perms,
+        allowed_projects = v_allow_projs,
+        is_active = v_new_active,
+        updated_at = now()
+    WHERE id = v_target_u.id;
+
+    IF NOT v_new_active THEN
+      DELETE FROM public.app_sessions WHERE user_id = v_target_u.id;
+    END IF;
+
+    PERFORM public.sgl_write_audit(v_actor, 'update_user', v_target_u.username, jsonb_build_object(
+      'role', v_role,
+      'is_active', v_new_active,
+      'extra_permissions', v_extra_perms,
+      'revoked_permissions', v_revoked_perms,
+      'allowed_projects', v_allow_projs
+    ));
+    RETURN jsonb_build_object('status', 'ok', 'message', 'Đã cập nhật phân quyền cho tài khoản "' || v_target_u.username || '".');
+  END IF;
+
+  IF v_action = 'reset_user_password' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền đặt lại mật khẩu tài khoản khác.');
+    END IF;
+    v_target_uid := NULLIF(trim(coalesce(payload->>'user_id', '')), '')::BIGINT;
+    v_new_password := coalesce(payload->>'new_password', '');
+    IF v_target_uid IS NULL THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu user_id'); END IF;
+    IF length(v_new_password) < 6 THEN RETURN jsonb_build_object('status', 'error', 'message', 'Mật khẩu mới phải có ít nhất 6 ký tự.'); END IF;
+
+    SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
+    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.'); END IF;
+
+    UPDATE public.app_users
+    SET password_hash = extensions.crypt(v_new_password, extensions.gen_salt('bf', 10)),
+        updated_at = now()
+    WHERE id = v_target_u.id;
+    DELETE FROM public.app_sessions WHERE user_id = v_target_u.id;
+
+    PERFORM public.sgl_write_audit(v_actor, 'reset_user_password', v_target_u.username, '{}'::JSONB);
+    RETURN jsonb_build_object('status', 'ok', 'message', 'Đã đặt lại mật khẩu và đăng xuất các phiên cũ của "' || v_target_u.username || '".');
+  END IF;
+
+  IF v_action = 'delete_user' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xóa tài khoản.');
+    END IF;
+    v_target_uid := NULLIF(trim(coalesce(payload->>'user_id', '')), '')::BIGINT;
+    IF v_target_uid IS NULL THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu user_id'); END IF;
+
+    SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
+    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.'); END IF;
+    IF v_target_u.username = 'admin' THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không thể xóa tài khoản gốc "admin".');
+    END IF;
+    IF coalesce((v_actor->>'user_id')::BIGINT, -1) = v_target_u.id THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không thể tự xóa tài khoản đang đăng nhập.');
+    END IF;
+    IF v_target_u.role = 'super_admin' AND v_target_u.is_active THEN
+      SELECT count(*) INTO v_other_admins
+      FROM public.app_users u
+      WHERE u.id <> v_target_u.id
+        AND u.is_active = TRUE
+        AND u.role = 'super_admin'
+        AND ('users.manage' = ANY(public.sgl_effective_permissions(u.role, u.extra_permissions, u.revoked_permissions)));
+      IF v_other_admins = 0 THEN
+        RETURN jsonb_build_object('status', 'error', 'message', 'Không thể xóa Quản trị tối cao cuối cùng.');
+      END IF;
+    END IF;
+
+    DELETE FROM public.app_users WHERE id = v_target_u.id;
+    PERFORM public.sgl_write_audit(v_actor, 'delete_user', v_target_u.username, jsonb_build_object('role', v_target_u.role));
+    RETURN jsonb_build_object('status', 'ok', 'message', 'Đã xóa tài khoản "' || v_target_u.username || '".');
+  END IF;
+
+  IF v_action = 'revoke_user_sessions' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền thu hồi phiên đăng nhập.');
+    END IF;
+    v_target_uid := NULLIF(trim(coalesce(payload->>'user_id', '')), '')::BIGINT;
+    IF v_target_uid IS NULL THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu user_id'); END IF;
+    SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
+    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.'); END IF;
+
+    DELETE FROM public.app_sessions WHERE user_id = v_target_u.id;
+    PERFORM public.sgl_write_audit(v_actor, 'revoke_user_sessions', v_target_u.username, '{}'::JSONB);
+    RETURN jsonb_build_object('status', 'ok', 'message', 'Đã đăng xuất toàn bộ phiên của "' || v_target_u.username || '".');
+  END IF;
+
+  IF v_action = 'get_audit_logs' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem nhật ký thao tác hệ thống.');
+    END IF;
+    v_filter_actor := lower(trim(coalesce(payload->>'actor', '')));
+    v_filter_act := lower(trim(coalesce(payload->>'action_filter', '')));
+
+    SELECT coalesce(jsonb_agg(sub.obj ORDER BY sub.created_at DESC, sub.id DESC), '[]'::JSONB) INTO v_res
+    FROM (
+      SELECT a.id, a.created_at, jsonb_build_object(
+        'id', a.id,
+        'actor_username', a.actor_username,
+        'actor_role', a.actor_role,
+        'action', a.action,
+        'target', a.target,
+        'details', a.details,
+        'created_at', to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+      ) AS obj
+      FROM public.audit_logs a
+      WHERE (v_filter_actor = '' OR lower(a.actor_username) LIKE '%' || v_filter_actor || '%')
+        AND (v_filter_act = '' OR lower(a.action) = v_filter_act)
+      ORDER BY a.created_at DESC, a.id DESC
+      LIMIT 200
+    ) sub;
+    RETURN jsonb_build_object('status', 'ok', 'logs', v_res);
+  END IF;
+
+  -- READ: GET_DEVICES
+  IF v_action = 'get_devices' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.view') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem danh sách thiết bị.');
+    END IF;
+    SELECT coalesce(jsonb_agg(
+      jsonb_build_object(
+        'mac', d.mac,
+        'anydesk_id', d.anydesk_id,
+        'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
+        'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
+        'mac_ics', d.mac_ics,
+        'iot_id', d.iot_id,
+        'imei_sim', d.imei_sim,
+        'status', CASE
+          WHEN lower(d.status) = 'busy' THEN 'busy'
+          WHEN d.last_seen <> '' AND (
+            CASE WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T' THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes' ELSE FALSE END
+          ) THEN 'online'
+          ELSE 'offline'
+        END,
+        'last_seen', d.last_seen,
+        'app_version', d.app_version,
+        'storage_mb', d.storage_mb,
+        'task_id', d.task_id,
+        'notes', d.notes,
+        'qa_date', d.qa_date
+      ) ORDER BY d.created_at ASC
+    ), '[]'::JSONB) INTO v_res
+    FROM public.devices d
+    WHERE public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị'));
+
+    RETURN jsonb_build_object('status', 'ok', 'version', '5.0.0-rbac', 'backend', 'supabase', 'server_time', v_now_iso, 'devices', v_res);
+  END IF;
+
+  -- READ: GET_DEVICE_UPDATES (DELTA REALTIME SYNC)
+  IF v_action = 'get_device_updates' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.view') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem cập nhật thiết bị.');
+    END IF;
+    BEGIN
+      v_since_ts := NULLIF(trim(coalesce(payload->>'since', '')), '')::TIMESTAMPTZ;
+    EXCEPTION WHEN OTHERS THEN
+      v_since_ts := NULL;
+    END;
+    IF v_since_ts IS NULL THEN
+      v_since_ts := now() - interval '30 seconds';
+    END IF;
+
+    SELECT
+      coalesce(jsonb_agg(sub.obj ORDER BY sub.updated_at ASC), '[]'::JSONB),
+      to_char(max(sub.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    INTO v_res, v_max_upd
+    FROM (
+      SELECT d.updated_at, jsonb_build_object(
+        'mac', d.mac,
+        'anydesk_id', d.anydesk_id,
+        'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
+        'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
+        'mac_ics', d.mac_ics,
+        'iot_id', d.iot_id,
+        'imei_sim', d.imei_sim,
+        'status', CASE
+          WHEN lower(d.status) = 'busy' THEN 'busy'
+          WHEN d.last_seen <> '' AND (
+            CASE WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T' THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes' ELSE FALSE END
+          ) THEN 'online'
+          ELSE 'offline'
+        END,
+        'last_seen', d.last_seen,
+        'app_version', d.app_version,
+        'storage_mb', d.storage_mb,
+        'task_id', d.task_id,
+        'notes', d.notes,
+        'qa_date', d.qa_date,
+        'updated_at', to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      ) AS obj
+      FROM public.devices d
+      WHERE d.updated_at > v_since_ts
+        AND public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị'))
+      ORDER BY d.updated_at ASC
+      LIMIT 200
+    ) sub;
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'version', '5.0.0-rbac',
+      'backend', 'supabase',
+      'server_time', v_now_iso,
+      'next_cursor', coalesce(
+        v_max_upd,
+        to_char(GREATEST(v_since_ts, now() - interval '3 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      ),
+      'devices', v_res
+    );
+  END IF;
+
+  -- READ: GET_TEMPLATES
+  IF v_action = 'get_templates' THEN
+    IF public.sgl_actor_has_perm(v_actor, 'ota.deploy') OR public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
+      SELECT coalesce(jsonb_agg(
+        jsonb_build_object(
+          'template_name', t.template_name,
+          'steps_json', t.steps_json,
+          'description', t.description,
+          'created_by', t.created_by,
+          'created_at', t.created_at
+        ) ORDER BY t.template_name ASC
+      ), '[]'::JSONB) INTO v_res
+      FROM public.templates t;
+    ELSIF public.sgl_actor_has_perm(v_actor, 'devices.print') OR public.sgl_actor_has_perm(v_actor, 'devices.view') THEN
+      SELECT coalesce(jsonb_agg(
+        jsonb_build_object(
+          'template_name', t.template_name,
+          'steps_json', t.steps_json,
+          'description', t.description,
+          'created_by', t.created_by,
+          'created_at', t.created_at
+        )
+      ), '[]'::JSONB) INTO v_res
+      FROM public.templates t
+      WHERE t.template_name = 'sgl_printer_config';
+    ELSE
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem kịch bản hệ thống.');
+    END IF;
+    RETURN jsonb_build_object('status', 'ok', 'templates', v_res);
+  END IF;
+
+  -- READ: GET_TASKS (50 gan nhat)
+  IF v_action = 'get_tasks' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'ota.deploy') AND NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem hàng đợi nhiệm vụ OTA.');
+    END IF;
+    v_mac := public.sgl_norm_mac(payload->>'mac');
+    SELECT coalesce(jsonb_agg(sub.obj ORDER BY sub.created_at ASC), '[]'::JSONB) INTO v_res
+    FROM (
+      SELECT t.created_at, jsonb_build_object(
+        'task_id', t.task_id,
+        'template_name', t.template_name,
+        'target_mac', t.target_mac,
+        'status', t.status,
+        'created_at', t.created_at,
+        'claimed_at', t.claimed_at,
+        'completed_at', t.completed_at,
+        'result', t.result
+      ) AS obj
+      FROM public.tasks t
+      LEFT JOIN public.devices d ON upper(d.mac) = upper(t.target_mac)
+      WHERE (v_mac = '' OR upper(t.target_mac) = v_mac)
+        AND (
+          jsonb_array_length(v_allowed_projs) = 0
+          OR public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị'))
+        )
+      ORDER BY t.created_at DESC
+      LIMIT 50
+    ) sub;
+    RETURN jsonb_build_object('status', 'ok', 'tasks', v_res);
+  END IF;
+
+  -- READ: GET_QA_LOGS
+  IF v_action = 'get_qa_logs' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'qa.view') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem nhật ký QA.');
+    END IF;
+    v_filter_month := trim(coalesce(payload->>'month', ''));
+    SELECT coalesce(jsonb_agg(
+      jsonb_build_object(
+        'log_id', q.log_id,
+        'qa_date', q.qa_date,
+        'qa_month', q.qa_month,
+        'timestamp', q."timestamp",
+        'anydesk_id', q.anydesk_id,
+        'mac', q.mac,
+        'iot_id', q.iot_id,
+        'project', q.project,
+        'result', q.result,
+        'qa_round', q.qa_round,
+        'source', q.source,
+        'notes', q.notes,
+        'performed_by', q.performed_by
+      ) ORDER BY q.qa_date DESC, q."timestamp" DESC
+    ), '[]'::JSONB) INTO v_res
+    FROM public.qa_logs q
+    WHERE (v_filter_month = '' OR v_filter_month !~ '^\d{4}-\d{2}$' OR q.qa_month = v_filter_month)
+      AND public.sgl_project_allowed(v_allowed_projs, q.project);
+    RETURN jsonb_build_object('status', 'ok', 'logs', v_res);
+  END IF;
+
+  -- DELETE QA LOG
+  IF v_action = 'delete_qa_log' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'qa.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xóa lượt QA tính lương.');
+    END IF;
+    v_tid := trim(coalesce(payload->>'log_id', ''));
+    IF v_tid = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu log_id'); END IF;
+    DELETE FROM public.qa_logs WHERE log_id = v_tid;
+    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy dòng QA log: ' || v_tid); END IF;
+    PERFORM public.sgl_write_audit(v_actor, 'delete_qa_log', v_tid, '{}'::JSONB);
+    RETURN jsonb_build_object('status', 'ok', 'deleted_log_id', v_tid, 'message', 'Đã xóa lượt QA thành công.');
+  END IF;
+
+  -- UPDATE IOT ID & ANYDESK
   IF v_action = 'update_iot_id' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.edit') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền chỉnh sửa AnyDesk hoặc Mã IoT.');
+    END IF;
     v_old_ad := public.sgl_norm_ad(payload->>'old_anydesk_id');
     v_ad := public.sgl_norm_ad(payload->>'anydesk_id');
     v_mac := public.sgl_norm_mac(payload->>'mac');
@@ -889,7 +1715,6 @@ BEGIN
       RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu thông tin nhận diện thiết bị');
     END IF;
 
-    -- 1. Tim DONG GOC dang duoc chinh sua theo thu tu uu tien chat che (KHONG bat nham dong moi truoc!)
     SELECT * INTO v_dev FROM public.devices
     WHERE (v_mac <> '' AND NOT public.sgl_is_placeholder_mac(v_mac) AND mac = v_mac)
        OR (v_old_ad <> '' AND (anydesk_id = v_old_ad OR mac = 'CHUA_MAC_' || v_old_ad OR mac = 'BOX_' || v_old_ad))
@@ -913,7 +1738,10 @@ BEGIN
     END IF;
 
     IF FOUND THEN
-      -- 2. Kiem tra xem ma AnyDesk moi (v_ad) da ton tai tren MOT DONG KHAC hay chua
+      IF NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị thuộc dự án ngoài phạm vi quyền của bạn.');
+      END IF;
+
       v_has_target_dev := FALSE;
       IF v_ad <> '' THEN
         SELECT * INTO v_target_dev FROM public.devices
@@ -924,8 +1752,11 @@ BEGIN
         v_has_target_dev := FOUND;
       END IF;
 
-      -- 2A. Dong goc la dong cho (CHUA_MAC_...) nhung AnyDesk moi da ton tai (VD: box that trong Kho thiet bi)
-      --     -> Gop du an/IoT/thong tin sang dong dich va XOA DONG CHO CU (chong trung dong & trung QA_Logs!)
+      IF v_has_target_dev AND NOT public.sgl_project_allowed(v_allowed_projs, v_target_dev.project) THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị đích thuộc dự án ngoài phạm vi quyền của bạn.');
+      END IF;
+
+      -- 2A
       IF v_has_target_dev AND public.sgl_is_placeholder_mac(v_dev.mac) THEN
         IF coalesce(trim(v_target_dev.iot_id), '') <> ''
            AND v_iot <> ''
@@ -962,7 +1793,6 @@ BEGIN
 
         DELETE FROM public.devices WHERE mac = v_dev.mac;
 
-        -- Chuyen / chong trung QA_Logs cua dong CHUA_MAC cu sang dong dich
         SELECT EXISTS(
           SELECT 1 FROM public.qa_logs
           WHERE (v_ad <> '' AND anydesk_id = v_ad)
@@ -982,8 +1812,9 @@ BEGIN
 
         PERFORM public.sgl_record_qa_event(
           v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id',
-          coalesce(nullif(trim(v_target_dev.notes), ''), v_dev.notes)
+          coalesce(nullif(trim(v_target_dev.notes), ''), v_dev.notes), v_actor_user
         );
+        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_target_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'merged', true));
         RETURN jsonb_build_object(
           'status', 'ok',
           'merged', true,
@@ -998,7 +1829,7 @@ BEGIN
         );
       END IF;
 
-      -- 2B. Dong goc co MAC that, dong trung v_ad la dong cho (CHUA_MAC_...) -> Gop vao dong MAC that va xoa dong cho
+      -- 2B
       IF v_has_target_dev AND NOT public.sgl_is_placeholder_mac(v_dev.mac) AND public.sgl_is_placeholder_mac(v_target_dev.mac) THEN
         v_final_proj := CASE
           WHEN coalesce(trim(v_dev.project), '') NOT IN ('', 'Kho thiết bị') THEN trim(v_dev.project)
@@ -1027,7 +1858,8 @@ BEGIN
         SET anydesk_id = v_ad, iot_id = CASE WHEN v_iot <> '' THEN v_iot ELSE iot_id END, project = v_final_proj
         WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id);
 
-        PERFORM public.sgl_record_qa_event(v_ad, v_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_dev.notes);
+        PERFORM public.sgl_record_qa_event(v_ad, v_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_dev.notes, v_actor_user);
+        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'merged', true));
         RETURN jsonb_build_object(
           'status', 'ok',
           'merged', true,
@@ -1042,7 +1874,7 @@ BEGIN
         );
       END IF;
 
-      -- 2C. Ca 2 dong deu co MAC that khac nhau -> Chan ghi de neu box dich da co IoT khac; neu trong thi chuyen IoT & xoa IoT o box cu
+      -- 2C
       IF v_has_target_dev AND NOT public.sgl_is_placeholder_mac(v_dev.mac) AND NOT public.sgl_is_placeholder_mac(v_target_dev.mac) THEN
         IF coalesce(trim(v_target_dev.iot_id), '') <> '' AND v_iot <> '' AND trim(v_target_dev.iot_id) <> v_iot THEN
           RETURN jsonb_build_object(
@@ -1075,7 +1907,8 @@ BEGIN
             updated_at = now()
         WHERE mac = v_dev.mac;
 
-        PERFORM public.sgl_record_qa_event(v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_target_dev.notes);
+        PERFORM public.sgl_record_qa_event(v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_target_dev.notes, v_actor_user);
+        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_target_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'cleared_mac', v_dev.mac));
         RETURN jsonb_build_object(
           'status', 'ok',
           'merged', true,
@@ -1091,7 +1924,7 @@ BEGIN
         );
       END IF;
 
-      -- 2D. Truong hop binh thuong (AnyDesk moi chua ton tai tren dong khac): cap nhat tai cho
+      -- 2D
       v_final_mac := CASE WHEN v_ad <> '' AND public.sgl_is_placeholder_mac(v_dev.mac) THEN 'CHUA_MAC_' || v_ad ELSE v_dev.mac END;
       v_qa_date := public.sgl_norm_qa_date(v_dev.qa_date);
       IF v_qa_date = '' AND public.sgl_should_auto_qa(v_dev.project, v_iot) THEN
@@ -1106,7 +1939,6 @@ BEGIN
           updated_at = now()
       WHERE mac = v_dev.mac;
 
-      -- Cap nhat luon AnyDesk/MAC trong QA_Logs de khong bi tinh trung luot QA khi sua AnyDesk
       IF v_ad <> '' AND (v_dev.anydesk_id <> v_ad OR v_dev.mac <> v_final_mac) THEN
         UPDATE public.qa_logs
         SET anydesk_id = v_ad,
@@ -1118,8 +1950,9 @@ BEGIN
       PERFORM public.sgl_record_qa_event(
         coalesce(nullif(v_ad, ''), v_dev.anydesk_id),
         v_final_mac,
-        v_iot, v_dev.project, v_qa_date, 'update_iot_id', v_dev.notes
+        v_iot, v_dev.project, v_qa_date, 'update_iot_id', v_dev.notes, v_actor_user
       );
+      PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_final_mac, jsonb_build_object('anydesk_id', coalesce(nullif(v_ad, ''), v_dev.anydesk_id), 'iot_id', v_iot));
       RETURN jsonb_build_object(
         'status', 'ok',
         'message', 'Đã cập nhật AnyDesk & Mã IoT trên Supabase!',
@@ -1131,17 +1964,27 @@ BEGIN
         'qa_date', v_qa_date
       );
     ELSE
+      IF NOT public.sgl_project_allowed(v_allowed_projs, 'Kho thiết bị') THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép tạo thiết bị mới trong Kho thiết bị.');
+      END IF;
       v_res := public.sgl_upsert_device(coalesce(nullif(v_mac, ''), 'CHUA_MAC_' || v_ad), v_ad, jsonb_build_object('iot_id', v_iot, 'project', 'Kho thiết bị'));
+      PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_res->>'mac', jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'created', true));
       RETURN jsonb_build_object('status', 'ok', 'message', 'Đã tạo mới & cập nhật Mã IoT!', 'mac', v_res->>'mac', 'project', v_res->>'project', 'anydesk_id', v_ad, 'iot_id', v_iot, 'qa_date', v_res->>'qa_date');
     END IF;
   END IF;
 
   -- ASSIGN PROJECT (BATCH TRONG 1 TRANSACTION)
   IF v_action = 'assign_project' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.edit') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền gán hoặc chuyển dự án cho thiết bị.');
+    END IF;
     v_proj := trim(coalesce(payload->>'project', ''));
     v_soft := trim(coalesce(payload->>'software', ''));
     v_macs := payload->'target_macs';
     IF v_proj = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu project'); END IF;
+    IF NOT public.sgl_project_allowed(v_allowed_projs, v_proj) THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép gán thiết bị sang dự án: ' || v_proj);
+    END IF;
     IF jsonb_typeof(v_macs) = 'string' THEN v_macs := (v_macs#>>'{}')::JSONB; END IF;
     IF v_macs IS NULL OR jsonb_typeof(v_macs) <> 'array' THEN RETURN jsonb_build_object('status', 'error', 'message', 'target_macs không hợp lệ'); END IF;
 
@@ -1150,8 +1993,11 @@ BEGIN
       v_mac := public.sgl_norm_mac(v_elem);
       SELECT * INTO v_dev FROM public.devices WHERE mac = v_mac LIMIT 1;
       IF NOT FOUND THEN CONTINUE; END IF;
+      IF NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_dev.mac || ' thuộc dự án ngoài phạm vi quyền của bạn.');
+      END IF;
 
-      v_qa_ev := public.sgl_record_qa_event(v_dev.anydesk_id, v_dev.mac, v_dev.iot_id, v_proj, v_qa_date, 'assign_project', v_dev.notes);
+      v_qa_ev := public.sgl_record_qa_event(v_dev.anydesk_id, v_dev.mac, v_dev.iot_id, v_proj, v_qa_date, 'assign_project', v_dev.notes, v_actor_user);
       IF v_qa_ev->>'action' IN ('created', 'flipped_pass_to_error') THEN v_qa_ev_cnt := v_qa_ev_cnt + 1; END IF;
 
       UPDATE public.devices
@@ -1172,11 +2018,15 @@ BEGIN
       v_cnt := v_cnt + 1;
     END LOOP;
 
+    PERFORM public.sgl_write_audit(v_actor, 'assign_project', v_proj, jsonb_build_object('updated_count', v_cnt, 'software', v_soft));
     RETURN jsonb_build_object('status', 'ok', 'updated_count', v_cnt, 'qa_stamped_count', v_qa_cnt, 'qa_events_recorded', v_qa_ev_cnt, 'project', v_proj, 'software', v_soft);
   END IF;
 
   -- SET QA DATE (BACKFILL)
   IF v_action = 'set_qa_date' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'qa.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền chỉnh sửa hoặc chốt ngược ngày QA.');
+    END IF;
     v_qa_date := public.sgl_norm_qa_date(payload->>'qa_date');
     v_proj := trim(coalesce(payload->>'project', ''));
     v_only_missing := lower(coalesce(payload->>'only_missing', 'false')) = 'true';
@@ -1185,8 +2035,11 @@ BEGIN
 
     FOR v_dev IN
       SELECT * FROM public.devices d
-      WHERE (v_macs IS NOT NULL AND jsonb_typeof(v_macs) = 'array' AND d.mac IN (SELECT public.sgl_norm_mac(x) FROM jsonb_array_elements_text(v_macs) x))
-         OR ((v_macs IS NULL OR jsonb_typeof(v_macs) <> 'array') AND v_proj <> '' AND d.project = v_proj AND public.sgl_should_auto_qa(d.project, d.iot_id))
+      WHERE (
+        (v_macs IS NOT NULL AND jsonb_typeof(v_macs) = 'array' AND d.mac IN (SELECT public.sgl_norm_mac(x) FROM jsonb_array_elements_text(v_macs) x))
+        OR ((v_macs IS NULL OR jsonb_typeof(v_macs) <> 'array') AND v_proj <> '' AND d.project = v_proj AND public.sgl_should_auto_qa(d.project, d.iot_id))
+      )
+      AND public.sgl_project_allowed(v_allowed_projs, d.project)
     LOOP
       IF v_only_missing AND coalesce(v_dev.qa_date, '') <> '' THEN CONTINUE; END IF;
       UPDATE public.devices SET qa_date = v_qa_date, updated_at = now() WHERE mac = v_dev.mac;
@@ -1200,23 +2053,27 @@ BEGIN
         ) INTO v_has_log;
         IF NOT v_has_log THEN
           v_idx := v_idx + 1;
-          INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes)
+          INSERT INTO public.qa_logs(log_id, qa_date, qa_month, "timestamp", anydesk_id, mac, iot_id, project, result, qa_round, source, notes, performed_by)
           VALUES (
             'QA_BF_' || (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || v_idx,
             v_qa_date, substring(v_qa_date FROM 1 FOR 7), v_now_iso,
             v_dev.anydesk_id, v_dev.mac, v_dev.iot_id, v_dev.project,
             CASE WHEN public.sgl_is_error_project(v_dev.project) THEN 'ERROR' ELSE 'PASS' END,
-            1, 'backfill', v_dev.notes
+            1, 'backfill', v_dev.notes, v_actor_user
           );
         END IF;
       END IF;
     END LOOP;
 
+    PERFORM public.sgl_write_audit(v_actor, 'set_qa_date', v_proj, jsonb_build_object('qa_date', v_qa_date, 'updated_count', v_cnt));
     RETURN jsonb_build_object('status', 'ok', 'updated_count', v_cnt, 'qa_date', v_qa_date, 'project', v_proj);
   END IF;
 
-  -- CREATE TASK
+  -- CREATE TASK (OTA DEPLOY)
   IF v_action = 'create_task' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'ota.deploy') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền triển khai lệnh OTA xuống thiết bị.');
+    END IF;
     v_proj := trim(coalesce(payload->>'template_name', ''));
     v_macs := payload->'target_macs';
     IF v_proj = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu template_name'); END IF;
@@ -1225,8 +2082,16 @@ BEGIN
 
     IF NOT EXISTS(SELECT 1 FROM public.templates WHERE lower(template_name) = lower(v_proj)) THEN
       IF payload ? 'steps_json' THEN
+        IF NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn chỉ được chạy kịch bản có sẵn, không có quyền tạo mới kịch bản tùy biến.');
+        END IF;
+        v_steps := coalesce(payload->>'steps_json', '[]');
+        v_safe_err := public.sgl_validate_safe_steps(v_steps);
+        IF v_safe_err IS NOT NULL THEN
+          RETURN jsonb_build_object('status', 'error', 'message', v_safe_err);
+        END IF;
         INSERT INTO public.templates(template_name, steps_json, description, created_by, created_at)
-        VALUES (v_proj, coalesce(payload->>'steps_json', '[]'), coalesce(payload->>'description', ''), 'auto', v_now_iso)
+        VALUES (v_proj, v_steps, coalesce(payload->>'description', ''), coalesce(nullif(v_actor_user, ''), 'auto'), v_now_iso)
         ON CONFLICT (template_name) DO NOTHING;
       ELSE
         RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy template: ' || v_proj);
@@ -1237,6 +2102,12 @@ BEGIN
     FOR v_elem IN SELECT jsonb_array_elements_text(v_macs) LOOP
       v_mac := public.sgl_norm_mac(v_elem);
       IF v_mac = '' THEN CONTINUE; END IF;
+      IF jsonb_array_length(v_allowed_projs) > 0 THEN
+        SELECT * INTO v_dev FROM public.devices WHERE mac = v_mac LIMIT 1;
+        IF FOUND AND NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_mac || ' thuộc dự án ngoài phạm vi quyền của bạn.');
+        END IF;
+      END IF;
       v_tid := 'TASK_' || v_base_ts || '_' || v_idx;
       INSERT INTO public.tasks(task_id, template_name, target_mac, status, created_at)
       VALUES (v_tid, v_proj, v_mac, 'pending', v_now_iso);
@@ -1244,6 +2115,7 @@ BEGIN
       v_idx := v_idx + 1;
     END LOOP;
 
+    PERFORM public.sgl_write_audit(v_actor, 'create_task', v_proj, jsonb_build_object('count', v_idx));
     RETURN jsonb_build_object('status', 'ok', 'task_ids', v_task_ids);
   END IF;
 
@@ -1252,21 +2124,66 @@ BEGIN
     v_proj := trim(coalesce(payload->>'template_name', ''));
     IF v_proj = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu template_name'); END IF;
     v_steps := CASE WHEN jsonb_typeof(payload->'steps_json') IN ('object', 'array') THEN (payload->'steps_json')::TEXT ELSE coalesce(payload->>'steps_json', '[]') END;
+
+    v_is_printer_cfg := FALSE;
+    IF v_proj = 'sgl_printer_config' THEN
+      BEGIN
+        v_steps_json := v_steps::JSONB;
+        IF jsonb_typeof(v_steps_json) = 'array'
+           AND jsonb_array_length(v_steps_json) = 1
+           AND (v_steps_json->0->>'action') = 'printer_server' THEN
+          v_is_printer_cfg := TRUE;
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        v_is_printer_cfg := FALSE;
+      END;
+    END IF;
+
+    IF v_is_printer_cfg THEN
+      IF NOT (
+        public.sgl_actor_has_perm(v_actor, 'settings.manage')
+        OR public.sgl_actor_has_perm(v_actor, 'devices.print')
+        OR public.sgl_actor_has_perm(v_actor, 'templates.manage')
+      ) THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền đồng bộ cấu hình máy in.');
+      END IF;
+    ELSE
+      IF NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền tạo hoặc chỉnh sửa kịch bản OTA.');
+      END IF;
+      v_safe_err := public.sgl_validate_safe_steps(v_steps);
+      IF v_safe_err IS NOT NULL THEN
+        RETURN jsonb_build_object('status', 'error', 'message', v_safe_err);
+      END IF;
+    END IF;
+
     INSERT INTO public.templates(template_name, steps_json, description, created_by, created_at)
-    VALUES (v_proj, v_steps, coalesce(payload->>'description', ''), coalesce(nullif(payload->>'created_by', ''), 'admin'), v_now_iso)
+    VALUES (v_proj, v_steps, coalesce(payload->>'description', ''), coalesce(nullif(v_actor_user, ''), nullif(payload->>'created_by', ''), 'admin'), v_now_iso)
     ON CONFLICT (template_name) DO UPDATE
       SET steps_json = EXCLUDED.steps_json,
           description = EXCLUDED.description,
           created_by = EXCLUDED.created_by,
           created_at = EXCLUDED.created_at;
+
+    PERFORM public.sgl_write_audit(v_actor, 'save_template', v_proj, '{}'::JSONB);
     RETURN jsonb_build_object('status', 'ok');
   END IF;
 
   -- BATCH IMPORT DEVICES
   IF v_action = 'batch_import_devices' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.import') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền import hàng loạt thiết bị dự án cũ.');
+    END IF;
     v_macs := payload->'devices';
     IF jsonb_typeof(v_macs) = 'string' THEN v_macs := (v_macs#>>'{}')::JSONB; END IF;
     IF v_macs IS NULL OR jsonb_typeof(v_macs) <> 'array' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Danh sách devices không hợp lệ'); END IF;
+
+    FOR v_item IN SELECT jsonb_array_elements(v_macs) LOOP
+      v_proj := coalesce(nullif(trim(coalesce(v_item->>'project', '')), ''), 'Kho thiết bị');
+      IF NOT public.sgl_project_allowed(v_allowed_projs, v_proj) THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép import thiết bị vào dự án: ' || v_proj);
+      END IF;
+    END LOOP;
 
     FOR v_item IN SELECT jsonb_array_elements(v_macs) LOOP
       v_mac := public.sgl_norm_mac(v_item->>'mac');
@@ -1276,20 +2193,30 @@ BEGIN
       PERFORM public.sgl_upsert_device(v_mac, v_ad, v_item);
       v_cnt := v_cnt + 1;
     END LOOP;
+    PERFORM public.sgl_write_audit(v_actor, 'batch_import_devices', 'devices', jsonb_build_object('imported_count', v_cnt));
     RETURN jsonb_build_object('status', 'ok', 'imported_count', v_cnt, 'message', 'Đã nạp thành công ' || v_cnt || ' thiết bị vào Supabase!');
   END IF;
 
   -- COMPATIBILITY ACTIONS
   IF v_action IN ('sync_project_sheets', 'sync_dashboard') THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'settings.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền đồng bộ tách Sheet hệ thống.');
+    END IF;
     SELECT count(*) INTO v_cnt FROM public.devices;
     RETURN jsonb_build_object('status', 'ok', 'total_devices', v_cnt, 'message', 'Đang chạy trực tiếp trên Supabase PostgreSQL (' || v_cnt || ' box) — dữ liệu luôn đồng bộ realtime!');
   END IF;
 
   IF v_action = 'get_external_sheet_config' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'settings.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem cấu hình Google Sheet ngoài.');
+    END IF;
     RETURN jsonb_build_object('status', 'ok', 'config', jsonb_build_object('enabled', false, 'sheet_url', '', 'spreadsheet_id', '', 'sheet_name', '', 'col_anydesk', 'C', 'col_mac', 'D', 'col_iot', 'B', 'col_ics', '', 'start_row', 2, 'filter_projects', '', 'require_iot', false));
   END IF;
 
   IF v_action = 'get_cmsiot_config_status' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'settings.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem cấu hình SaigonIoT CMS.');
+    END IF;
     RETURN jsonb_build_object('status', 'ok', 'configured', false, 'username_hint', '');
   END IF;
 

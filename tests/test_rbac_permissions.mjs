@@ -1,0 +1,334 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
+const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
+const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
+const APP_JS_PATH = path.join(ROOT, "web", "app.js");
+
+function testSupabaseSchemaRbac() {
+  const sql = fs.readFileSync(SQL_PATH, "utf8");
+
+  // 1. Tables & column
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.app_users/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.app_sessions/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.audit_logs/i);
+  assert.match(sql, /ALTER TABLE public\.qa_logs ADD COLUMN IF NOT EXISTS performed_by/i);
+  assert.match(sql, /CHECK \(role IN \('super_admin', 'technician', 'viewer'\)\)/i);
+  assert.ok(!sql.includes("'operator'"), "Không được chứa vai trò operator đã loại bỏ");
+
+  // 2. pgcrypto schema-qualified calls
+  assert.match(sql, /extensions\.crypt\(/);
+  assert.match(sql, /extensions\.gen_salt\('bf', 10\)/);
+  assert.match(sql, /extensions\.gen_random_bytes\(32\)/);
+
+  // 3. Role permissions (technician co devices.import & ota.deploy)
+  const techBlock = sql.match(/WHEN 'technician' THEN ARRAY\[([\s\S]*?)\]/);
+  assert.ok(techBlock, "Phải có định nghĩa quyền cho technician");
+  for (const perm of [
+    "devices.view",
+    "devices.anydesk",
+    "devices.print",
+    "devices.edit",
+    "devices.import",
+    "qa.view",
+    "ota.deploy"
+  ]) {
+    assert.ok(techBlock[1].includes(`'${perm}'`), `technician phải có quyền ${perm}`);
+  }
+  assert.ok(!techBlock[1].includes("'qa.manage'"));
+  assert.ok(!techBlock[1].includes("'templates.manage'"));
+  assert.ok(!techBlock[1].includes("'settings.manage'"));
+  assert.ok(!techBlock[1].includes("'users.manage'"));
+
+  // 4. Anti-lockout & FORBIDDEN vs UNAUTHORIZED
+  assert.match(sql, /'code', 'FORBIDDEN'/);
+  assert.match(sql, /'code', 'UNAUTHORIZED'/);
+  assert.match(sql, /Quản trị tối cao \(super_admin\) đang hoạt động cuối cùng/);
+  assert.match(sql, /Không thể tự khóa tài khoản đang đăng nhập/);
+
+  console.log("✅ Supabase SQL RBAC schema & rules passed");
+}
+
+function loadCodeGsSandbox(mockSupabaseVerifyHandler) {
+  const code = fs.readFileSync(CODE_GS_PATH, "utf8");
+  const cacheStore = {};
+  const sandbox = {
+    console,
+    Logger: { log: () => {} },
+    UrlFetchApp: {
+      fetch: (_url, opts) => {
+        const body = JSON.parse(opts.payload || "{}").payload || {};
+        const res = mockSupabaseVerifyHandler(body);
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify(res)
+        };
+      }
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (Object.prototype.hasOwnProperty.call(cacheStore, k) ? cacheStore[k] : null),
+        put: (k, v) => { cacheStore[k] = String(v); }
+      })
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: () => "",
+        setProperty: () => {}
+      })
+    },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: "SHA_256" },
+      Charset: { UTF_8: "UTF_8" },
+      computeDigest: (_alg, str) => {
+        // Simple deterministic digest mock for cache-key hashing in unit test
+        const out = [];
+        for (let i = 0; i < 32; i++) out.push((str.charCodeAt(i % str.length) + i) & 0xff);
+        return out;
+      }
+    }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox, { filename: "Code.gs" });
+  return sandbox;
+}
+
+function testCodeGsRbacBridge() {
+  const techUser = {
+    id: 2,
+    username: "kythuat01",
+    role: "technician",
+    permissions: ["devices.view", "devices.anydesk", "devices.print", "devices.edit", "devices.import", "qa.view", "ota.deploy"]
+  };
+  const viewerUser = {
+    id: 3,
+    username: "ketoan01",
+    role: "viewer",
+    permissions: ["devices.view", "qa.view"]
+  };
+
+  const sandbox = loadCodeGsSandbox((payload) => {
+    if (payload.action === "verify_auth") {
+      if (payload.auth_token === "sgl_sess_tech_valid") {
+        return { status: "ok", authenticated: true, user: techUser };
+      }
+      if (payload.auth_token === "sgl_sess_viewer_valid") {
+        return { status: "ok", authenticated: true, user: viewerUser };
+      }
+    }
+    return { status: "error", code: "UNAUTHORIZED", message: "Invalid token" };
+  });
+
+  // Technician allowed actions
+  assert.equal(sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_tech_valid" }), null);
+  assert.equal(sandbox.requireActionAuth("sync_device_to_external_sheet", { auth_token: "sgl_sess_tech_valid" }), null);
+  assert.equal(sandbox.requireActionAuth("create_task", { auth_token: "sgl_sess_tech_valid" }), null);
+
+  // Technician forbidden actions
+  const techSaveExt = sandbox.requireActionAuth("save_external_sheet_config", { auth_token: "sgl_sess_tech_valid" });
+  assert.equal(techSaveExt.code, "FORBIDDEN");
+  const techDelQa = sandbox.requireActionAuth("delete_qa_log", { auth_token: "sgl_sess_tech_valid" });
+  assert.equal(techDelQa.code, "FORBIDDEN");
+
+  // Viewer allowed vs forbidden
+  assert.equal(sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_viewer_valid" }), null);
+  assert.equal(sandbox.requireActionAuth("get_qa_logs", { auth_token: "sgl_sess_viewer_valid" }), null);
+  const viewerExt = sandbox.requireActionAuth("sync_device_to_external_sheet", { auth_token: "sgl_sess_viewer_valid" });
+  assert.equal(viewerExt.code, "FORBIDDEN");
+
+  // Invalid session token -> UNAUTHORIZED
+  const badTok = sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_invalid" });
+  assert.equal(badTok.code, "UNAUTHORIZED");
+
+  console.log("✅ Code.gs RBAC verification bridge tests passed");
+}
+
+function loadFrontendSandbox() {
+  const code = fs.readFileSync(APP_JS_PATH, "utf8");
+  const localMap = {};
+  const sessionMap = {};
+  const elements = {};
+  const makeEl = (id) => {
+    if (!elements[id]) {
+      elements[id] = {
+        id,
+        value: "",
+        textContent: "",
+        innerHTML: "",
+        checked: false,
+        hidden: false,
+        disabled: false,
+        style: {},
+        classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false },
+        setAttribute: () => {},
+        removeAttribute: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+    }
+    return elements[id];
+  };
+
+  let logoutCalls = 0;
+  const toasts = [];
+  const storageApi = (map) => ({
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null),
+    setItem: (k, v) => { map[k] = String(v); },
+    removeItem: (k) => { delete map[k]; }
+  });
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    URL,
+    Blob,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ status: "error", code: "FORBIDDEN", message: "Không có quyền" })
+    }),
+    AbortController,
+    window: {
+      location: { search: "", hostname: "example.github.io", origin: "https://example.github.io", href: "" },
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      addEventListener: () => {}
+    },
+    document: {
+      hidden: false,
+      querySelector: () => ({ content: "" }),
+      querySelectorAll: () => [],
+      getElementById: (id) => makeEl(id),
+      addEventListener: () => {},
+      documentElement: { style: {} },
+      body: { classList: { toggle: () => {} } }
+    },
+    localStorage: storageApi(localMap),
+    sessionStorage: storageApi(sessionMap),
+    navigator: { userAgent: "node-test" }
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox, { filename: "app.js" });
+
+  // Wrap showToast and handleLogout to observe behavior
+  const origLogout = sandbox.handleLogout;
+  sandbox.showToast = (msg, isError) => toasts.push({ msg, isError: !!isError });
+  sandbox.handleLogout = (msg) => {
+    logoutCalls++;
+    return origLogout(msg);
+  };
+  sandbox.RBAC_ROLES = vm.runInContext("RBAC_ROLES", sandbox);
+  sandbox.state = vm.runInContext("state", sandbox);
+  makeEl("selFilterProject").value = "ALL";
+  makeEl("selFilterSoftware").value = "ALL";
+  makeEl("selFilterStatus").value = "ALL";
+
+  return { sandbox, elements, toasts, getLogoutCalls: () => logoutCalls, resetCounters: () => { logoutCalls = 0; toasts.length = 0; } };
+}
+
+async function testFrontendRbac() {
+  const { sandbox, elements, toasts, getLogoutCalls, resetCounters } = loadFrontendSandbox();
+
+  // 1. Roles check (3 roles, no operator)
+  const roleKeys = Object.keys(sandbox.RBAC_ROLES);
+  assert.deepEqual(roleKeys.sort(), ["super_admin", "technician", "viewer"]);
+
+  const techPerms = sandbox.computeEffectivePermissions("technician", [], []);
+  assert.ok(techPerms.includes("devices.import"));
+  assert.ok(techPerms.includes("ota.deploy"));
+  assert.ok(!techPerms.includes("templates.manage"));
+  assert.ok(!techPerms.includes("settings.manage"));
+  assert.ok(!techPerms.includes("users.manage"));
+
+  // Override grant & revoke
+  const customTech = sandbox.computeEffectivePermissions("technician", ["templates.manage"], ["devices.anydesk"]);
+  assert.ok(customTech.includes("templates.manage"));
+  assert.ok(!customTech.includes("devices.anydesk"));
+
+  // 2. Validate session object (supabase_rbac)
+  const normSess = sandbox.validateAndNormalizeSessionObj({
+    mode: "supabase_rbac",
+    token: "sgl_sess_abcdef123456",
+    user: { id: 2, username: "kythuat01", full_name: "Ky Thuat", role: "technician" },
+    expiresAt: Date.now() + 60000
+  });
+  assert.ok(normSess);
+  assert.equal(normSess.user.role, "technician");
+  assert.ok(normSess.user.permissions.includes("ota.deploy"));
+
+  // 3. Tab access & renderDeviceTable for viewer
+  sandbox.state.currentUser = {
+    id: 3,
+    username: "ketoan",
+    full_name: "Ke Toan",
+    role: "viewer",
+    permissions: ["devices.view", "qa.view"]
+  };
+  assert.equal(sandbox.canAccessTab("tab-dashboard"), true);
+  assert.equal(sandbox.canAccessTab("tab-deploy"), false);
+  assert.equal(sandbox.canAccessTab("tab-builder"), false);
+  assert.equal(sandbox.canAccessTab("tab-settings"), false);
+  assert.equal(sandbox.canAccessTab("tab-users"), false);
+
+  sandbox.state.devices = [{
+    mac: "AABBCCDDEEFF",
+    anydesk_id: "123456789",
+    iot_id: "11250",
+    project: "Xa A",
+    software: "Radio 3.6",
+    status: "online",
+    last_seen: new Date().toISOString()
+  }];
+  sandbox.renderDeviceTable();
+  const viewerHtml = elements["deviceTableBody"].innerHTML;
+  assert.ok(viewerHtml.includes("Chỉ xem"), "Viewer phải thấy nhãn Chỉ xem ở cột thao tác");
+  assert.ok(!viewerHtml.includes("connectAnyDesk("), "Viewer không được thấy nút AnyDesk");
+  assert.ok(!viewerHtml.includes("quickAssignSingle("), "Viewer không được thấy nút Dự án");
+  assert.ok(!viewerHtml.includes("printDeviceLabel("), "Viewer không được thấy nút In Tem");
+  assert.ok(!viewerHtml.includes("openEditIotModal("), "Viewer không được thấy nút Sửa IoT");
+
+  // 4. Technician renderDeviceTable has AnyDesk, Dự án, In Tem, Sửa IoT
+  sandbox.state.currentUser = {
+    id: 2,
+    username: "kythuat",
+    full_name: "Ky Thuat",
+    role: "technician",
+    permissions: sandbox.computeEffectivePermissions("technician", [], [])
+  };
+  assert.equal(sandbox.canAccessTab("tab-deploy"), true);
+  assert.equal(sandbox.canAccessTab("tab-builder"), false);
+  sandbox.renderDeviceTable();
+  const techHtml = elements["deviceTableBody"].innerHTML;
+  assert.ok(techHtml.includes("connectAnyDesk("));
+  assert.ok(techHtml.includes("quickAssignSingle("));
+  assert.ok(techHtml.includes("printDeviceLabel("));
+  assert.ok(techHtml.includes("openEditIotModal("));
+
+  // 5. FORBIDDEN response must NOT trigger logout; UNAUTHORIZED must trigger logout
+  resetCounters();
+  const forbRes = await sandbox.apiSupabaseRpc({ action: "save_template" });
+  assert.equal(forbRes.code, "FORBIDDEN");
+  assert.equal(getLogoutCalls(), 0);
+  assert.ok(toasts.some(t => t.isError && t.msg.includes("Không có quyền")));
+
+  resetCounters();
+  sandbox.fetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ status: "error", code: "UNAUTHORIZED", message: "Expired" })
+  });
+  await assert.rejects(() => sandbox.apiSupabaseRpc({ action: "get_devices" }), /Expired/);
+  assert.equal(getLogoutCalls(), 1);
+
+  console.log("✅ Frontend RBAC permissions, UI hiding & error handling tests passed");
+}
+
+testSupabaseSchemaRbac();
+testCodeGsRbacBridge();
+await testFrontendRbac();
