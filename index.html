@@ -141,15 +141,15 @@
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                 <path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
-              <span>Cổng Xác Thực Quản Trị</span>
+              <span>Cổng Xác Thực Hệ Thống</span>
             </div>
             <h2 class="login-title">Đăng nhập hệ thống</h2>
-            <p class="login-subtitle">Nhập thông tin tài khoản quản trị thiết bị truyền thanh SGL</p>
+            <p class="login-subtitle">Nhập tài khoản được cấp để truy cập hệ thống quản trị thiết bị truyền thanh SGL</p>
           </div>
 
           <form id="loginForm" onsubmit="handleLoginSubmit(event)" autocomplete="on">
             <div class="form-row">
-              <label for="loginUsername">Tài khoản quản trị</label>
+              <label for="loginUsername">Tên đăng nhập</label>
               <div class="input-with-icon">
                 <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -159,7 +159,7 @@
                   type="text"
                   id="loginUsername"
                   class="input-control"
-                  placeholder="Nhập tài khoản quản trị"
+                  placeholder="Nhập tên đăng nhập (VD: admin, kythuat...)"
                   autocomplete="username"
                   required
                 />
@@ -262,7 +262,7 @@
       <div class="sidebar-section">
         <div class="sidebar-section-label">ĐIỀU HÀNH CHÍNH</div>
         <nav class="nav-tabs">
-          <button type="button" class="nav-tab active" data-tab="tab-dashboard" onclick="switchTab('tab-dashboard')" title="Dashboard Thực Địa">
+          <button type="button" class="nav-tab active" data-tab="tab-dashboard" data-perm="devices.view" onclick="switchTab('tab-dashboard')" title="Dashboard Thực Địa">
             <span class="nav-tab-left">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <rect x="3" y="3" width="7" height="9" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
@@ -275,7 +275,7 @@
             <span class="nav-count mono" id="navBadgeTotal">0</span>
           </button>
 
-          <button type="button" class="nav-tab" data-tab="tab-deploy" onclick="switchTab('tab-deploy')" title="Triển Khai OTA (GĐ2)">
+          <button type="button" class="nav-tab" data-tab="tab-deploy" data-perm="ota.deploy" onclick="switchTab('tab-deploy')" title="Triển Khai OTA (GĐ2)">
             <span class="nav-tab-left">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -285,7 +285,7 @@
             </span>
           </button>
 
-          <button type="button" class="nav-tab" data-tab="tab-builder" onclick="switchTab('tab-builder')" title="Trình Tạo Kịch Bản">
+          <button type="button" class="nav-tab" data-tab="tab-builder" data-perm="templates.manage" onclick="switchTab('tab-builder')" title="Trình Tạo Kịch Bản">
             <span class="nav-tab-left">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <polyline points="4 17 10 11 4 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -295,7 +295,7 @@
             </span>
           </button>
 
-          <button type="button" class="nav-tab" data-tab="tab-settings" onclick="switchTab('tab-settings')" title="Cấu Hình &amp; Sheet">
+          <button type="button" class="nav-tab" data-tab="tab-settings" data-perm="settings.manage" onclick="switchTab('tab-settings')" title="Cấu Hình &amp; Sheet">
             <span class="nav-tab-left">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/>
@@ -304,13 +304,23 @@
               <span class="nav-label">Cấu Hình &amp; Sheet</span>
             </span>
           </button>
+
+          <button type="button" class="nav-tab" data-tab="tab-users" data-perm="users.manage" onclick="switchTab('tab-users')" title="Tài Khoản &amp; Phân Quyền">
+            <span class="nav-tab-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span class="nav-label">Tài Khoản &amp; Quyền</span>
+            </span>
+          </button>
         </nav>
       </div>
 
       <div class="sidebar-section">
         <div class="sidebar-section-label">TIỆN ÍCH NHANH</div>
         <div class="sidebar-quick-links">
-          <button type="button" class="sidebar-link" onclick="openQaStatsModal()" title="Thống Kê QA Tháng">
+          <button type="button" class="sidebar-link" data-perm="qa.view" onclick="openQaStatsModal()" title="Thống Kê QA Tháng">
             <svg class="ic-emerald" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <line x1="18" y1="20" x2="18" y2="10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
               <line x1="12" y1="20" x2="12" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
@@ -319,7 +329,7 @@
             <span class="nav-label">Thống Kê QA Tháng</span>
           </button>
 
-          <a id="btnOpenSheetTop" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" rel="noopener" class="sidebar-link" title="Mở Supabase Bảng">
+          <a id="btnOpenSheetTop" data-perm="settings.manage" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" rel="noopener" class="sidebar-link" title="Mở Supabase Bảng">
             <svg class="ic-cyan" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <ellipse cx="12" cy="5" rx="9" ry="3" stroke="currentColor" stroke-width="1.8"/>
               <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" stroke="currentColor" stroke-width="1.8"/>
@@ -328,7 +338,7 @@
             <span class="sidebar-link-text nav-label">Mở Supabase Bảng</span>
           </a>
 
-          <button type="button" class="sidebar-link" onclick="syncSheetsOnCloud()" title="Tách Sheet Dự Án">
+          <button type="button" class="sidebar-link" data-perm="settings.manage" onclick="syncSheetsOnCloud()" title="Tách Sheet Dự Án">
             <svg class="ic-purple" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <polygon points="12 2 2 7 12 12 22 7 12 2" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
               <polyline points="2 17 12 22 22 17" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
@@ -352,19 +362,27 @@
 
       <div class="sidebar-user">
         <div class="sidebar-user-left">
-          <div class="user-avatar" title="Quản trị viên (admin)">AD</div>
+          <div class="user-avatar" id="sidebarUserAvatar" title="Quản trị viên (admin)">AD</div>
           <div class="user-meta">
-            <div class="user-name">Quản trị viên</div>
-            <div class="user-role">admin &bull; SHA-256</div>
+            <div class="user-name" id="sidebarUserName">Quản trị viên</div>
+            <div class="user-role" id="sidebarUserRole">admin &bull; super_admin</div>
           </div>
         </div>
-        <button type="button" class="icon-btn icon-btn-danger" onclick="handleLogout()" title="Đăng xuất khỏi phiên làm việc" aria-label="Đăng xuất">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-            <polyline points="16 17 21 12 16 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <line x1="21" y1="12" x2="9" y2="12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-        </button>
+        <div class="sidebar-user-actions">
+          <button type="button" class="icon-btn" id="btnOpenChangePassword" onclick="openChangePasswordModal()" title="Đổi mật khẩu cá nhân" aria-label="Đổi mật khẩu">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="7.5" cy="15.5" r="4.5" stroke="currentColor" stroke-width="1.8"/>
+              <path d="m21 2-9.6 9.6M15.5 7.5 19 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn icon-btn-danger" onclick="handleLogout()" title="Đăng xuất khỏi phiên làm việc" aria-label="Đăng xuất">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <polyline points="16 17 21 12 16 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <line x1="21" y1="12" x2="9" y2="12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
       </div>
     </div>
   </aside>
@@ -400,7 +418,7 @@
           <span>Chế độ sáng</span>
         </button>
 
-        <button type="button" class="btn btn-primary btn-sm" onclick="openAddDeviceModal()">
+        <button type="button" class="btn btn-primary btn-sm" data-perm="devices.edit" onclick="openAddDeviceModal()">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
             <line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
@@ -478,7 +496,7 @@
             <div class="kpi-sub">Quá 12 phút / Mất nguồn</div>
           </button>
 
-          <button type="button" class="kpi-card kpi-projects" onclick="syncSheetsOnCloud()">
+          <button type="button" class="kpi-card kpi-projects" onclick="handleProjectsKpiClick()">
             <div class="kpi-top">
               <span class="kpi-label">Số Dự Án</span>
               <span class="kpi-icon" aria-hidden="true">
@@ -488,10 +506,10 @@
               </span>
             </div>
             <div class="kpi-value mono" id="kpiProjects">0</div>
-            <div class="kpi-sub">Bấm tách Sheet tự động</div>
+            <div class="kpi-sub" id="kpiProjectsSub">Bấm tách Sheet tự động</div>
           </button>
 
-          <button type="button" class="kpi-card kpi-qa" onclick="openQaStatsModal()" title="Bấm để xem thống kê chi tiết số lượng Box đã QA theo từng dự án và từng tháng (tính cả Box lỗi)">
+          <button type="button" class="kpi-card kpi-qa" data-perm="qa.view" onclick="openQaStatsModal()" title="Bấm để xem thống kê chi tiết số lượng Box đã QA theo từng dự án và từng tháng (tính cả Box lỗi)">
             <div class="kpi-top">
               <span class="kpi-label" id="kpiQaMonthLabel">QA Tháng Này</span>
               <span class="kpi-icon" aria-hidden="true">
@@ -584,41 +602,41 @@
           <div class="action-bar-split">
             <div class="action-group">
               <span id="lblSelectedCount" class="selected-counter mono">Đã chọn: 0</span>
-              <button type="button" class="btn btn-cyan btn-sm" id="btnCheckSelectedIot" onclick="checkSelectedIotStatuses()" title="Chỉ kiểm tra trạng thái CMS IoT cho các Box đã tick chọn (tối đa 20 box/lần)">
+              <button type="button" class="btn btn-cyan btn-sm" id="btnCheckSelectedIot" data-perm="devices.view" onclick="checkSelectedIotStatuses()" title="Chỉ kiểm tra trạng thái CMS IoT cho các Box đã tick chọn (tối đa 20 box/lần)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>
                 <span>Check IoT</span>
               </button>
-              <button type="button" class="btn btn-amber btn-sm" onclick="openAssignProjectModal()">
+              <button type="button" class="btn btn-amber btn-sm" data-perm="devices.edit" onclick="openAssignProjectModal()">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
                 <span>Gán Dự Án</span>
               </button>
-              <button type="button" class="btn btn-success btn-sm" onclick="openQuickDeployModal()">
+              <button type="button" class="btn btn-success btn-sm" data-perm="ota.deploy" onclick="openQuickDeployModal()">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" stroke="currentColor" stroke-width="1.8"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" stroke="currentColor" stroke-width="1.8"/></svg>
                 <span>Chốt OTA</span>
               </button>
-              <button type="button" class="btn btn-success btn-sm" onclick="printSelectedDevices()" title="In tem dán vỏ Box hàng loạt qua máy in AiYin D11S">
+              <button type="button" class="btn btn-success btn-sm" data-perm="devices.print" onclick="printSelectedDevices()" title="In tem dán vỏ Box hàng loạt qua máy in AiYin D11S">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/><rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/></svg>
                 <span>In Tem Box</span>
               </button>
-              <button type="button" class="btn btn-outline btn-sm" onclick="pushSelectedToExternalSheet()" title="Đẩy thông tin AnyDesk / MAC / IoT / ICS của các Box đã chọn sang Google Sheet ngoài">
+              <button type="button" class="btn btn-outline btn-sm" data-perm="devices.import" onclick="pushSelectedToExternalSheet()" title="Đẩy thông tin AnyDesk / MAC / IoT / ICS của các Box đã chọn sang Google Sheet ngoài">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3" stroke="currentColor" stroke-width="1.8"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" stroke="currentColor" stroke-width="1.8"/></svg>
                 <span>Đẩy Sheet Ngoài</span>
               </button>
             </div>
 
             <div class="action-group-right">
-              <button type="button" class="btn btn-purple btn-sm" onclick="openBulkImportOldProjectModal()">
+              <button type="button" class="btn btn-purple btn-sm" data-perm="devices.import" onclick="openBulkImportOldProjectModal()">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
                 <span>Thêm Dự Án Cũ</span>
               </button>
-              <button type="button" class="btn btn-outline btn-sm" onclick="openQaStatsModal()" title="Xem tổng số Box đã QA theo từng tháng và từng dự án">
+              <button type="button" class="btn btn-outline btn-sm" data-perm="qa.view" onclick="openQaStatsModal()" title="Xem tổng số Box đã QA theo từng tháng và từng dự án">
                 <span>QA Tháng</span>
               </button>
-              <button type="button" class="btn btn-outline btn-sm" onclick="exportCurrentViewCsv()">
+              <button type="button" class="btn btn-outline btn-sm" data-perm="devices.view" onclick="exportCurrentViewCsv()">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><polyline points="7 10 12 15 17 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="12" y1="15" x2="12" y2="3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
                 <span>Xuất CSV</span>
               </button>
-              <button type="button" class="btn btn-outline btn-sm" onclick="syncSheetsOnCloud()" title="Đồng bộ tách Sheet từng dự án và Sheet Final">
+              <button type="button" class="btn btn-outline btn-sm" data-perm="settings.manage" onclick="syncSheetsOnCloud()" title="Đồng bộ tách Sheet từng dự án và Sheet Final">
                 <span>Tách Sheet</span>
               </button>
             </div>
@@ -985,6 +1003,148 @@
         </div>
       </section>
 
+      <!-- =================================================================== -->
+      <!-- TAB 5: QUẢN LÝ TÀI KHOẢN, PHÂN QUYỀN & NHẬT KÝ THAO TÁC (RBAC)      -->
+      <!-- =================================================================== -->
+      <section id="tab-users" class="tab-panel">
+        <div class="rbac-topbar-card">
+          <div class="rbac-subtabs" role="tablist" aria-label="Quản lý phân quyền">
+            <button type="button" class="qa-subtab active" id="btnUsersSubtabList" role="tab" aria-selected="true" onclick="switchUsersSubtab('list')">
+              Danh sách Tài khoản (<span id="lblUsersTotalCount">0</span>)
+            </button>
+            <button type="button" class="qa-subtab" id="btnUsersSubtabMatrix" role="tab" aria-selected="false" onclick="switchUsersSubtab('matrix')">
+              Ma trận Vai trò &amp; Quyền
+            </button>
+            <button type="button" class="qa-subtab" id="btnUsersSubtabAudit" role="tab" aria-selected="false" onclick="switchUsersSubtab('audit')">
+              Nhật ký Thao tác (Audit Log)
+            </button>
+          </div>
+          <div class="rbac-topbar-actions">
+            <button type="button" class="btn btn-outline btn-sm" onclick="refreshUsersAndAuditTab()">
+              <span>Làm mới</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="openUserFormModal(null)">
+              <span>+ Tạo tài khoản</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Subtab 1: Danh sách Tài khoản -->
+        <div id="usersPanelList">
+          <div class="toolbar-card" style="margin-bottom:14px;">
+            <div class="filter-group">
+              <div class="search-input-wrap" style="flex:1; min-width:220px;">
+                <input type="text" id="txtUserSearch" class="input-control search-box" placeholder="Tìm theo tên đăng nhập, họ tên, dự án..." oninput="renderUsersTable()" />
+              </div>
+              <select id="selUserRoleFilter" class="select-control" onchange="renderUsersTable()" aria-label="Lọc theo vai trò">
+                <option value="ALL">Vai trò: Tất cả</option>
+                <option value="super_admin">Quản trị tối cao (super_admin)</option>
+                <option value="technician">Kỹ thuật / Kho / OTA (technician)</option>
+                <option value="viewer">Chỉ xem / Kế toán (viewer)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-container">
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Danh sách tài khoản người dùng">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tài khoản</th>
+                    <th>Vai trò</th>
+                    <th>Quyền thực tế</th>
+                    <th>Phạm vi Dự án</th>
+                    <th>Trạng thái &amp; Đăng nhập cuối</th>
+                    <th style="text-align:right;">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="usersTableBody">
+                  <tr>
+                    <td colspan="6" style="text-align:center; padding:28px; color:var(--text-secondary);">
+                      Đang tải danh sách tài khoản...
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtab 2: Ma trận Vai trò & Quyền -->
+        <div id="usersPanelMatrix" hidden>
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">Ma trận Phân quyền Chuẩn theo 3 Vai trò</div>
+              <span class="badge badge-soft">Có thể tùy chỉnh bật/tắt lẻ trên từng tài khoản</span>
+            </div>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Ma trận quyền theo vai trò">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Nhóm &amp; Mã quyền</th>
+                    <th>Mô tả chức năng</th>
+                    <th style="text-align:center;">Quản trị (super_admin)</th>
+                    <th style="text-align:center;">Kỹ thuật (technician)</th>
+                    <th style="text-align:center;">Chỉ xem (viewer)</th>
+                  </tr>
+                </thead>
+                <tbody id="rbacMatrixBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtab 3: Nhật ký Thao tác (Audit Log) -->
+        <div id="usersPanelAudit" hidden>
+          <div class="toolbar-card" style="margin-bottom:14px;">
+            <div class="filter-group">
+              <div class="search-input-wrap" style="flex:1; min-width:220px;">
+                <input type="text" id="txtAuditActorFilter" class="input-control search-box" placeholder="Lọc theo tên tài khoản (VD: admin, kythuat)..." oninput="debouncedLoadAuditLogs()" />
+              </div>
+              <select id="selAuditActionFilter" class="select-control" onchange="loadAuditLogs()" aria-label="Lọc theo hành động">
+                <option value="">Hành động: Tất cả</option>
+                <option value="login">login (Đăng nhập)</option>
+                <option value="register_device">register_device (Thêm/cập nhật Box)</option>
+                <option value="update_iot_id">update_iot_id (Sửa AnyDesk/IoT)</option>
+                <option value="assign_project">assign_project (Gán dự án)</option>
+                <option value="batch_import_devices">batch_import_devices (Import hàng loạt)</option>
+                <option value="create_task">create_task (Triển khai OTA)</option>
+                <option value="save_template">save_template (Lưu kịch bản)</option>
+                <option value="set_qa_date">set_qa_date (Chốt ngày QA)</option>
+                <option value="delete_qa_log">delete_qa_log (Xóa lượt QA)</option>
+                <option value="create_user">create_user (Tạo tài khoản)</option>
+                <option value="update_user">update_user (Cập nhật phân quyền)</option>
+                <option value="reset_user_password">reset_user_password (Đặt lại MK)</option>
+                <option value="delete_user">delete_user (Xóa tài khoản)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-container">
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Nhật ký thao tác hệ thống">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian (VN)</th>
+                    <th>Người thực hiện</th>
+                    <th>Hành động</th>
+                    <th>Đối tượng</th>
+                    <th>Chi tiết</th>
+                  </tr>
+                </thead>
+                <tbody id="auditLogsTableBody">
+                  <tr>
+                    <td colspan="5" style="text-align:center; padding:28px; color:var(--text-secondary);">
+                      Chưa tải nhật ký thao tác.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </div>
   </main>
 
@@ -1240,7 +1400,7 @@
           <button type="button" class="btn btn-outline btn-sm" onclick="shiftQaStatsMonth(1)" title="Xem tháng sau">Tháng sau ▶</button>
         </div>
         <div class="qa-export-actions">
-          <button type="button" class="btn btn-cyan btn-sm" id="btnSyncDashboardSheet" onclick="syncDashboardSheetOnCloud()" title="Tạo hoặc cập nhật tab DASHBOARD tổng quan trên Google Sheet">
+          <button type="button" class="btn btn-cyan btn-sm" id="btnSyncDashboardSheet" data-perm="settings.manage" onclick="syncDashboardSheetOnCloud()" title="Tạo hoặc cập nhật tab DASHBOARD tổng quan trên Google Sheet">
             Cập Nhật Sheet DASHBOARD
           </button>
           <button type="button" class="btn btn-primary btn-sm" id="btnExportQaCsv" onclick="exportQaMonthCsv()">
@@ -1313,19 +1473,20 @@
                 <th>Dự Án</th>
                 <th>Lần</th>
                 <th>Kết Quả</th>
-                <th style="text-align:right;">Xóa</th>
+                <th>Người QA</th>
+                <th style="text-align:right;" data-perm="qa.manage">Xóa</th>
               </tr>
             </thead>
             <tbody id="qaLogsTableBody">
               <tr>
-                <td colspan="7" style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có lượt QA nào trong tháng này.</td>
+                <td colspan="8" style="text-align:center; padding:20px; color:var(--text-secondary);">Chưa có lượt QA nào trong tháng này.</td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <details id="qaMissingDateDetails" class="qa-backfill-details">
+      <details id="qaMissingDateDetails" class="qa-backfill-details" data-perm="qa.manage">
         <summary id="qaMissingDateSummary">Dữ liệu cũ chưa có ngày QA (0 box)</summary>
         <div class="qa-backfill-body">
           <p class="panel-desc">
@@ -1339,6 +1500,153 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-outline" onclick="closeModal('modalQaStats')">Đóng</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 6: TẠO / CHỈNH SỬA TÀI KHOẢN & PHÂN QUYỀN CHI TIẾT              -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="modalUserForm" role="dialog" aria-modal="true" aria-labelledby="modalUserFormTitle">
+    <div class="modal-box modal-box-wide">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-cyan" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalUserFormTitle">Tạo Tài Khoản Mới</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalUserForm')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <form id="formUserModal" onsubmit="submitUserForm(event)">
+        <input type="hidden" id="hidUserEditId" value="" />
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="txtUserFormUsername">Tên đăng nhập (không dấu, viết thường)</label>
+            <input type="text" id="txtUserFormUsername" class="input-control mono" placeholder="VD: kythuat01" required autocomplete="off" />
+          </div>
+          <div class="form-row">
+            <label for="txtUserFormFullName">Họ tên / Nhãn hiển thị</label>
+            <input type="text" id="txtUserFormFullName" class="input-control" placeholder="VD: Nguyễn Văn A (Kho)" required />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row" id="rowUserFormPassword">
+            <label for="txtUserFormPassword">Mật khẩu khởi tạo (&ge; 6 ký tự)</label>
+            <input type="password" id="txtUserFormPassword" class="input-control mono" placeholder="Nhập mật khẩu..." autocomplete="new-password" />
+          </div>
+          <div class="form-row">
+            <label for="selUserFormRole">Vai trò gốc</label>
+            <select id="selUserFormRole" class="select-control" onchange="renderUserPermOverridesEditor()">
+              <option value="technician">Kỹ thuật / Kho / OTA (technician)</option>
+              <option value="viewer">Chỉ xem / Kế toán (viewer)</option>
+              <option value="super_admin">Quản trị tối cao (super_admin)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="txtUserFormProjects">Giới hạn Dự án (tùy chọn — cách nhau dấu phẩy, để trống = xem tất cả)</label>
+          <input type="text" id="txtUserFormProjects" class="input-control" list="dlExistingProjects" placeholder="VD: Kho thiết bị, Xã Xuyên Mộc" />
+        </div>
+
+        <div class="toggle-banner">
+          <label class="toggle-row-label" for="chkUserFormActive">
+            <span>Cho phép tài khoản hoạt động (Bỏ tick để khóa tài khoản &amp; thu hồi phiên ngay)</span>
+            <input type="checkbox" id="chkUserFormActive" class="toggle-switch-input" checked />
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>Tùy chỉnh Quyền chi tiết (ghi đè lên vai trò gốc)</label>
+          <div id="userPermOverridesGrid" class="perm-override-grid"></div>
+        </div>
+
+        <div id="userFormFeedback" class="modal-feedback" role="status" aria-live="polite" hidden></div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="closeModal('modalUserForm')">Hủy</button>
+          <button type="submit" id="btnSubmitUserForm" class="btn btn-primary">Lưu Tài Khoản</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 7: ĐẶT LẠI MẬT KHẨU TÀI KHOẢN (ADMIN)                          -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="modalResetPassword" role="dialog" aria-modal="true" aria-labelledby="modalResetPassTitle">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-amber" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="7.5" cy="15.5" r="4.5" stroke="currentColor" stroke-width="2"/><path d="m21 2-9.6 9.6M15.5 7.5 19 11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalResetPassTitle">Đặt Lại Mật Khẩu</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalResetPassword')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <form onsubmit="submitResetUserPassword(event)">
+        <input type="hidden" id="hidResetPassUserId" value="" />
+        <div class="modal-highlight-bar is-amber">
+          <span>Tài khoản:</span>
+          <strong id="lblResetPassUsername" class="mono">-</strong>
+        </div>
+        <div class="form-row">
+          <label for="txtResetPassNew">Mật khẩu mới (&ge; 6 ký tự)</label>
+          <input type="password" id="txtResetPassNew" class="input-control mono" placeholder="Nhập mật khẩu mới..." required minlength="6" autocomplete="new-password" />
+        </div>
+        <div class="form-row">
+          <label for="txtResetPassConfirm">Nhập lại mật khẩu mới</label>
+          <input type="password" id="txtResetPassConfirm" class="input-control mono" placeholder="Nhập lại mật khẩu..." required minlength="6" autocomplete="new-password" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="closeModal('modalResetPassword')">Hủy</button>
+          <button type="submit" id="btnSubmitResetPass" class="btn btn-amber">Cập Nhật &amp; Đăng Xuất Phiên Cũ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 8: TỰ ĐỔI MẬT KHẨU CÁ NHÂN                                      -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="modalChangePassword" role="dialog" aria-modal="true" aria-labelledby="modalChangePassTitle">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-emerald" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="3" y="11" width="18" height="11" rx="2" stroke="currentColor" stroke-width="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
+          <h2 class="modal-title" id="modalChangePassTitle">Đổi Mật Khẩu Cá Nhân</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalChangePassword')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <form onsubmit="submitChangeMyPassword(event)">
+        <div class="form-row">
+          <label for="txtChangePassOld">Mật khẩu hiện tại</label>
+          <input type="password" id="txtChangePassOld" class="input-control mono" required autocomplete="current-password" />
+        </div>
+        <div class="form-row">
+          <label for="txtChangePassNew">Mật khẩu mới (&ge; 6 ký tự)</label>
+          <input type="password" id="txtChangePassNew" class="input-control mono" required minlength="6" autocomplete="new-password" />
+        </div>
+        <div class="form-row">
+          <label for="txtChangePassConfirm">Xác nhận mật khẩu mới</label>
+          <input type="password" id="txtChangePassConfirm" class="input-control mono" required minlength="6" autocomplete="new-password" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="closeModal('modalChangePassword')">Hủy</button>
+          <button type="submit" id="btnSubmitChangeMyPass" class="btn btn-primary">Lưu Mật Khẩu Mới</button>
+        </div>
+      </form>
     </div>
   </div>
 
