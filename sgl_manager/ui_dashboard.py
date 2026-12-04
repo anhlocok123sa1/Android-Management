@@ -308,7 +308,10 @@ class DashboardFrame(tk.Frame):
                 disp_last = "Chưa nhận ping"
 
             vals = (f"{stt:02d}", mac, ad_id, proj, soft, mac_ics, label, disp_last, app_ver, storage, task)
-            self.tree.insert("", tk.END, iid=mac if mac else f"row_{stt}", values=vals, tags=(tag,))
+            row_iid = mac if mac else f"row_{stt}"
+            if self.tree.exists(row_iid):
+                row_iid = f"{row_iid}_{stt}"
+            self.tree.insert("", tk.END, iid=row_iid, values=vals, tags=(tag,))
             stt += 1
 
         self.lbl_stats.config(
@@ -384,7 +387,8 @@ class DashboardFrame(tk.Frame):
         def _worker():
             ok = False
             if self.webhook:
-                ok = self.webhook.assign_project(target_macs, new_proj)
+                res = self.webhook.assign_project(target_macs, new_proj)
+                ok = isinstance(res, dict) and res.get("status") == "ok"
             def _done():
                 if ok:
                     messagebox.showinfo("Thành công", f"✔ Đã gán {len(target_macs)} thiết bị vào dự án:\n'{new_proj}'")

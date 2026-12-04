@@ -647,7 +647,7 @@ BEGIN
     v_has_ad := FOUND;
   END IF;
 
-  IF v_has_mac AND v_has_ad AND v_mac_row.mac <> v_ad_row.mac THEN
+  IF v_has_mac AND v_has_ad AND v_mac_row.mac <> v_ad_row.mac AND public.sgl_is_placeholder_mac(v_ad_row.mac) THEN
     IF v_ad_row.project <> '' AND v_ad_row.project <> 'Kho thiết bị' THEN
       v_mac_row.project := v_ad_row.project;
     END IF;
@@ -663,6 +663,10 @@ BEGIN
     v_old_pk := v_mac_row.mac;
     v_has_target := TRUE;
     v_matched_by_ad := TRUE;
+  ELSIF v_has_mac THEN
+    v_target := v_mac_row;
+    v_old_pk := v_mac_row.mac;
+    v_has_target := TRUE;
   ELSIF v_has_ad THEN
     v_target := v_ad_row;
     v_old_pk := v_ad_row.mac;
@@ -670,10 +674,6 @@ BEGIN
     IF public.sgl_is_placeholder_mac(v_ad_row.mac) OR (v_mac <> '' AND NOT public.sgl_is_placeholder_mac(v_mac) AND v_ad_row.mac <> v_mac) THEN
       v_matched_by_ad := TRUE;
     END IF;
-  ELSIF v_has_mac THEN
-    v_target := v_mac_row;
-    v_old_pk := v_mac_row.mac;
-    v_has_target := TRUE;
   ELSIF v_mac <> '' THEN
     SELECT * INTO v_target FROM public.devices WHERE mac = v_mac LIMIT 1;
     IF FOUND THEN
@@ -1019,13 +1019,16 @@ BEGIN
     v_tid := trim(coalesce(payload->>'task_id', ''));
     v_mac := public.sgl_norm_mac(payload->>'mac');
     IF v_tid <> '' THEN
-      SELECT * INTO v_task FROM public.tasks WHERE task_id = v_tid LIMIT 1;
+      SELECT * INTO v_task FROM public.tasks WHERE task_id = v_tid LIMIT 1 FOR UPDATE SKIP LOCKED;
     ELSIF v_mac <> '' THEN
-      SELECT * INTO v_task FROM public.tasks WHERE upper(target_mac) = v_mac AND lower(status) = 'pending' ORDER BY created_at ASC LIMIT 1;
+      SELECT * INTO v_task FROM public.tasks WHERE upper(target_mac) = v_mac AND lower(status) = 'pending' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED;
     ELSE
       RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu task_id hoặc mac');
     END IF;
     IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy task'); END IF;
+    IF v_mac <> '' AND coalesce(upper(v_task.target_mac), '') <> '' AND upper(v_task.target_mac) <> v_mac THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Task không thuộc thiết bị này');
+    END IF;
     IF lower(v_task.status) <> 'pending' THEN RETURN jsonb_build_object('status', 'already_claimed'); END IF;
 
     UPDATE public.tasks SET status = 'claimed', claimed_at = v_now_iso WHERE task_id = v_task.task_id;
@@ -1695,6 +1698,11 @@ BEGIN
     END IF;
     v_tid := trim(coalesce(payload->>'log_id', ''));
     IF v_tid = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu log_id'); END IF;
+    SELECT project INTO v_proj FROM public.qa_logs WHERE log_id = v_tid LIMIT 1;
+    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy dòng QA log: ' || v_tid); END IF;
+    IF NOT public.sgl_project_allowed(v_allowed_projs, v_proj) THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép xóa lượt QA của dự án: ' || coalesce(v_proj, ''));
+    END IF;
     DELETE FROM public.qa_logs WHERE log_id = v_tid;
     IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy dòng QA log: ' || v_tid); END IF;
     PERFORM public.sgl_write_audit(v_actor, 'delete_qa_log', v_tid, '{}'::JSONB);
@@ -1800,7 +1808,7 @@ BEGIN
         ) INTO v_has_log;
         IF v_has_log THEN
           DELETE FROM public.qa_logs
-          WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id);
+          WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id AND mac <> v_target_dev.mac);
         ELSE
           UPDATE public.qa_logs
           SET mac = v_target_dev.mac,
@@ -2183,6 +2191,22 @@ BEGIN
       IF NOT public.sgl_project_allowed(v_allowed_projs, v_proj) THEN
         RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép import thiết bị vào dự án: ' || v_proj);
       END IF;
+      v_mac := public.sgl_norm_mac(v_item->>'mac');
+      v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
+      IF v_mac <> '' AND NOT public.sgl_is_placeholder_mac(v_mac) THEN
+        SELECT * INTO v_dev FROM public.devices WHERE mac = v_mac LIMIT 1;
+        IF FOUND AND NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép ghi đè thiết bị đang thuộc dự án: ' || coalesce(v_dev.project, ''));
+        END IF;
+      END IF;
+      IF v_ad <> '' THEN
+        SELECT * INTO v_dev FROM public.devices
+        WHERE anydesk_id = v_ad OR mac = ('CHUA_MAC_' || v_ad) OR mac = ('BOX_' || v_ad)
+        LIMIT 1;
+        IF FOUND AND NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép ghi đè thiết bị đang thuộc dự án: ' || coalesce(v_dev.project, ''));
+        END IF;
+      END IF;
     END LOOP;
 
     FOR v_item IN SELECT jsonb_array_elements(v_macs) LOOP
@@ -2190,6 +2214,10 @@ BEGIN
       v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
       IF v_mac = '' AND v_ad = '' THEN CONTINUE; END IF;
       IF v_mac = '' THEN v_mac := 'CHUA_MAC_' || v_ad; END IF;
+      v_item := v_item - '_allowAutoQaStamp' - '_forceQaDate' - '_bumpOrder';
+      IF NOT public.sgl_actor_has_perm(v_actor, 'qa.manage') THEN
+        v_item := v_item - 'qa_date';
+      END IF;
       PERFORM public.sgl_upsert_device(v_mac, v_ad, v_item);
       v_cnt := v_cnt + 1;
     END LOOP;
@@ -2227,6 +2255,28 @@ $$;
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
+
+REVOKE ALL ON FUNCTION public.sgl_norm_ad(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_norm_mac(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_is_placeholder_mac(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_vn_date() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_norm_qa_date(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_is_error_project(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_has_valid_iot(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_should_auto_qa(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_sha256_hex(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_is_admin(JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_all_permissions() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_role_permissions(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_effective_permissions(TEXT, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_project_allowed(JSONB, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_validate_safe_steps(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_resolve_actor(JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_actor_has_perm(JSONB, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_write_audit(JSONB, TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_record_qa_event(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_upsert_device(TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+
 GRANT EXECUTE ON FUNCTION public.sgl_webhook(JSONB) TO anon, authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';

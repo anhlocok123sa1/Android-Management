@@ -341,7 +341,10 @@ class Stage2Frame(tk.Frame):
             is_sel = mac in self.selected_macs
 
             vals = ("[X]" if is_sel else "[ ]", mac, ad_id, iot_id, proj, soft, mac_ics, last_seen, task)
-            self.tree_devs.insert("", tk.END, iid=mac, values=vals)
+            row_iid = mac if mac else f"row_{len(self.tree_devs.get_children())}"
+            if self.tree_devs.exists(row_iid):
+                row_iid = f"{row_iid}_{len(self.tree_devs.get_children())}"
+            self.tree_devs.insert("", tk.END, iid=row_iid, values=vals)
 
         self.update_summary()
 
@@ -537,7 +540,8 @@ class Stage2Frame(tk.Frame):
         def _worker():
             ok = False
             if self.webhook:
-                ok = self.webhook.assign_project(target_macs, new_proj)
+                res = self.webhook.assign_project(target_macs, new_proj)
+                ok = isinstance(res, dict) and res.get("status") == "ok"
             def _done():
                 if ok:
                     messagebox.showinfo("Thành công", f"✔ Đã gán {len(target_macs)} thiết bị vào dự án:\n'{new_proj}'")

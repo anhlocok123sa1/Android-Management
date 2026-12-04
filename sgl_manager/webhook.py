@@ -25,10 +25,8 @@ class WebhookClient:
         self.url = url
         self.timeout = 15
         
-        # Bỏ qua SSL verification nếu môi trường mạng nội bộ hoặc chứng chỉ trung gian
+        # Sử dụng xác thực chứng chỉ TLS/SSL mặc định của hệ thống
         self.ssl_context = ssl.create_default_context()
-        self.ssl_context.check_hostname = False
-        self.ssl_context.verify_mode = ssl.CERT_NONE
 
         # Opener hỗ trợ redirect của Google Apps Script
         self.opener = urllib.request.build_opener(

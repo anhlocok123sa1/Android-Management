@@ -176,6 +176,13 @@ function ensureHeaders(sheet, requiredHeaders) {
   return existing;
 }
 
+function sanitizeSheetCell(val) {
+  if (typeof val === "string" && /^[=+\-@\t\r]/.test(val)) {
+    return "'" + val;
+  }
+  return val;
+}
+
 /**
  * Helper tìm row theo key (keyCol), cập nhật nếu đã có hoặc chèn thêm row mới nếu chưa có.
  * @param {Sheet} sheet - Google Sheet cần thao tác
@@ -238,7 +245,7 @@ function upsertRow(sheet, keyCol, keyValue, dataObj) {
       }
 
       if (matchedKey !== null && dataObj[matchedKey] !== undefined) {
-        updatedRow.push(dataObj[matchedKey]);
+        updatedRow.push(sanitizeSheetCell(dataObj[matchedKey]));
       } else {
         updatedRow.push(existingRowData[j]);
       }
@@ -258,7 +265,7 @@ function upsertRow(sheet, keyCol, keyValue, dataObj) {
         }
       }
       if (valKey !== null && dataObj[valKey] !== undefined) {
-        newRow.push(dataObj[valKey]);
+        newRow.push(sanitizeSheetCell(dataObj[valKey]));
       } else {
         newRow.push("");
       }
@@ -1405,6 +1412,27 @@ function requireActionAuth(action, params) {
   return requireAdminAuth(params);
 }
 
+function resolveGasActorForScope(params) {
+  if (isAdminAuthenticated(params)) {
+    return null;
+  }
+  return resolveSupabaseActorFromGas(params);
+}
+
+function isGasProjectAllowed(actor, projectName) {
+  if (!actor || !Array.isArray(actor.allowed_projects) || actor.allowed_projects.length === 0) {
+    return true;
+  }
+  var target = String(projectName || "").trim() || "Kho thiết bị";
+  var targetLower = target.toLowerCase();
+  for (var i = 0; i < actor.allowed_projects.length; i++) {
+    if (String(actor.allowed_projects[i] || "").trim().toLowerCase() === targetLower) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Kích hoạt và khóa cứng Token V2 vào PropertiesService ngay khi Admin đăng nhập bằng mật khẩu.
  */
@@ -2440,7 +2468,8 @@ function handleRegisterDevice(params) {
           storage_mb: params.storage_mb ? String(params.storage_mb) : ""
         };
         if (isAdmin) {
-          if (params.auth_token) supaRegPayload.auth_token = String(params.auth_token).trim();
+          if (params.session_token) supaRegPayload.session_token = String(params.session_token).trim();
+          if (params.auth_token || params.session_token) supaRegPayload.auth_token = String(params.session_token || params.auth_token).trim();
           if (params.legacy_token) supaRegPayload.legacy_token = String(params.legacy_token).trim();
           if (params.token) supaRegPayload.token = String(params.token).trim();
           if (upsertRes.project) supaRegPayload.project = upsertRes.project;
@@ -2824,9 +2853,17 @@ function handleAssignProject(params) {
   var projectName = params.project ? String(params.project).trim() : "";
   var software = params.software ? String(params.software).trim() : "";
   var targetMacs = params.target_macs;
+  var actorScope = resolveGasActorForScope(params);
 
   if (!projectName) {
     return errorResponse("Thiếu tham số bắt buộc: project (Tên dự án)");
+  }
+  if (!isGasProjectAllowed(actorScope, projectName)) {
+    return {
+      status: "error",
+      code: "FORBIDDEN",
+      message: "Bạn không được phép gán thiết bị vào dự án: " + projectName
+    };
   }
 
   if (typeof targetMacs === "string") {
@@ -2884,13 +2921,29 @@ function handleAssignProject(params) {
         macSet[String(targetMacs[j]).trim().toLowerCase()] = true;
       }
 
+      if (actorScope && Array.isArray(actorScope.allowed_projects) && actorScope.allowed_projects.length > 0) {
+        for (var pIdx = 0; pIdx < values.length; pIdx++) {
+          var pMac = String(values[pIdx][macColIdx]).trim().toLowerCase();
+          if (macSet[pMac]) {
+            var curProjName = String(values[pIdx][projColIdx] || "").trim() || "Kho thiết bị";
+            if (!isGasProjectAllowed(actorScope, curProjName)) {
+              return {
+                status: "error",
+                code: "FORBIDDEN",
+                message: "Bạn không được phép thay đổi thiết bị đang thuộc dự án: " + curProjName
+              };
+            }
+          }
+        }
+      }
+
       for (var i = 0; i < values.length; i++) {
         var rowMac = String(values[i][macColIdx]).trim().toLowerCase();
         if (macSet[rowMac]) {
           var rowNum = i + 2;
-          devicesSheet.getRange(rowNum, projColIdx + 1).setValue(projectName);
+          devicesSheet.getRange(rowNum, projColIdx + 1).setValue(sanitizeSheetCell(projectName));
           if (softColIdx !== -1 && software) {
-            devicesSheet.getRange(rowNum, softColIdx + 1).setValue(software);
+            devicesSheet.getRange(rowNum, softColIdx + 1).setValue(sanitizeSheetCell(software));
           }
           var rowAd = adColIdx !== -1 ? normalizeAnydeskId(values[i][adColIdx]) : "";
           var rowIot = iotColIdx !== -1 ? String(values[i][iotColIdx] || "").trim() : "";
@@ -3126,6 +3179,10 @@ function handleSetQaDate(params) {
  */
 function handleGetQaLogs(params) {
   var logs = getAllQaLogsObjects();
+  var actorScope = resolveGasActorForScope(params);
+  if (actorScope && Array.isArray(actorScope.allowed_projects) && actorScope.allowed_projects.length > 0) {
+    logs = logs.filter(function(l) { return isGasProjectAllowed(actorScope, l.project); });
+  }
   var filterMonth = params && params.month ? String(params.month).trim() : "";
   if (filterMonth && /^\d{4}-\d{2}$/.test(filterMonth)) {
     logs = logs.filter(function(l) { return l.qa_month === filterMonth; });
@@ -3162,10 +3219,12 @@ function handleDeleteQaLog(params) {
     var qaSheet = getOrCreateQaLogsSheet();
     var headers = getSheetHeaders(qaSheet);
     var idIdx = headers.indexOf("log_id");
+    var projIdx = headers.indexOf("project");
     if (idIdx === -1) return errorResponse("Sheet QA_Logs thiếu cột log_id.");
 
     var lastRow = qaSheet.getLastRow();
     var foundRow = -1;
+    var foundProj = "";
     if (lastRow > 1) {
       var vals = qaSheet.getRange(2, idIdx + 1, lastRow - 1, 1).getValues();
       for (var i = 0; i < vals.length; i++) {
@@ -3174,9 +3233,21 @@ function handleDeleteQaLog(params) {
           break;
         }
       }
+      if (foundRow !== -1 && projIdx !== -1) {
+        foundProj = String(qaSheet.getRange(foundRow, projIdx + 1).getValue() || "").trim();
+      }
     }
     if (foundRow === -1) {
       return errorResponse("Không tìm thấy dòng QA log cần xóa: " + logId);
+    }
+
+    var actorScope = resolveGasActorForScope(params);
+    if (!isGasProjectAllowed(actorScope, foundProj)) {
+      return {
+        status: "error",
+        code: "FORBIDDEN",
+        message: "Bạn không được phép xóa lượt QA của dự án: " + (foundProj || "Kho thiết bị")
+      };
     }
 
     qaSheet.deleteRow(foundRow);
@@ -3223,32 +3294,6 @@ function handleCreateTask(params) {
     return errorResponse("target_macs phải là danh sách mảng các địa chỉ MAC");
   }
 
-  // Kiểm tra template có tồn tại trong Templates sheet
-  var templatesSheet = getSheet("Templates");
-  var allTemplates = getSheetRowsAsObjects(templatesSheet);
-  var foundTemplate = allTemplates.some(function(t) {
-    return String(t.template_name || "").trim().toLowerCase() === templateName.toLowerCase();
-  });
-
-  if (!foundTemplate) {
-    // Nếu có gửi kèm steps_json thì tự động tạo luôn template trên Sheet
-    if (params.steps_json) {
-      var rawStepsStr = typeof params.steps_json === "object" ? JSON.stringify(params.steps_json) : String(params.steps_json);
-      var unsafeErr = validateSafeStepsJson(rawStepsStr);
-      if (unsafeErr) return errorResponse(unsafeErr);
-
-      upsertRow(templatesSheet, "template_name", templateName, {
-        template_name: templateName,
-        steps_json: rawStepsStr,
-        description: params.description || "",
-        created_by: "auto",
-        created_at: new Date().toISOString()
-      });
-    } else {
-      return errorResponse("Không tìm thấy template có tên: " + templateName);
-    }
-  }
-
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
@@ -3262,6 +3307,44 @@ function handleCreateTask(params) {
   }
 
   try {
+    // Kiểm tra template có tồn tại trong Templates sheet
+    var templatesSheet = getSheet("Templates");
+    var allTemplates = getSheetRowsAsObjects(templatesSheet);
+    var foundTemplate = allTemplates.some(function(t) {
+      return String(t.template_name || "").trim().toLowerCase() === templateName.toLowerCase();
+    });
+
+    if (!foundTemplate) {
+      // Nếu có gửi kèm steps_json thì chỉ cho phép tạo template mới nếu có quyền templates.manage (hoặc admin)
+      if (params.steps_json) {
+        var canCreateTpl = isAdminAuthenticated(params);
+        if (!canCreateTpl) {
+          var tplActor = resolveSupabaseActorFromGas(params);
+          var tplPerms = (tplActor && Array.isArray(tplActor.permissions)) ? tplActor.permissions : [];
+          canCreateTpl = tplPerms.indexOf("templates.manage") !== -1;
+        }
+        if (!canCreateTpl) {
+          return {
+            status: "error",
+            code: "FORBIDDEN",
+            message: "Bạn không có quyền tạo template OTA mới (templates.manage)."
+          };
+        }
+        var rawStepsStr = typeof params.steps_json === "object" ? JSON.stringify(params.steps_json) : String(params.steps_json);
+        var unsafeErr = validateSafeStepsJson(rawStepsStr);
+        if (unsafeErr) return errorResponse(unsafeErr);
+
+        upsertRow(templatesSheet, "template_name", templateName, {
+          template_name: templateName,
+          steps_json: rawStepsStr,
+          description: params.description || "",
+          created_by: "auto",
+          created_at: new Date().toISOString()
+        });
+      } else {
+        return errorResponse("Không tìm thấy template có tên: " + templateName);
+      }
+    }
     var tasksSheet = getSheet("Tasks");
     var nowIso = new Date().toISOString();
     var taskIds = [];
@@ -3464,6 +3547,13 @@ function handleGetDevices(params) {
     if (isReal) seenMacsMap[dMac] = true;
     if (dAd) seenAdsMap[dAd] = true;
     uniqueDevices.push(devObj);
+  }
+
+  var actorScope = resolveGasActorForScope(params);
+  if (actorScope && Array.isArray(actorScope.allowed_projects) && actorScope.allowed_projects.length > 0) {
+    uniqueDevices = uniqueDevices.filter(function(devObj) {
+      return isGasProjectAllowed(actorScope, devObj.project);
+    });
   }
 
   return {
@@ -3719,8 +3809,9 @@ function handleSyncDashboard(params) {
 
     if (fromSupabase) {
       var authPayload = {
-        auth_token: params.auth_token || "",
-        legacy_token: params.legacy_token || ""
+        session_token: (params && params.session_token) ? String(params.session_token).trim() : "",
+        auth_token: (params && (params.session_token || params.auth_token)) ? String(params.session_token || params.auth_token).trim() : "",
+        legacy_token: (params && params.legacy_token) || ""
       };
       var sbDevRes = callSupabaseRpcFromGas(Object.assign({ action: "get_devices" }, authPayload));
       var sbQaRes = callSupabaseRpcFromGas(Object.assign({ action: "get_qa_logs" }, authPayload));
@@ -3768,7 +3859,8 @@ function handleSyncQaLogsFromSupabase(params) {
   }
   try {
     var authPayload = {
-      auth_token: (params && params.auth_token) || "",
+      session_token: (params && params.session_token) ? String(params.session_token).trim() : "",
+      auth_token: (params && (params.session_token || params.auth_token)) ? String(params.session_token || params.auth_token).trim() : "",
       legacy_token: (params && params.legacy_token) || ""
     };
     var sbQaRes = callSupabaseRpcFromGas(Object.assign({ action: "get_qa_logs" }, authPayload));

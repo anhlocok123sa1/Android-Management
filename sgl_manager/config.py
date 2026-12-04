@@ -105,7 +105,7 @@ def open_anydesk_session(ad_id: str, password: str = DEFAULT_ANYDESK_PASS, clipb
 
     exe = get_anydesk_exe()
     if not exe:
-        return False, f"Không tìm thấy file AnyDesk.exe trên máy tính.\nĐã sao chép mật khẩu ({password}) vào Clipboard."
+        return False, "Không tìm thấy file AnyDesk.exe trên máy tính.\nĐã sao chép mật khẩu vào Clipboard."
 
     try:
         # Khong truyen CREATE_NO_WINDOW cho ung dung GUI (AnyDesk.exe) de tranh an cua so/gian doan pipe tren Windows
@@ -136,7 +136,7 @@ def open_anydesk_file_transfer(ad_id: str):
     if not exe:
         return False, "Không tìm thấy file AnyDesk.exe trên máy tính."
     try:
-        subprocess.Popen(f'"{exe}" {clean_id} --file-transfer', shell=True)
+        subprocess.Popen([exe, clean_id, "--file-transfer"])
         return True, f"Đã mở cửa sổ truyền file AnyDesk tới ID: {clean_id}"
     except Exception as e:
         return False, f"Lỗi mở truyền file AnyDesk: {e}"
@@ -145,6 +145,6 @@ def open_explorer_select_file(file_path: str):
     """Mở thư mục trên máy tính và trỏ sẵn con trỏ vào file APK."""
     abs_path = os.path.abspath(file_path)
     if os.path.isfile(abs_path):
-        subprocess.Popen(f'explorer.exe /select,"{abs_path}"', shell=True)
+        subprocess.Popen(["explorer.exe", f"/select,{abs_path}"])
         return True
     return False

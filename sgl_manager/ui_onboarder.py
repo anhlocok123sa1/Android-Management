@@ -216,8 +216,19 @@ class OnboarderDialog(tk.Toplevel):
 
     def log(self, text):
         t_str = time.strftime("%H:%M:%S")
-        self.txt_log.insert(tk.END, f"[{t_str}] {text}\n")
-        self.txt_log.see(tk.END)
+        line = f"[{t_str}] {text}\n"
+        def _append():
+            if not self.winfo_exists():
+                return
+            self.txt_log.insert(tk.END, line)
+            self.txt_log.see(tk.END)
+        if threading.current_thread() is threading.main_thread():
+            _append()
+        else:
+            try:
+                self.after(0, _append)
+            except Exception:
+                pass
 
     def load_target_data(self):
         if not self.target: return
@@ -265,13 +276,23 @@ class OnboarderDialog(tk.Toplevel):
             self.log(f"⚠️ Không tìm thấy file {APK_AUTOSETUP} trong thư mục chạy.")
 
     def copy_root_install_cmd(self):
-        cmd = f"su -c 'pm install -r /sdcard/Download/{APK_AUTOSETUP} && am start-foreground-service com.sgl.autosetup/.service.AgentService'"
+        cmd = f"su -c 'pm install -r /sdcard/Download/{APK_AUTOSETUP} && am start-foreground-service com.sgl.autosetup/.AgentService'"
         self._set_clipboard(cmd)
         self.log("✔ Đã chép lệnh root cài đặt vào Clipboard. Bạn chỉ cần dán (Ctrl+V) vào Terminal trên box.")
 
     def _set_clipboard(self, text):
-        self.clipboard_clear()
-        self.clipboard_append(text)
+        def _apply():
+            if not self.winfo_exists():
+                return
+            self.clipboard_clear()
+            self.clipboard_append(text)
+        if threading.current_thread() is threading.main_thread():
+            _apply()
+        else:
+            try:
+                self.after(0, _apply)
+            except Exception:
+                pass
 
     def run_1click_tunnel_onboard(self):
         ad_id = self.target.get("anydesk_id", "")
@@ -289,18 +310,18 @@ class OnboarderDialog(tk.Toplevel):
             # Bước 2: Thử kết nối ADB tới cổng 5555 trên localhost (Cổng AnyDesk Tunnel)
             tunnel_host = "127.0.0.1:5555"
             self.log(f"Đang kiểm tra kết nối ADB tới {tunnel_host}...")
-            
-            subprocess.run(f"adb connect {tunnel_host}", shell=True, capture_output=True, text=True)
+
+            subprocess.run(["adb", "connect", tunnel_host], capture_output=True, text=True)
             time.sleep(1)
 
             # Kiểm tra trạng thái thiết bị adb
-            res = subprocess.run("adb devices", shell=True, capture_output=True, text=True)
+            res = subprocess.run(["adb", "devices"], capture_output=True, text=True)
             out = res.stdout or ""
 
             if tunnel_host not in out or "offline" in out:
                 self.log(f"⚠️ Chưa kết nối được {tunnel_host}.")
                 self.log("👉 HƯỚNG DẪN: Trên cửa sổ AnyDesk vừa mở, chọn [Cài đặt / Sét] -> Bật 'TCP Tunnel' (Cổng Local: 5555 -> Remote: 127.0.0.1:5555).")
-                self.after(0, lambda: self.btn_auto_tunnel.config(text="[ 🚀 01 // THỬ LẠI KÍCH HOẠT 1-CLICK ]", state=tk.NORMAL))
+                self.after(0, lambda: self.winfo_exists() and self.btn_auto_tunnel.config(text="[ 🚀 01 // THỬ LẠI KÍCH HOẠT 1-CLICK ]", state=tk.NORMAL))
                 return
 
             self.log(f"✔ Đã thông cổng ADB Tunnel {tunnel_host}!")
@@ -309,23 +330,30 @@ class OnboarderDialog(tk.Toplevel):
             # Cài đặt APK
             if not os.path.exists(self.apk_path):
                 self.log(f"❌ Không tìm thấy file {self.apk_path}!")
-                self.after(0, lambda: self.btn_auto_tunnel.config(text="[ 🚀 01 // KÍCH HOẠT 1-CLICK ]", state=tk.NORMAL))
+                self.after(0, lambda: self.winfo_exists() and self.btn_auto_tunnel.config(text="[ 🚀 01 // KÍCH HOẠT 1-CLICK ]", state=tk.NORMAL))
                 return
 
-            cmd_install = f'adb -s {tunnel_host} install -r "{self.apk_path}"'
-            r_install = subprocess.run(cmd_install, shell=True, capture_output=True, text=True)
-            self.log(f"Kết quả cài APK: {(r_install.stdout or '').strip()}")
+            r_install = subprocess.run(["adb", "-s", tunnel_host, "install", "-r", self.apk_path], capture_output=True, text=True)
+            install_out = ((r_install.stdout or "") + " " + (r_install.stderr or "")).strip()
+            self.log(f"Kết quả cài APK: {install_out}")
+            if r_install.returncode != 0:
+                self.log(f"❌ Cài đặt APK thất bại (exit={r_install.returncode}).")
+                self.after(0, lambda: self.winfo_exists() and self.btn_auto_tunnel.config(text="[ 🚀 01 // THỬ LẠI KÍCH HOẠT 1-CLICK ]", state=tk.NORMAL))
+                return
 
             # Khởi động AgentService
             self.log("Đang kích hoạt AgentService chạy nền...")
-            cmd_svc = f"adb -s {tunnel_host} shell am start-foreground-service com.sgl.autosetup/.service.AgentService"
-            subprocess.run(cmd_svc, shell=True, capture_output=True)
+            r_svc = subprocess.run(["adb", "-s", tunnel_host, "shell", "am", "start-foreground-service", "com.sgl.autosetup/.AgentService"], capture_output=True, text=True)
+            subprocess.run(["adb", "-s", tunnel_host, "shell", "am", "start", "-n", "com.sgl.autosetup/.MainActivity"], capture_output=True, text=True)
 
-            cmd_act = f"adb -s {tunnel_host} shell am start -n com.sgl.autosetup/.MainActivity"
-            subprocess.run(cmd_act, shell=True, capture_output=True)
+            if r_svc.returncode != 0:
+                err_svc = (r_svc.stderr or r_svc.stdout or "").strip()
+                self.log(f"⚠️ Không thể khởi chạy AgentService: {err_svc}")
+                self.after(0, lambda: self.winfo_exists() and self.btn_auto_tunnel.config(text="[ 🚀 01 // THỬ LẠI KÍCH HOẠT 1-CLICK ]", state=tk.NORMAL))
+                return
 
             self.log("🎉 [THÀNH CÔNG] Đã kích hoạt AgentService! Thiết bị đang gửi nhịp tim về Google Sheet...")
-            self.after(0, lambda: self.btn_auto_tunnel.config(text="[ ✔ HOÀN TẤT // ĐÃ KÍCH HOẠT ]", state=tk.NORMAL, bg="#165B2A"))
+            self.after(0, lambda: self.winfo_exists() and self.btn_auto_tunnel.config(text="[ ✔ HOÀN TẤT // ĐÃ KÍCH HOẠT ]", state=tk.NORMAL, bg="#165B2A"))
 
         threading.Thread(target=_worker, daemon=True).start()
 

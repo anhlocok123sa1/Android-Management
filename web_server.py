@@ -1,4 +1,5 @@
 import atexit
+import hashlib
 import http.server
 import json
 import os
@@ -6,8 +7,10 @@ import re
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from sgl_manager.config import DEFAULT_ANYDESK_PASS, WEBHOOK_URL, open_anydesk_session
@@ -26,35 +29,133 @@ SUPABASE_RPC_URL = "https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_web
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-GlsGNPcgUkdJQ9Bhmfn8g_a9f1Cd46"
 ACTIVE_TUNNEL_URL = ""
 TUNNEL_CLOUD_SYNCED = False
+MAX_REQUEST_BODY_BYTES = 65536
+_STATE_LOCK = threading.Lock()
+_REMOTE_AUTH_CACHE = {}
+_PROXY_HEADER_NAMES = (
+    "CF-Connecting-IP",
+    "Cf-Ray",
+    "X-Forwarded-For",
+    "X-Real-IP",
+    "Forwarded",
+)
+_ALLOWED_ORIGIN_EXACT = {"https://anhlocok123sa1.github.io"}
+_LOCALHOST_ORIGIN_RE = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$", re.IGNORECASE)
+
+
+def is_allowed_origin(origin: str) -> bool:
+    """Kiểm tra Origin có nằm trong danh sách cho phép (GitHub Pages, localhost, SGL_ALLOWED_ORIGINS)."""
+    clean = str(origin or "").strip().rstrip("/")
+    if not clean:
+        return False
+    if clean in _ALLOWED_ORIGIN_EXACT or _LOCALHOST_ORIGIN_RE.match(clean):
+        return True
+    extra = os.environ.get("SGL_ALLOWED_ORIGINS", "")
+    for item in extra.split(","):
+        candidate = item.strip().rstrip("/")
+        if candidate and clean == candidate:
+            return True
+    return False
+
+
+def is_valid_gas_webhook_url(url: str) -> bool:
+    """Chỉ chấp nhận URL Google Apps Script hợp lệ qua HTTPS để tránh SSRF & lộ token."""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        return parsed.scheme == "https" and (parsed.hostname or "").lower() == "script.google.com"
+    except Exception:
+        return False
+
+
+def verify_remote_print_auth(auth_token: str, legacy_token: str = "") -> tuple:
+    """Xác thực token từ xa qua Supabase (me) và kiểm tra quyền devices.print."""
+    tok = str(auth_token or "").strip()
+    leg = str(legacy_token or "").strip()
+    if not tok and not leg:
+        return False, "Thiếu token xác thực để in từ xa"
+
+    cache_key = hashlib.sha256(f"{tok}:{leg}".encode("utf-8")).hexdigest()
+    now = time.time()
+    with _STATE_LOCK:
+        cached = _REMOTE_AUTH_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return cached[1], ("ok" if cached[1] else "Không có quyền in tem")
+
+    payload_obj = {
+        "action": "me",
+        "auth_token": tok,
+        "legacy_token": leg,
+    }
+    try:
+        req = urllib.request.Request(
+            SUPABASE_RPC_URL,
+            data=json.dumps({"payload": payload_obj}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "apikey": SUPABASE_PUBLISHABLE_KEY,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        user = res.get("user") if isinstance(res, dict) else None
+        if not isinstance(res, dict) or res.get("status") != "ok" or not isinstance(user, dict):
+            with _STATE_LOCK:
+                _REMOTE_AUTH_CACHE[cache_key] = (now + 15, False)
+            return False, "Token xác thực không hợp lệ hoặc đã hết hạn"
+
+        perms = user.get("permissions") or []
+        role = str(user.get("role") or "").strip().lower()
+        allowed = (role == "super_admin") or ("devices.print" in perms)
+        with _STATE_LOCK:
+            _REMOTE_AUTH_CACHE[cache_key] = (now + 60, allowed)
+        return allowed, ("ok" if allowed else "Tài khoản không có quyền devices.print")
+    except Exception as exc:
+        return False, f"Lỗi xác thực quyền in từ xa: {exc}"
 
 
 def load_local_admin_tokens() -> dict:
     """Đọc token xác thực Admin cục bộ (.sgl_local_token) để tự đẩy link Tunnel lên Cloud."""
-    if not os.path.isfile(TOKEN_FILE):
-        return {}
-    try:
-        with open(TOKEN_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    with _STATE_LOCK:
+        if not os.path.isfile(TOKEN_FILE):
+            return {}
+        try:
+            with open(TOKEN_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
 
 
 def save_local_admin_tokens(auth_token: str, legacy_token: str = "", webhook_url: str = "") -> bool:
-    """Lưu token Admin cục bộ (không đẩy lên Git) để các lần bật sau tự đồng bộ Tunnel."""
+    """Lưu token Admin cục bộ (ghi nguyên tử, không đẩy lên Git) để các lần bật sau tự đồng bộ Tunnel."""
     if not auth_token and not legacy_token:
         return False
+    clean_wh = str(webhook_url or "").strip()
+    safe_wh = clean_wh if is_valid_gas_webhook_url(clean_wh) else WEBHOOK_URL
     payload = {
         "auth_token": str(auth_token or "").strip(),
         "legacy_token": str(legacy_token or "").strip(),
-        "webhook_url": str(webhook_url or WEBHOOK_URL).strip() or WEBHOOK_URL,
+        "webhook_url": safe_wh,
     }
-    try:
-        with open(TOKEN_FILE, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        return True
-    except Exception:
-        return False
+    tmp_path = None
+    with _STATE_LOCK:
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".sgl_tok_", suffix=".tmp", dir=BASE_DIR)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, TOKEN_FILE)
+            return True
+        except Exception:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+            return False
 
 
 def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
@@ -98,17 +199,19 @@ def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
             sb_res = json.loads(resp.read().decode("utf-8"))
             if isinstance(sb_res, dict) and sb_res.get("status") == "ok":
                 sb_ok = True
-                TUNNEL_CLOUD_SYNCED = True
+                with _STATE_LOCK:
+                    TUNNEL_CLOUD_SYNCED = True
                 print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN SUPABASE! Web Production sẽ tự cập nhật.")
     except Exception as sb_err:
         print(f"  ⚠️ Lỗi đẩy Tunnel lên Supabase: {sb_err}")
 
     try:
-        gas_url = webhook_url if "script.google.com" in str(webhook_url) else WEBHOOK_URL
+        gas_url = webhook_url if is_valid_gas_webhook_url(webhook_url) else WEBHOOK_URL
         client = WebhookClient(gas_url)
         res = client._post(payload_obj)
         if isinstance(res, dict) and res.get("status") == "ok":
-            TUNNEL_CLOUD_SYNCED = True
+            with _STATE_LOCK:
+                TUNNEL_CLOUD_SYNCED = True
             if not sb_ok:
                 print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN CLOUD! Web GitHub Pages sẽ tự cập nhật.")
             return True, "Đã đồng bộ Tunnel lên Cloud"
@@ -128,37 +231,97 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=WEB_DIR, **kwargs)
 
+    def _clean_path(self) -> str:
+        return urllib.parse.urlsplit(self.path).path
+
+    def _is_direct_localhost_request(self) -> bool:
+        client_ip = self.client_address[0] if self.client_address else ""
+        if client_ip not in ("127.0.0.1", "::1", "localhost"):
+            return False
+        for hdr in _PROXY_HEADER_NAMES:
+            if self.headers.get(hdr):
+                return False
+        host_hdr = str(self.headers.get("Host", "") or "").strip()
+        if host_hdr:
+            host_only = host_hdr.split(":")[0].strip("[]").lower()
+            if host_only not in ("localhost", "127.0.0.1", "::1"):
+                return False
+        return True
+
+    def _read_json_body(self, max_bytes: int = MAX_REQUEST_BODY_BYTES):
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            content_len = int(raw_len)
+        except (TypeError, ValueError):
+            return None, 400, "Invalid Content-Length"
+        if content_len < 0:
+            return None, 400, "Invalid Content-Length"
+        if content_len > max_bytes:
+            return None, 413, "Payload too large"
+        raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore")
+        if not raw_body:
+            return {}, 200, ""
+        try:
+            data = json.loads(raw_body)
+            return (data if isinstance(data, dict) else {}), 200, ""
+        except json.JSONDecodeError:
+            return None, 400, "Invalid JSON"
+
+    def _send_cors_headers(self):
+        origin = str(self.headers.get("Origin", "") or "").strip()
+        if origin and is_allowed_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+
     def do_OPTIONS(self):
-        """Xử lý CORS & Private Network Access preflight cho Web từ xa (GitHub Pages) gọi về localhost."""
+        """Xử lý CORS & Private Network Access preflight cho các Origin nằm trong allowlist."""
+        origin = str(self.headers.get("Origin", "") or "").strip()
+        if origin and not is_allowed_origin(origin):
+            self._send_json_resp({"status": "error", "message": "Origin không được phép"}, status_code=403)
+            return
         self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self):
-        if self.path == "/api/tunnel_info":
+        clean_path = self._clean_path()
+        if clean_path == "/api/tunnel_info":
+            if not self._is_direct_localhost_request():
+                self._send_json_resp({"status": "error", "message": "Chỉ cho phép truy cập nội bộ"}, status_code=403)
+                return
+            with _STATE_LOCK:
+                tunnel_url = ACTIVE_TUNNEL_URL
+                cloud_synced = TUNNEL_CLOUD_SYNCED
             self._send_json_resp({
                 "status": "ok",
-                "tunnel_url": ACTIVE_TUNNEL_URL,
+                "tunnel_url": tunnel_url,
                 "local_url": f"http://localhost:{PORT}",
-                "cloud_synced": TUNNEL_CLOUD_SYNCED,
+                "cloud_synced": cloud_synced,
             })
             return
         super().do_GET()
 
     def do_POST(self):
-        if self.path == "/api/sync_admin_token":
-            client_ip = self.client_address[0] if self.client_address else ""
-            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+        origin = str(self.headers.get("Origin", "") or "").strip()
+        if origin and not is_allowed_origin(origin):
+            self._send_json_resp({"status": "error", "message": "Origin không được phép"}, status_code=403)
+            return
+
+        clean_path = self._clean_path()
+
+        if clean_path == "/api/sync_admin_token":
+            if not self._is_direct_localhost_request():
                 self._send_json_resp({"status": "error", "message": "Chỉ cho phép đồng bộ token từ localhost"}, status_code=403)
                 return
-            content_len = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore")
+            data, err_code, err_msg = self._read_json_body()
+            if data is None:
+                self._send_json_resp({"status": "error", "message": err_msg}, status_code=err_code)
+                return
             try:
-                data = json.loads(raw_body) if raw_body else {}
                 ok = save_local_admin_tokens(
                     auth_token=data.get("auth_token", ""),
                     legacy_token=data.get("legacy_token", ""),
@@ -167,23 +330,33 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 synced = False
                 if ok:
                     print("  🔐 ĐÃ LƯU TOKEN CỤC BỘ (.sgl_local_token) THÀNH CÔNG!")
-                    if ACTIVE_TUNNEL_URL and not TUNNEL_CLOUD_SYNCED:
-                        synced, _ = push_tunnel_url_to_cloud(ACTIVE_TUNNEL_URL)
+                    with _STATE_LOCK:
+                        tunnel_url = ACTIVE_TUNNEL_URL
+                        already_synced = TUNNEL_CLOUD_SYNCED
+                    if tunnel_url and not already_synced:
+                        synced, _ = push_tunnel_url_to_cloud(tunnel_url)
+                with _STATE_LOCK:
+                    tunnel_url = ACTIVE_TUNNEL_URL
+                    cloud_synced = TUNNEL_CLOUD_SYNCED
                 resp = {
                     "status": "ok" if ok else "error",
-                    "tunnel_url": ACTIVE_TUNNEL_URL,
-                    "cloud_synced": TUNNEL_CLOUD_SYNCED or synced,
+                    "tunnel_url": tunnel_url,
+                    "cloud_synced": cloud_synced or synced,
                 }
             except Exception as e:
                 resp = {"status": "error", "message": str(e)}
             self._send_json_resp(resp)
             return
 
-        if self.path == "/api/open_anydesk":
-            content_len = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore")
+        if clean_path == "/api/open_anydesk":
+            if not self._is_direct_localhost_request():
+                self._send_json_resp({"status": "error", "message": "Chỉ cho phép mở AnyDesk từ localhost"}, status_code=403)
+                return
+            data, err_code, err_msg = self._read_json_body()
+            if data is None:
+                self._send_json_resp({"status": "error", "message": err_msg}, status_code=err_code)
+                return
             try:
-                data = json.loads(raw_body) if raw_body else {}
                 ad_id = data.get("anydesk_id", "")
                 password = (data.get("password") or "").strip() or DEFAULT_ANYDESK_PASS
                 ok, msg = open_anydesk_session(ad_id, password=password)
@@ -194,11 +367,20 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_resp(resp)
             return
 
-        elif self.path == "/api/print_label":
-            content_len = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_len).decode("utf-8", errors="ignore")
+        if clean_path == "/api/print_label":
+            data, err_code, err_msg = self._read_json_body()
+            if data is None:
+                self._send_json_resp({"status": "error", "message": err_msg}, status_code=err_code)
+                return
+            if not self._is_direct_localhost_request():
+                ok_auth, auth_msg = verify_remote_print_auth(
+                    data.get("auth_token", ""),
+                    data.get("legacy_token", ""),
+                )
+                if not ok_auth:
+                    self._send_json_resp({"status": "error", "message": auth_msg}, status_code=401)
+                    return
             try:
-                data = json.loads(raw_body) if raw_body else {}
                 ad_id = str(data.get("anydesk_id", "")).strip()
                 iot_id = str(data.get("iot_id", "")).strip()
                 if not ad_id:
@@ -219,9 +401,8 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body_bytes)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
         self.end_headers()
         self.wfile.write(body_bytes)
 
@@ -266,7 +447,7 @@ def start_cloudflared_tunnel(port: int = PORT):
     atexit.register(_kill_current)
 
     def _monitor():
-        global ACTIVE_TUNNEL_URL
+        global ACTIVE_TUNNEL_URL, TUNNEL_CLOUD_SYNCED
         CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
         retry_delays = [30, 60, 120, 180]
         attempt = 0
@@ -291,19 +472,24 @@ def start_cloudflared_tunnel(port: int = PORT):
                     if m and not got_url:
                         got_url = True
                         attempt = 0
-                        ACTIVE_TUNNEL_URL = m.group(0)
+                        new_url = m.group(0)
+                        with _STATE_LOCK:
+                            ACTIVE_TUNNEL_URL = new_url
+                            TUNNEL_CLOUD_SYNCED = False
                         print("\n" + "=" * 64)
                         print("  ⚡ CLOUDFLARE TUNNEL DA HOAT DONG (IN TU XA QUA WEB GITHUB)")
-                        print(f"  👉 LINK HTTPS: {ACTIVE_TUNNEL_URL}")
+                        print(f"  👉 LINK HTTPS: {new_url}")
                         print("=" * 64)
-                        push_tunnel_url_to_cloud(ACTIVE_TUNNEL_URL)
+                        push_tunnel_url_to_cloud(new_url)
                         print("")
                 proc.wait()
             except Exception as exc:
                 print(f"  ⚠️ Lỗi tiến trình Cloudflare Tunnel: {exc}")
 
             if got_url:
-                ACTIVE_TUNNEL_URL = ""
+                with _STATE_LOCK:
+                    ACTIVE_TUNNEL_URL = ""
+                    TUNNEL_CLOUD_SYNCED = False
                 delay = 15
                 print(f"  ⚠️ Cloudflare Tunnel vừa ngắt kết nối — tự kết nối lại sau {delay}s...")
             else:
@@ -355,7 +541,8 @@ def main():
     os.chdir(BASE_DIR)
     if not no_tunnel:
         start_cloudflared_tunnel(PORT)
-    with SGLThreadingTCPServer(("", PORT), SGLWebHandler) as httpd:
+    bind_host = os.environ.get("SGL_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    with SGLThreadingTCPServer((bind_host, PORT), SGLWebHandler) as httpd:
         url = f"http://localhost:{PORT}"
         print("============================================================")
         print("  SGL SMART BROADCAST CLOUD — WEB SERVER QUAN TRI ANDROID")
