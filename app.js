@@ -159,13 +159,31 @@ function updateTopBackendButton() {
   }
 }
 
+function isAllowedPrintServerUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return false;
+  try {
+    const u = new URL(clean);
+    const host = (u.hostname || "").toLowerCase();
+    if (u.protocol === "https:") {
+      return host.endsWith(".trycloudflare.com") && host.split(".").length >= 3;
+    }
+    if (u.protocol === "http:") {
+      return host === "127.0.0.1" || host === "localhost";
+    }
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+
 // Đọc tham số URL chia sẻ nhanh nếu có: ?printer=https://...
 try {
   const urlParams = new URLSearchParams(window.location.search);
   const qPrinter = urlParams.get("printer") || urlParams.get("print_url");
   if (qPrinter) {
     const cleanUrl = qPrinter.trim().replace(/\/+$/, "");
-    if (cleanUrl.startsWith("http")) {
+    if (isAllowedPrintServerUrl(cleanUrl)) {
       state.printServerUrl = cleanUrl;
       localStorage.setItem("sgl_print_server_url", cleanUrl);
     }
@@ -578,7 +596,14 @@ async function sha256Hex(asciiStr) {
   return sha256PureJS(asciiStr);
 }
 
-function sha256PureJS(ascii) {
+function sha256PureJS(input) {
+  let ascii;
+  if (typeof TextEncoder !== "undefined") {
+    const bytes = new TextEncoder().encode(String(input ?? ""));
+    ascii = Array.from(bytes, b => String.fromCharCode(b)).join("");
+  } else {
+    ascii = unescape(encodeURIComponent(String(input ?? "")));
+  }
   function rightRotate(value, amount) {
     return (value >>> amount) | (value << (32 - amount));
   }
@@ -1067,8 +1092,19 @@ function handleLogout(customMsg) {
   state.auditLogs = [];
   state.adPass = "";
   state.devices = [];
+  state.filteredDevices = [];
+  if (state.selectedMacs && typeof state.selectedMacs.clear === "function") {
+    state.selectedMacs.clear();
+  }
+  state.iotStatusMap = {};
+  state.lastDeltaSyncTs = "";
+  state.localTokenSynced = false;
   state.qaLogs = [];
   state.qaLogsLoaded = false;
+  for (const tbId of ["deviceTableBody", "tasksTableBody", "usersTableBody", "auditLogsTableBody"]) {
+    const tbEl = document.getElementById(tbId);
+    if (tbEl) tbEl.innerHTML = "";
+  }
   if (syncIntervalId) {
     clearInterval(syncIntervalId);
     syncIntervalId = null;
@@ -1112,7 +1148,92 @@ function toggleSidebar() {
   } catch (e) {}
 }
 
+let _delegatedHandlersBound = false;
+function initDelegatedHandlers() {
+  if (_delegatedHandlersBound) return;
+  _delegatedHandlersBound = true;
+
+  document.addEventListener("click", (evt) => {
+    const target = evt && evt.target && typeof evt.target.closest === "function"
+      ? evt.target.closest("[data-action]")
+      : null;
+    if (!target) return;
+    const action = target.getAttribute("data-action");
+    if (!action) return;
+
+    switch (action) {
+      case "select-project":
+        selectProjectFromCombo(target.getAttribute("data-project") || "ALL");
+        break;
+      case "connect-anydesk":
+        connectAnyDesk(target.getAttribute("data-ad") || "");
+        break;
+      case "quick-assign":
+        quickAssignSingle(target.getAttribute("data-mac") || "");
+        break;
+      case "print-label":
+        printDeviceLabel(target.getAttribute("data-ad") || "", target.getAttribute("data-iot") || "");
+        break;
+      case "copy-text":
+        copyText(target.getAttribute("data-copy") || "", target.getAttribute("data-copy-msg") || "");
+        break;
+      case "check-iot":
+        checkSingleIotStatus(target.getAttribute("data-iot") || "");
+        break;
+      case "edit-iot":
+        openEditIotModal(
+          target.getAttribute("data-mac") || "",
+          target.getAttribute("data-ad") || "",
+          target.getAttribute("data-iot") || ""
+        );
+        break;
+      case "load-template":
+        loadTemplateIntoBuilder(target.getAttribute("data-template") || "");
+        break;
+      case "filter-qa-project":
+        filterTableFromQaStats(target.getAttribute("data-project") || "");
+        break;
+      case "delete-qa-log":
+        deleteQaLogEntry(target.getAttribute("data-log-id") || "", target);
+        break;
+      case "backfill-qa-project":
+        backfillProjectQaDate(target.getAttribute("data-project") || "", target);
+        break;
+      case "edit-user":
+        openUserFormModal(Number(target.getAttribute("data-user-id")));
+        break;
+      case "reset-user-pw":
+        openResetPasswordModal(Number(target.getAttribute("data-user-id")), target.getAttribute("data-username") || "");
+        break;
+      case "revoke-user-sessions":
+        revokeUserSessions(Number(target.getAttribute("data-user-id")), target.getAttribute("data-username") || "");
+        break;
+      case "toggle-user-active":
+        toggleUserActive(
+          Number(target.getAttribute("data-user-id")),
+          target.getAttribute("data-next-active") === "true",
+          target.getAttribute("data-username") || ""
+        );
+        break;
+      case "delete-user":
+        deleteUserAccount(Number(target.getAttribute("data-user-id")), target.getAttribute("data-username") || "");
+        break;
+      default:
+        break;
+    }
+  });
+
+  document.addEventListener("change", (evt) => {
+    const target = evt && evt.target;
+    if (!target || typeof target.getAttribute !== "function") return;
+    if (target.getAttribute("data-action") === "toggle-select") {
+      toggleSelectDevice(target.getAttribute("data-mac") || "", !!target.checked, target);
+    }
+  });
+}
+
 window.addEventListener("DOMContentLoaded", () => {
+  initDelegatedHandlers();
   updateThemeButtons(getCurrentTheme());
   try {
     const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
@@ -1648,13 +1769,13 @@ async function refreshAllData() {
     renderTemplatesUI();
 
     const nowStr = new Date().toLocaleTimeString("vi-VN");
-    lblSync.textContent = `Đã đồng bộ: ${nowStr} (${state.devices.length} box)`;
-    if (!state.localTokenSynced) {
+    if (lblSync) lblSync.textContent = `Đã đồng bộ: ${nowStr} (${state.devices.length} box)`;
+    if (!state.localTokenSynced && (hasPermission("settings.manage") || hasPermission("devices.print"))) {
       autoSyncLocalTunnel();
     }
   } catch (err) {
     console.error("refreshAllData error:", err);
-    lblSync.textContent = "⚠️ Lỗi kết nối Cloud";
+    if (lblSync) lblSync.textContent = "⚠️ Lỗi kết nối Cloud";
   }
 }
 
@@ -1845,7 +1966,7 @@ function mergeDuplicateAnydeskRows(rawDevices) {
         realDev.notes = d.notes;
         needSync = true;
       }
-      if (needSync) {
+      if (needSync && hasPermission("devices.edit")) {
         const mergeKey = `${realDev.mac}|${ad}|${realDev.project || ""}|${realDev.iot_id || ""}`;
         if (!state.syncedMergeKeys.has(mergeKey)) {
           state.syncedMergeKeys.add(mergeKey);
@@ -1970,10 +2091,9 @@ function renderProjectComboList(searchQuery = "") {
 
   const renderItem = (val, label, count, isErr) => {
     const isAct = activeProj === val;
-    const safeVal = String(val).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
     const cls = `project-combo-item${isAct ? " is-active" : ""}${isErr ? " is-error" : ""}`;
     return `
-      <button type="button" role="option" aria-selected="${isAct ? "true" : "false"}" class="${cls}" onclick="selectProjectFromCombo('${safeVal}')" title="${escapeHtml(label)} (${count})">
+      <button type="button" role="option" aria-selected="${isAct ? "true" : "false"}" class="${cls}" data-action="select-project" data-project="${escapeHtml(val)}" title="${escapeHtml(label)} (${count})">
         <span class="project-combo-item-left">
           ${isAct ? checkSvg : folderSvg}
           <span class="project-combo-item-name">${escapeHtml(label)}</span>
@@ -2313,16 +2433,16 @@ function renderDeviceTable() {
     const isRecent = getDeviceRecentRank(d, state.sessionRecentOrder, normalizeMacKey(mac), normalizeAnydeskKey(adId)) > 0;
 
     const rowActionBtns = [
-      canAnydesk ? `<button type="button" class="btn btn-primary btn-sm" onclick="connectAnyDesk('${safeAd}')" title="Mở AnyDesk &amp; tự nạp mật khẩu">${icMonitor}<span>AnyDesk</span></button>` : "",
-      canEdit ? `<button type="button" class="btn btn-outline btn-sm" onclick="quickAssignSingle('${safeMac}')" title="Đổi dự án">${icFolder}<span class="act-proj-label">Dự án</span></button>` : "",
-      canPrint ? `<button type="button" class="btn btn-success btn-sm" onclick="printDeviceLabel('${safeAd}', '${safeIot}')" title="In tem dán vỏ Box (AiYin D11S)">${icPrint}<span>In Tem</span></button>` : ""
+      canAnydesk ? `<button type="button" class="btn btn-primary btn-sm" data-action="connect-anydesk" data-ad="${safeAd}" title="Mở AnyDesk &amp; tự nạp mật khẩu">${icMonitor}<span>AnyDesk</span></button>` : "",
+      canEdit ? `<button type="button" class="btn btn-outline btn-sm" data-action="quick-assign" data-mac="${safeMac}" title="Đổi dự án">${icFolder}<span class="act-proj-label">Dự án</span></button>` : "",
+      canPrint ? `<button type="button" class="btn btn-success btn-sm" data-action="print-label" data-ad="${safeAd}" data-iot="${safeIot}" title="In tem dán vỏ Box (AiYin D11S)">${icPrint}<span>In Tem</span></button>` : ""
     ].filter(Boolean).join("");
 
     html += `
       <tr class="${isChecked ? 'selected-row' : ''} ${isRecent ? 'newly-added-row' : ''}">
         <td>
           <span class="td-chk-wrap">
-            <input type="checkbox" ${isChecked ? "checked" : ""} onchange="toggleSelectDevice('${safeMac}', this.checked, this)" aria-label="Chọn thiết bị ${safeAd || safeMac}" />
+            <input type="checkbox" ${isChecked ? "checked" : ""} data-action="toggle-select" data-mac="${safeMac}" aria-label="Chọn thiết bị ${safeAd || safeMac}" />
             <span class="mono" style="color:var(--text-muted); font-size:11px;">${idx + 1}</span>
           </span>
         </td>
@@ -2334,12 +2454,12 @@ function renderDeviceTable() {
         </td>
         <td>
           <div class="cell-stack">
-            <span class="copy-chip cell-trunc" style="color:var(--accent-green-text); font-weight:700;" onclick="copyText('${safeAd}', 'Đã chép AnyDesk: ${safeAd}')" title="Bấm để sao chép AnyDesk ID: ${safeAd || 'Chưa có'}">
+            <span class="copy-chip cell-trunc" style="color:var(--accent-green-text); font-weight:700;" data-action="copy-text" data-copy="${safeAd}" data-copy-msg="Đã chép AnyDesk: ${safeAd}" title="Bấm để sao chép AnyDesk ID: ${safeAd || 'Chưa có'}">
               ${safeAd || "Chưa có"}
             </span>
             ${isPendingMac
               ? `<span class="mac-pending-chip" title="Đang chờ Box (${safeAd}) gửi tín hiệu lần đầu để tự động điền MAC thật">${icClock}<span>Tự lấy MAC</span></span>`
-              : `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" onclick="copyText('${safeMac}', 'Đã chép MAC: ${safeMac}')" title="Bấm sao chép MAC: ${safeMac}">MAC: ${safeMac}</span>`
+              : `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" data-action="copy-text" data-copy="${safeMac}" data-copy-msg="Đã chép MAC: ${safeMac}" title="Bấm sao chép MAC: ${safeMac}">MAC: ${safeMac}</span>`
             }
           </div>
         </td>
@@ -2347,10 +2467,10 @@ function renderDeviceTable() {
           <div class="cell-stack">
             <div class="iot-cell-row">
               ${iotId !== "-"
-                ? `<span class="copy-chip cell-trunc" style="color:var(--accent-cyan-text); font-weight:700;" onclick="copyText('${safeIot}', 'Đã chép Mã IoT: ${safeIot}')" title="Bấm để sao chép Mã IoT: ${safeIot}">${safeIot}</span>
-                   <button type="button" class="iot-mini-btn" onclick="checkSingleIotStatus('${safeIot}')" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn" aria-label="Check IoT ${safeIot}">${icCheckIot}</button>
-                   ${canEdit ? `<button type="button" class="iot-mini-btn" onclick="openEditIotModal('${safeMac}', '${safeAd}', '${escapeHtml(d.iot_id || '')}')" title="Sửa AnyDesk &amp; Mã IoT" aria-label="Sửa IoT ${safeIot}">${icEdit}</button>` : ""}`
-                : (canEdit ? `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" onclick="openEditIotModal('${safeMac}', '${safeAd}', '')" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>` : `<span class="cell-sub">—</span>`)
+                ? `<span class="copy-chip cell-trunc" style="color:var(--accent-cyan-text); font-weight:700;" data-action="copy-text" data-copy="${safeIot}" data-copy-msg="Đã chép Mã IoT: ${safeIot}" title="Bấm để sao chép Mã IoT: ${safeIot}">${safeIot}</span>
+                   <button type="button" class="iot-mini-btn" data-action="check-iot" data-iot="${safeIot}" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn" aria-label="Check IoT ${safeIot}">${icCheckIot}</button>
+                   ${canEdit ? `<button type="button" class="iot-mini-btn" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="${escapeHtml(d.iot_id || '')}" title="Sửa AnyDesk &amp; Mã IoT" aria-label="Sửa IoT ${safeIot}">${icEdit}</button>` : ""}`
+                : (canEdit ? `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>` : `<span class="cell-sub">—</span>`)
               }
             </div>
             ${iotId !== "-" ? renderInlineIotBadge(iotId, idx) : ""}
@@ -2366,7 +2486,7 @@ function renderDeviceTable() {
           <div class="cell-stack">
             <span class="badge badge-soft cell-trunc" title="${safeSoft}">${safeSoft}</span>
             ${ics !== "-"
-              ? `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" onclick="copyText('${safeIcs}', 'Đã chép Mã ICS: ${safeIcs}')" title="Bấm sao chép Mã ICS: ${safeIcs}">${safeIcs}</span>`
+              ? `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" data-action="copy-text" data-copy="${safeIcs}" data-copy-msg="Đã chép Mã ICS: ${safeIcs}" title="Bấm sao chép Mã ICS: ${safeIcs}">${safeIcs}</span>`
               : `<span class="cell-sub mono">ICS: —</span>`
             }
           </div>
@@ -2574,6 +2694,7 @@ async function confirmAssignProject() {
   });
 
   closeModal("modalAssignProject");
+  state.refreshSeq++;
   showToast(`⏳ Đang gán ${macs.length} thiết bị vào dự án '${projName}'...`);
 
   try {
@@ -2674,6 +2795,7 @@ async function confirmSaveEditIot() {
   const btn = document.getElementById("btnSaveEditIot");
   btn.disabled = true;
   btn.textContent = "⏳ Đang lưu...";
+  state.refreshSeq++;
 
   // Ghi nhớ giá trị cũ trước khi lưu để cập nhật đè đúng dòng trên Google Sheet ngoài (tránh tạo dòng trùng!)
   const cleanOldAdBefore = normalizeAnydeskKey(oldAnydeskId);
@@ -3306,6 +3428,7 @@ function fillOnlineMacsToDeploy() {
 
 function renderTemplatesUI() {
   const sel = document.getElementById("selDeployTemplate");
+  if (!sel) return;
   const prevVal = sel.value;
   sel.innerHTML = "";
 
@@ -3330,7 +3453,7 @@ function renderTemplatesUI() {
           <div class="mono" style="color:var(--accent-cyan); font-weight:700;">${escapeHtml(t.template_name)}</div>
           <div style="font-size:12px; color:var(--text-secondary);">${escapeHtml(t.description || "")}</div>
         </div>
-        <button class="btn btn-outline btn-sm" onclick="loadTemplateIntoBuilder('${escapeHtml(t.template_name)}')">
+        <button class="btn btn-outline btn-sm" data-action="load-template" data-template="${escapeHtml(t.template_name)}">
           ✏️ Sửa
         </button>
       </div>
@@ -3339,7 +3462,9 @@ function renderTemplatesUI() {
 }
 
 function onDeployTemplateChange() {
-  const selName = document.getElementById("selDeployTemplate").value;
+  const selEl = document.getElementById("selDeployTemplate");
+  if (!selEl) return;
+  const selName = selEl.value;
   const tpl = state.templates.find(t => t.template_name === selName);
   if (tpl) {
     document.getElementById("lblTemplateDesc").textContent = tpl.description || "Không có mô tả";
@@ -3542,6 +3667,14 @@ async function syncSheetsOnCloud() {
   }
 }
 
+function csvCell(val) {
+  let s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
 function exportCurrentViewCsv() {
   if (!state.filteredDevices || state.filteredDevices.length === 0) {
     showToast("Không có dữ liệu để xuất!", true);
@@ -3552,17 +3685,17 @@ function exportCurrentViewCsv() {
     const st = evaluateDeviceStatus(d);
     return [
       i + 1,
-      d.mac || "",
-      d.anydesk_id || "",
-      `"${(d.iot_id || "").replace(/"/g, '""')}"`,
-      `"${(d.project || "").replace(/"/g, '""')}"`,
-      `"${(d.software || "").replace(/"/g, '""')}"`,
-      d.mac_ics || "",
-      `"${(d.imei_sim || "").replace(/"/g, '""')}"`,
-      st.tag,
-      d.last_seen || "",
-      d.storage_mb || "",
-      `"${(d.notes || "").replace(/"/g, '""')}"`
+      csvCell(d.mac || ""),
+      csvCell(d.anydesk_id || ""),
+      csvCell(d.iot_id || ""),
+      csvCell(d.project || ""),
+      csvCell(d.software || ""),
+      csvCell(d.mac_ics || ""),
+      csvCell(d.imei_sim || ""),
+      csvCell(st.tag),
+      csvCell(d.last_seen || ""),
+      csvCell(d.storage_mb || ""),
+      csvCell(d.notes || "")
     ].join(",");
   });
 
@@ -3575,7 +3708,7 @@ function exportCurrentViewCsv() {
   a.href = url;
   a.download = `SGL_Danh_Sach_${safeName}.csv`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast(`📥 Đã xuất ${state.filteredDevices.length} thiết bị ra file CSV!`);
 }
 
@@ -3631,7 +3764,13 @@ async function printDeviceLabel(anydeskId, iotId) {
   // 2. Nếu đang mở từ GitHub Pages -> thử in thẳng qua máy xưởng cục bộ (127.0.0.1:8080) trước (siêu nhanh, không phụ thuộc Cloudflare 429);
   //    nếu không có server cục bộ (đang đứng ở máy tính/điện thoại khác) -> mới dùng Cloudflare Tunnel từ xa (state.printServerUrl).
   const isLocalPage = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
-  const printPayload = JSON.stringify({ anydesk_id: adClean, iot_id: finalIot });
+  const sess = getStoredAuthSession();
+  const printPayload = JSON.stringify({
+    anydesk_id: adClean,
+    iot_id: finalIot,
+    auth_token: sess?.token || "",
+    legacy_token: sess?.legacyToken || ""
+  });
 
   showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
 
@@ -3879,24 +4018,27 @@ async function autoSyncLocalTunnel(retryAttempt = 0) {
       const info = await infoResp.json();
 
       // 1. Gửi token Admin cho server local lưu vào .sgl_local_token để lần sau bật .bat tự đẩy không cần mở trình duyệt
-      try {
-        const tokResp = await fetch(`${baseUrl}/api/sync_admin_token`, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            auth_token: sess.token || "",
-            legacy_token: sess.legacyToken || "",
-            webhook_url: DEFAULT_GAS_WEBHOOK_URL
-          })
-        });
-        if (tokResp.ok) {
-          const tokData = await tokResp.json();
-          if (tokData && tokData.status === "ok" && !state.localTokenSynced) {
-            state.localTokenSynced = true;
-            showToast("🔐 Đã liên kết máy xưởng — in trực tiếp & tự đồng bộ máy in đã sẵn sàng!");
+      const canManageTunnelToken = hasPermission("templates.manage") || hasPermission("settings.manage");
+      if (canManageTunnelToken) {
+        try {
+          const tokResp = await fetch(`${baseUrl}/api/sync_admin_token`, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              auth_token: sess.token || "",
+              legacy_token: sess.legacyToken || "",
+              webhook_url: DEFAULT_GAS_WEBHOOK_URL
+            })
+          });
+          if (tokResp.ok) {
+            const tokData = await tokResp.json();
+            if (tokData && tokData.status === "ok" && !state.localTokenSynced) {
+              state.localTokenSynced = true;
+              showToast("🔐 Đã liên kết máy xưởng — in trực tiếp & tự đồng bộ máy in đã sẵn sàng!");
+            }
           }
-        }
-      } catch (e) {}
+        } catch (e) {}
+      }
 
       // 2. Nếu máy cục bộ có link Cloudflare Tunnel mới -> cập nhật ngay trên Web & đẩy lên Cloud
       const localTunnel = String(info.tunnel_url || "").trim().replace(/\/+$/, "");
@@ -3906,7 +4048,7 @@ async function autoSyncLocalTunnel(retryAttempt = 0) {
         const txtInput = document.getElementById("txtPrintServerUrl");
         if (txtInput) txtInput.value = localTunnel;
 
-        if (!info.cloud_synced) {
+        if (!info.cloud_synced && canManageTunnelToken) {
           await apiPost({
             action: "save_template",
             template_name: "sgl_printer_config",
@@ -4941,7 +5083,6 @@ function renderQaStatsModal() {
       `;
     } else {
       let rowsHtml = stats.projects.map(p => {
-        const encodedProj = encodeURIComponent(p.project);
         const typeBadge = p.isError
           ? `<span class="badge badge-offline">⚠️ Lượt lỗi</span>`
           : `<span class="badge badge-online">✅ Lượt đạt</span>`;
@@ -4955,7 +5096,7 @@ function renderQaStatsModal() {
             <td class="mono" style="text-align:right; font-weight:700; font-size:14px;">${p.count}</td>
             <td style="text-align:right; font-size:12px; color:var(--text-secondary);">${detailSub}</td>
             <td style="text-align:right;">
-              <button type="button" class="btn btn-outline btn-sm" onclick="filterTableFromQaStats(decodeURIComponent('${encodedProj}'))">
+              <button type="button" class="btn btn-outline btn-sm" data-action="filter-qa-project" data-project="${escapeHtml(p.project)}">
                 🔍 Lọc bảng
               </button>
             </td>
@@ -4997,7 +5138,7 @@ function renderQaStatsModal() {
           ? `<span class="badge badge-proj">Lần ${l.qa_round}</span>`
           : `<span class="mono" style="color:var(--text-secondary);">Lần 1</span>`;
         const delBtn = (canQaManage && l.log_id)
-          ? `<button type="button" class="btn btn-danger btn-sm" onclick="deleteQaLogEntry('${escapeHtml(l.log_id)}', this)" title="Xóa lượt QA nhập nhầm">🗑️</button>`
+          ? `<button type="button" class="btn btn-danger btn-sm" data-action="delete-qa-log" data-log-id="${escapeHtml(l.log_id)}" title="Xóa lượt QA nhập nhầm">🗑️</button>`
           : "";
         return `
           <tr>
@@ -5031,7 +5172,6 @@ function renderQaStatsModal() {
     } else {
       const monthLabel = formatMonthVi(monthKey);
       missingList.innerHTML = stats.missingDateProjects.map(item => {
-        const encodedProj = encodeURIComponent(item.project);
         const tag = item.isError ? "⚠️ Box lỗi" : "✅ Đạt";
         return `
           <div class="qa-backfill-item">
@@ -5039,7 +5179,7 @@ function renderQaStatsModal() {
               <strong>${escapeHtml(item.project)}</strong>
               <span style="margin-left:6px; color:var(--text-secondary);">(${item.count} box · ${tag})</span>
             </div>
-            <button type="button" class="btn btn-amber btn-sm" onclick="backfillProjectQaDate(decodeURIComponent('${encodedProj}'), this)">
+            <button type="button" class="btn btn-amber btn-sm" data-action="backfill-qa-project" data-project="${escapeHtml(item.project)}">
               📅 Gán vào tháng ${escapeHtml(monthLabel)}
             </button>
           </div>
@@ -5198,7 +5338,7 @@ function exportQaMonthCsv() {
   lines.push("");
   lines.push("STT,Du_An,Phan_Loai,So_Luot_QA,So_Box_Duy_Nhat,Luot_QA_Lai");
   stats.projects.forEach((p, idx) => {
-    lines.push(`${idx + 1},"${p.project.replace(/"/g, '""')}","${p.isError ? "Luot loi" : "Luot dat"}",${p.count},${p.uniqueBoxesCount},${p.retestCount}`);
+    lines.push(`${idx + 1},${csvCell(p.project)},${csvCell(p.isError ? "Luot loi" : "Luot dat")},${p.count},${p.uniqueBoxesCount},${p.retestCount}`);
   });
   lines.push("");
   lines.push("STT,Ngay_QA,Lan_QA,Ket_Qua,Du_An,AnyDesk_ID,Ma_IoT,MAC,Nguon,Nguoi_QA,Ghi_Chu");
@@ -5207,16 +5347,16 @@ function exportQaMonthCsv() {
     const isErr = String(l.result || "").toUpperCase() === "ERROR" || isErrorProjectName(proj);
     lines.push([
       idx + 1,
-      normalizeQaDateClient(l.qa_date),
+      csvCell(normalizeQaDateClient(l.qa_date)),
       l.qa_round || 1,
-      isErr ? "Loi" : "Dat",
-      `"${proj.replace(/"/g, '""')}"`,
-      l.anydesk_id || "",
-      `"${String(l.iot_id || "").replace(/"/g, '""')}"`,
-      l.mac || "",
-      l.source || "",
-      `"${String(l.performed_by || "").replace(/"/g, '""')}"`,
-      `"${String(l.notes || "").replace(/"/g, '""')}"`
+      csvCell(isErr ? "Loi" : "Dat"),
+      csvCell(proj),
+      csvCell(l.anydesk_id || ""),
+      csvCell(l.iot_id || ""),
+      csvCell(l.mac || ""),
+      csvCell(l.source || ""),
+      csvCell(l.performed_by || ""),
+      csvCell(l.notes || "")
     ].join(","));
   });
 
@@ -5227,7 +5367,7 @@ function exportQaMonthCsv() {
   a.href = url;
   a.download = `SGL_Bang_Luong_QA_${monthKey}.csv`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast(`📥 Đã xuất bảng lương QA tháng ${formatMonthVi(monthKey)} (${stats.totalCount} lượt QA)!`);
 }
 
@@ -5368,11 +5508,11 @@ function renderUsersTable() {
         </td>
         <td style="text-align:right;">
           <div class="row-actions-group" style="justify-content:flex-end;">
-            <button type="button" class="btn btn-outline btn-sm" onclick="openUserFormModal(${u.id})">Sửa quyền</button>
-            <button type="button" class="btn btn-amber btn-sm" onclick="openResetPasswordModal(${u.id}, '${escapeHtml(u.username)}')">Đổi MK</button>
-            ${u.active_sessions > 0 ? `<button type="button" class="btn btn-outline btn-sm" onclick="revokeUserSessions(${u.id}, '${escapeHtml(u.username)}')">Đá phiên</button>` : ""}
-            ${canDisableOrDelete ? `<button type="button" class="btn btn-outline btn-sm" onclick="toggleUserActive(${u.id}, ${!u.is_active}, '${escapeHtml(u.username)}')">${toggleLabel}</button>` : ""}
-            ${canDisableOrDelete ? `<button type="button" class="btn btn-danger btn-sm" onclick="deleteUserAccount(${u.id}, '${escapeHtml(u.username)}')">Xóa</button>` : ""}
+            <button type="button" class="btn btn-outline btn-sm" data-action="edit-user" data-user-id="${Number(u.id)}">Sửa quyền</button>
+            <button type="button" class="btn btn-amber btn-sm" data-action="reset-user-pw" data-user-id="${Number(u.id)}" data-username="${escapeHtml(u.username)}">Đổi MK</button>
+            ${u.active_sessions > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-action="revoke-user-sessions" data-user-id="${Number(u.id)}" data-username="${escapeHtml(u.username)}">Đá phiên</button>` : ""}
+            ${canDisableOrDelete ? `<button type="button" class="btn btn-outline btn-sm" data-action="toggle-user-active" data-user-id="${Number(u.id)}" data-next-active="${!u.is_active}" data-username="${escapeHtml(u.username)}">${toggleLabel}</button>` : ""}
+            ${canDisableOrDelete ? `<button type="button" class="btn btn-danger btn-sm" data-action="delete-user" data-user-id="${Number(u.id)}" data-username="${escapeHtml(u.username)}">Xóa</button>` : ""}
           </div>
         </td>
       </tr>
