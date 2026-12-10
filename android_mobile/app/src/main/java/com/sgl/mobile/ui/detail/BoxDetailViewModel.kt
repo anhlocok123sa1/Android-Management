@@ -39,7 +39,6 @@ class BoxDetailViewModel(
 ) : ViewModel() {
 
     private val normalizedTargetMac = SglNormalizer.normalizeMac(mac)
-    private var hasAutoCheckedCms = false
     private var isCmsRequestInFlight = false
     private var isRefreshInFlight = false
     private var currentCmsIotStatus: CmsIotStatus? = null
@@ -48,30 +47,22 @@ class BoxDetailViewModel(
     val uiState: StateFlow<BoxDetailUiState> = _uiState.asStateFlow()
 
     init {
-        val initialDevice = findTargetDevice(repository.devicesState.value.devices)
-        val initialCanCheck = hasCheckIotPermission()
-        maybeAutoCheckCmsIot(initialDevice, initialCanCheck)
-
         viewModelScope.launch {
             repository.devicesState.collect {
-                val latestDevice = findTargetDevice(it.devices)
                 val canCheck = hasCheckIotPermission()
                 if (!canCheck) {
                     currentCmsIotStatus = NO_CMS_PERMISSION_STATUS
                 }
                 recomputeState()
-                maybeAutoCheckCmsIot(latestDevice, canCheck)
             }
         }
         viewModelScope.launch {
             repository.currentSession.collect {
                 val canCheck = hasCheckIotPermission()
-                val latestDevice = findTargetDevice(repository.devicesState.value.devices)
                 if (!canCheck) {
                     currentCmsIotStatus = NO_CMS_PERMISSION_STATUS
                 }
                 recomputeState()
-                maybeAutoCheckCmsIot(latestDevice, canCheck)
             }
         }
     }
@@ -168,13 +159,6 @@ class BoxDetailViewModel(
             currentCmsIotStatus = NO_CMS_PERMISSION_STATUS
         }
         return buildUiState()
-    }
-
-    private fun maybeAutoCheckCmsIot(device: Device?, canCheckIot: Boolean) {
-        if (!canCheckIot || hasAutoCheckedCms || device == null) return
-        if (!SglNormalizer.hasValidValue(device.iotId)) return
-        hasAutoCheckedCms = true
-        loadCmsIot(force = false)
     }
 
     private fun recomputeState() {

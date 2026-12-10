@@ -363,7 +363,7 @@ class DashboardLookupDetailViewModelTest {
     }
 
     @Test
-    fun boxDetail_autoChecksCmsIotOnlyWhenPermittedAndValidIotId() = runTest(testDispatcher) {
+    fun boxDetail_doesNotAutoCheckCmsIotAndChecksOnlyOnManualTriggerWhenPermitted() = runTest(testDispatcher) {
         val deviceWithIot = sampleDevice(
             mac = "AABBCC112233",
             iotId = "IOT-AUTO-01",
@@ -378,7 +378,7 @@ class DashboardLookupDetailViewModelTest {
             lastSeen = RECENT_ONLINE_ISO
         )
 
-        // 1. Permitted + valid IoT ID -> auto checks CMS IoT exactly once with force = false.
+        // 1. Permitted + valid IoT ID -> does NOT auto-check on init; only checks on manual trigger.
         val apiPermitted = FakeSglRemoteApi().apply {
             nextGetDevicesResult = ApiResult.Success(
                 DevicesSnapshot("2026-12-10T02:30:00Z", listOf(deviceWithIot, deviceWithoutIot))
@@ -393,26 +393,30 @@ class DashboardLookupDetailViewModelTest {
         )
         repoPermitted.refreshFull()
 
-        val vmAutoCheck = BoxDetailViewModel("AABBCC112233", repoPermitted) { FIXED_NOW_MS }
+        val vmManualCheck = BoxDetailViewModel("AABBCC112233", repoPermitted) { FIXED_NOW_MS }
         advanceUntilIdle()
 
+        assertEquals(0, apiPermitted.getIotStatusCalls)
+        assertTrue(vmManualCheck.uiState.value.canCheckIot)
+        assertNull(vmManualCheck.uiState.value.cmsIotStatus)
+        assertEquals("2.0 GB", vmManualCheck.uiState.value.formattedStorage)
+
+        // Manual check calls GAS with force = true.
+        vmManualCheck.loadCmsIot(force = true)
+        advanceUntilIdle()
         assertEquals(1, apiPermitted.getIotStatusCalls)
         assertEquals("IOT-AUTO-01", apiPermitted.lastCheckedIotId)
-        assertEquals(false, apiPermitted.lastCheckedForce)
-        assertTrue(vmAutoCheck.uiState.value.canCheckIot)
-        assertEquals(CmsIotTone.ONLINE, vmAutoCheck.uiState.value.cmsIotStatus?.tone)
-        assertEquals("2.0 GB", vmAutoCheck.uiState.value.formattedStorage)
-
-        // Force re-check calls GAS with force = true.
-        vmAutoCheck.loadCmsIot(force = true)
-        advanceUntilIdle()
-        assertEquals(2, apiPermitted.getIotStatusCalls)
         assertEquals(true, apiPermitted.lastCheckedForce)
+        assertEquals(CmsIotTone.ONLINE, vmManualCheck.uiState.value.cmsIotStatus?.tone)
 
-        // 2. Permitted + invalid/placeholder IoT ID -> does NOT call GAS API.
+        // 2. Permitted + invalid/placeholder IoT ID -> neither init nor manual trigger calls GAS API.
         val vmInvalidIot = BoxDetailViewModel("DDEEFF445566", repoPermitted) { FIXED_NOW_MS }
         advanceUntilIdle()
-        assertEquals(2, apiPermitted.getIotStatusCalls)
+        assertEquals(1, apiPermitted.getIotStatusCalls)
+        assertNull(vmInvalidIot.uiState.value.cmsIotStatus)
+        vmInvalidIot.loadCmsIot(force = true)
+        advanceUntilIdle()
+        assertEquals(1, apiPermitted.getIotStatusCalls)
         assertNull(vmInvalidIot.uiState.value.cmsIotStatus)
 
         // 3. Missing devices.check_iot permission -> does NOT call GAS API and sets exact neutral status.

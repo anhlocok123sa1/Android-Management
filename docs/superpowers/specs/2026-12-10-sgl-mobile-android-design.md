@@ -192,7 +192,7 @@
 
 5. **`BoxDetailScreen` (Hồ sơ Box — Chỉ xem)**
    - **Header:** Nút Quay lại (48dp), tiêu đề `Hồ sơ thiết bị`, nhãn `CHỈ XEM`, nút Làm mới Box (48dp).
-   - **Banner trạng thái:** Trạng thái Heartbeat (`ONLINE` / `BUSY` / `OFFLINE`) tính realtime + thời điểm `last_seen` dạng tương đối và giờ cụ thể (`dd/MM HH:mm:ss`, múi giờ VN `Asia/Ho_Chi_Minh`) + pill **CMS IoT** (tự động tải lần đầu khi mở màn hình nếu đủ quyền & có `iot_id`, bấm vào pill để `force=true` kiểm tra lại).
+   - **Banner trạng thái:** Trạng thái Heartbeat (`ONLINE` / `BUSY` / `OFFLINE`) tính realtime + thời điểm `last_seen` dạng tương đối và giờ cụ thể (`dd/MM HH:mm:ss`, múi giờ VN `Asia/Ho_Chi_Minh`) + pill **CMS IoT** (chỉ kiểm tra thủ công khi người dùng chạm vào pill với `force=true` nếu đủ quyền & có `iot_id`, không tự động dò khi mở màn hình).
    - **Khối Định danh (`JetBrains Mono`, mỗi dòng cao >= `48dp` kèm nút Copy riêng + Snackbar xác nhận):**
      - `AnyDesk ID` (hiển thị tách nhóm 3 chữ số cho dễ đọc mắt như `1 482 930 412`, nhưng **khi bấm Copy sẽ copy chuỗi số sạch không dấu cách** `1482930412`).
      - `Mã IoT ID`
