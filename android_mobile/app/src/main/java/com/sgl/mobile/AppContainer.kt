@@ -10,7 +10,10 @@ import com.sgl.mobile.data.RecentScanStore
 import com.sgl.mobile.data.SglApiClient
 import com.sgl.mobile.data.SglRepository
 import com.sgl.mobile.data.ThemePreferenceStore
+import com.sgl.mobile.ui.dashboard.DashboardViewModel
+import com.sgl.mobile.ui.detail.BoxDetailViewModel
 import com.sgl.mobile.ui.login.LoginViewModel
+import com.sgl.mobile.ui.lookup.LookupViewModel
 import okhttp3.OkHttpClient
 import java.io.File
 
@@ -52,10 +55,26 @@ class AppContainer(context: Context) {
 
     fun createLoginViewModel(): LoginViewModel = LoginViewModel(repository)
 
+    fun createDashboardViewModel(): DashboardViewModel = DashboardViewModel(repository)
+
+    fun createLookupViewModel(): LookupViewModel = LookupViewModel(repository)
+
+    fun createBoxDetailViewModel(mac: String): BoxDetailViewModel = BoxDetailViewModel(mac, repository)
+
     fun viewModelFactory(): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
             modelClass.isAssignableFrom(LoginViewModel::class.java) -> createLoginViewModel() as T
+            modelClass.isAssignableFrom(DashboardViewModel::class.java) -> createDashboardViewModel() as T
+            modelClass.isAssignableFrom(LookupViewModel::class.java) -> createLookupViewModel() as T
+            else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+        }
+    }
+
+    fun boxDetailViewModelFactory(mac: String): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
+            modelClass.isAssignableFrom(BoxDetailViewModel::class.java) -> createBoxDetailViewModel(mac) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }

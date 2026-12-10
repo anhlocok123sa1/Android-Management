@@ -1,23 +1,19 @@
 package com.sgl.mobile.ui.navigation
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -29,14 +25,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,14 +35,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,18 +52,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -80,17 +76,24 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.sgl.mobile.AppContainer
-import com.sgl.mobile.R
-import com.sgl.mobile.domain.AuthSession
 import com.sgl.mobile.domain.DeviceStatus
+import com.sgl.mobile.domain.SglNormalizer
+import com.sgl.mobile.ui.dashboard.DashboardScreen
+import com.sgl.mobile.ui.dashboard.DashboardViewModel
+import com.sgl.mobile.ui.detail.BoxDetailScreen
+import com.sgl.mobile.ui.detail.BoxDetailViewModel
+import com.sgl.mobile.ui.lookup.LookupScreen
+import com.sgl.mobile.ui.lookup.LookupViewModel
 import com.sgl.mobile.ui.theme.LocalSglPalette
-import com.sgl.mobile.ui.theme.SglMonoTextStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val DELTA_SYNC_INTERVAL_MS = 10_000L
 
 @Immutable
 data class LookupNavPreset(
@@ -162,21 +165,89 @@ fun SglMainShell(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val session by appContainer.repository.currentSession.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val latestOnReturnToLogin by rememberUpdatedState(onReturnToLogin)
     val eventBus = remember { SglShellEventBus() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val dashboardViewModel: DashboardViewModel = viewModel(factory = appContainer.viewModelFactory())
+    val lookupViewModel: LookupViewModel = viewModel(factory = appContainer.viewModelFactory())
+    val dashboardUiState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
+    val lookupUiState by lookupViewModel.uiState.collectAsStateWithLifecycle()
 
     var presetCounter by remember { mutableLongStateOf(0L) }
     var lookupPreset by remember { mutableStateOf<LookupNavPreset?>(null) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var isLoggingOut by remember { mutableStateOf(false) }
+    var stoppedAtElapsedMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var hasTriggeredInitialLoad by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(dashboardViewModel) {
+        if (!hasTriggeredInitialLoad) {
+            hasTriggeredInitialLoad = true
+            dashboardViewModel.loadInitial()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, dashboardViewModel, lookupViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    stoppedAtElapsedMs = SystemClock.elapsedRealtime()
+                }
+                Lifecycle.Event.ON_START -> {
+                    val stoppedAt = stoppedAtElapsedMs
+                    if (stoppedAt != null) {
+                        stoppedAtElapsedMs = null
+                        val pausedDurationMs = (SystemClock.elapsedRealtime() - stoppedAt)
+                            .coerceAtLeast(0L)
+                        dashboardViewModel.onLifecycleResume(pausedDurationMs)
+                        lookupViewModel.onTickHeartbeatEvaluation()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(lifecycleOwner, appContainer.repository, dashboardViewModel, lookupViewModel) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(DELTA_SYNC_INTERVAL_MS)
+                if (!isLoggingOut && appContainer.repository.currentSession.value != null) {
+                    appContainer.repository.syncDelta()
+                    dashboardViewModel.onTickHeartbeatEvaluation()
+                    lookupViewModel.onTickHeartbeatEvaluation()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(appContainer.repository) {
         withContext(Dispatchers.Main.immediate) {
             appContainer.repository.unauthorizedEvents.collect { message ->
                 latestOnReturnToLogin(message)
+            }
+        }
+    }
+
+    LaunchedEffect(dashboardViewModel, eventBus) {
+        withContext(Dispatchers.Main.immediate) {
+            dashboardViewModel.events.collect { event ->
+                eventBus.sendSuspending(event)
+            }
+        }
+    }
+
+    LaunchedEffect(lookupViewModel, eventBus) {
+        withContext(Dispatchers.Main.immediate) {
+            lookupViewModel.events.collect { event ->
+                eventBus.sendSuspending(event)
             }
         }
     }
@@ -248,9 +319,17 @@ fun SglMainShell(
             if (showBottomBar) {
                 LayoutABottomNavigationBar(
                     currentRoute = currentRoute,
-                    onSelectDashboard = { eventBus.send(NavEvent.OpenDashboard) },
+                    onSelectDashboard = {
+                        if (currentRoute != SglNavDestinations.DASHBOARD) {
+                            eventBus.send(NavEvent.OpenDashboard)
+                        }
+                    },
                     onOpenScanner = { eventBus.send(NavEvent.OpenScanner) },
-                    onSelectLookup = { eventBus.send(NavEvent.OpenLookup()) }
+                    onSelectLookup = {
+                        if (currentRoute != SglNavDestinations.LOOKUP) {
+                            eventBus.send(NavEvent.OpenLookup())
+                        }
+                    }
                 )
             }
         }
@@ -263,25 +342,29 @@ fun SglMainShell(
                 .padding(innerPadding)
         ) {
             composable(SglNavDestinations.DASHBOARD) {
-                DashboardShellPlaceholder(
-                    session = session,
+                DashboardScreen(
+                    uiState = dashboardUiState,
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = onToggleTheme,
+                    onRefresh = dashboardViewModel::onRefresh,
                     onRequestLogout = {
                         if (!isLoggingOut) showLogoutDialog = true
                     },
-                    onOpenLookup = { status ->
-                        eventBus.send(NavEvent.OpenLookup(status = status))
-                    },
-                    onOpenScanner = { eventBus.send(NavEvent.OpenScanner) }
+                    onStatusFilterClick = dashboardViewModel::onStatusFilterClick,
+                    onProjectClick = dashboardViewModel::onProjectClick
                 )
             }
             composable(SglNavDestinations.LOOKUP) {
-                LookupShellPlaceholder(
+                LookupScreen(
+                    uiState = lookupUiState,
                     preset = lookupPreset,
-                    onOpenBoxDetail = { mac ->
-                        eventBus.send(NavEvent.OpenBoxDetail(mac))
-                    }
+                    onApplyPreset = lookupViewModel::applyPreset,
+                    onQueryChange = lookupViewModel::onQueryChange,
+                    onStatusSelect = lookupViewModel::onStatusSelect,
+                    onProjectSelect = lookupViewModel::onProjectSelect,
+                    onClearAllFilters = lookupViewModel::clearAllFilters,
+                    onDeviceClick = lookupViewModel::onDeviceClick,
+                    onRefresh = lookupViewModel::onRefresh
                 )
             }
             composable(SglNavDestinations.SCANNER) {
@@ -299,9 +382,29 @@ fun SglMainShell(
                 )
             ) { entry ->
                 val mac = entry.arguments?.getString(SglNavDestinations.ARG_MAC).orEmpty()
-                BoxDetailShellPlaceholder(
+                val vmKey = "box_detail_${SglNormalizer.normalizeMac(mac).ifEmpty { mac }}"
+                val boxDetailViewModel: BoxDetailViewModel = viewModel(
+                    key = vmKey,
+                    factory = appContainer.boxDetailViewModelFactory(mac)
+                )
+                val detailUiState by boxDetailViewModel.uiState.collectAsStateWithLifecycle()
+
+                BoxDetailScreen(
                     mac = mac,
-                    onNavigateBack = { eventBus.send(NavEvent.NavigateBack) }
+                    uiState = detailUiState,
+                    onNavigateBack = { eventBus.send(NavEvent.NavigateBack) },
+                    onRefreshDevice = boxDetailViewModel::onRefreshDevice,
+                    onCheckCmsIotForce = { boxDetailViewModel.loadCmsIot(force = true) },
+                    onTickHeartbeatEvaluation = boxDetailViewModel::onTickHeartbeatEvaluation,
+                    onShowMessage = { message ->
+                        coroutineScope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            snackbarHostState.showSnackbar(
+                                message = message,
+                                duration = SnackbarDuration.Short
+                            )
+                        }
+                    }
                 )
             }
         }
@@ -501,203 +604,6 @@ private fun BottomTabItem(
 }
 
 @Composable
-private fun DashboardShellPlaceholder(
-    session: AuthSession?,
-    isDarkTheme: Boolean,
-    onToggleTheme: () -> Unit,
-    onRequestLogout: () -> Unit,
-    onOpenLookup: (DeviceStatus?) -> Unit,
-    onOpenScanner: () -> Unit
-) {
-    val palette = LocalSglPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.elevated),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_sgl_wave),
-                    contentDescription = "Logo SGL",
-                    tint = palette.emerald,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "SGL Cloud",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.textPrimary
-                )
-                Text(
-                    text = session?.user?.let { "${it.fullName.ifBlank { it.username }} · ${it.role}" }
-                        ?: "Phiên SGL",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(
-                onClick = onToggleTheme,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            ) {
-                Icon(
-                    imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                    contentDescription = if (isDarkTheme) "Chuyển giao diện Sáng" else "Chuyển giao diện Tối",
-                    tint = palette.textPrimary
-                )
-            }
-            IconButton(
-                onClick = onRequestLogout,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                    contentDescription = "Đăng xuất",
-                    tint = palette.redText
-                )
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = palette.surface,
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Tổng quan sức khỏe (Task 6)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.textPrimary
-                )
-                Text(
-                    text = "Khung điều hướng Bố cục A đã sẵn sàng. Màn hình Dashboard KPI và biểu đồ dự án sẽ được lắp vào đây ở Task 6.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onOpenScanner,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.emerald,
-                            contentColor = palette.ctaText
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCodeScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Quét tem", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenLookup(DeviceStatus.OFFLINE) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                        border = BorderStroke(1.dp, palette.controlBorder),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = "Lọc Offline",
-                            color = palette.redText,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LookupShellPlaceholder(
-    preset: LookupNavPreset?,
-    onOpenBoxDetail: (String) -> Unit
-) {
-    val palette = LocalSglPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text(
-            text = "Tra cứu thiết bị (Task 6)",
-            style = MaterialTheme.typography.titleLarge,
-            color = palette.textPrimary
-        )
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = palette.surface,
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Preset điều hướng nhận được: status=${preset?.status ?: "Tất cả"}, focusSearch=${preset?.focusSearch ?: false}",
-                    style = SglMonoTextStyle.copy(fontSize = 12.sp),
-                    color = palette.cyanText
-                )
-                Text(
-                    text = "Danh sách thiết bị và bộ lọc tìm kiếm không dấu sẽ được lắp vào đây ở Task 6.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-                Button(
-                    onClick = { onOpenBoxDetail("AABBCC112233") },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.elevated,
-                        contentColor = palette.textPrimary
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Router,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Mở thử Hồ sơ Box")
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ScannerShellPlaceholder(
     onClose: () -> Unit,
     onManualSearch: () -> Unit
@@ -765,97 +671,6 @@ private fun ScannerShellPlaceholder(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Nhập tay trong Tra cứu")
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BoxDetailShellPlaceholder(
-    mac: String,
-    onNavigateBack: () -> Unit
-) {
-    val palette = LocalSglPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            IconButton(
-                onClick = onNavigateBack,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Quay lại",
-                    tint = palette.textPrimary
-                )
-            }
-            Text(
-                text = "Hồ sơ thiết bị",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.textPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.elevated,
-                border = BorderStroke(1.dp, palette.controlBorder)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Visibility,
-                        contentDescription = null,
-                        tint = palette.emeraldText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "CHỈ XEM",
-                        style = SglMonoTextStyle.copy(fontSize = 11.sp),
-                        color = palette.emeraldText
-                    )
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = palette.surface,
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "MAC Box",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.textSecondary
-                )
-                Text(
-                    text = mac,
-                    style = SglMonoTextStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-                    color = palette.textPrimary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Thông số chi tiết & CMS IoT sẽ được lắp vào đây ở Task 6.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
             }
         }
     }
