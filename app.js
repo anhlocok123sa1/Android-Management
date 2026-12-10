@@ -414,6 +414,7 @@ const RBAC_ROLES = {
     shortLabel: "Quản trị",
     permissions: [
       "devices.view",
+      "devices.check_iot",
       "devices.anydesk",
       "devices.print",
       "devices.edit",
@@ -431,6 +432,7 @@ const RBAC_ROLES = {
     shortLabel: "Kỹ thuật",
     permissions: [
       "devices.view",
+      "devices.check_iot",
       "devices.anydesk",
       "devices.print",
       "devices.edit",
@@ -450,7 +452,8 @@ const RBAC_ROLES = {
 };
 
 const RBAC_PERMISSION_CATALOG = [
-  { key: "devices.view", group: "Thiết bị", label: "Xem Dashboard, lọc, xuất CSV & Check IoT" },
+  { key: "devices.view", group: "Thiết bị", label: "Xem Dashboard, lọc & xuất CSV" },
+  { key: "devices.check_iot", group: "Thiết bị", label: "Kiểm tra trạng thái IoT online (CMS SaigonIoT)" },
   { key: "devices.anydesk", group: "Thiết bị", label: "Kết nối AnyDesk & dùng mật khẩu mặc định" },
   { key: "devices.print", group: "Thiết bị", label: "In tem mã vạch đơn lẻ & hàng loạt" },
   { key: "devices.edit", group: "Thiết bị", label: "Thêm Box lẻ, sửa AnyDesk/IoT, gán dự án" },
@@ -2399,6 +2402,7 @@ function renderDeviceTable() {
   const icPrint = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/><rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/></svg>`;
   const icClock = `<svg width="10.5" height="10.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><polyline points="12 7 12 12 15 14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 
+  const canCheckIot = hasPermission("devices.check_iot");
   const canEdit = hasPermission("devices.edit");
   const canAnydesk = hasPermission("devices.anydesk");
   const canPrint = hasPermission("devices.print");
@@ -2468,7 +2472,7 @@ function renderDeviceTable() {
             <div class="iot-cell-row">
               ${iotId !== "-"
                 ? `<span class="copy-chip cell-trunc" style="color:var(--accent-cyan-text); font-weight:700;" data-action="copy-text" data-copy="${safeIot}" data-copy-msg="Đã chép Mã IoT: ${safeIot}" title="Bấm để sao chép Mã IoT: ${safeIot}">${safeIot}</span>
-                   <button type="button" class="iot-mini-btn" data-action="check-iot" data-iot="${safeIot}" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn" aria-label="Check IoT ${safeIot}">${icCheckIot}</button>
+                   ${canCheckIot ? `<button type="button" class="iot-mini-btn" data-action="check-iot" data-iot="${safeIot}" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn" aria-label="Check IoT ${safeIot}">${icCheckIot}</button>` : ""}
                    ${canEdit ? `<button type="button" class="iot-mini-btn" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="${escapeHtml(d.iot_id || '')}" title="Sửa AnyDesk &amp; Mã IoT" aria-label="Sửa IoT ${safeIot}">${icEdit}</button>` : ""}`
                 : (canEdit ? `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>` : `<span class="cell-sub">—</span>`)
               }
@@ -4655,6 +4659,7 @@ function initIotTooltipSystem() {
 }
 
 async function fetchCmsIotStatusesOnDemand(idsList, forceRefresh = true) {
+  if (!requirePermission("devices.check_iot")) return null;
   const cleanIds = Array.from(new Set(
     (idsList || []).map(x => String(x || "").trim()).filter(x => x && x !== "-")
   ));
@@ -4706,6 +4711,7 @@ async function fetchCmsIotStatusesOnDemand(idsList, forceRefresh = true) {
 }
 
 async function checkSingleIotStatus(iotId) {
+  if (!requirePermission("devices.check_iot")) return;
   const clean = String(iotId || "").trim();
   if (!clean || clean === "-") return;
   showToast(`🔌 Đang kiểm tra Mã IoT ${clean} trên cmsiot.saigoniot.vn...`);
@@ -4717,6 +4723,7 @@ async function checkSingleIotStatus(iotId) {
 }
 
 async function checkSelectedIotStatuses() {
+  if (!requirePermission("devices.check_iot")) return;
   if (!state.selectedMacs || state.selectedMacs.size === 0) {
     showToast("⚠️ Vui lòng tick chọn [X] các Box cần kiểm tra (tối đa 20 box), hoặc bấm biểu tượng 🔌 cạnh Mã IoT từng dòng!", true);
     return;
@@ -4755,6 +4762,7 @@ async function checkSelectedIotStatuses() {
 }
 
 async function lookupSingleIotInModal() {
+  if (!requirePermission("devices.check_iot")) return;
   const iotVal = (document.getElementById("txtAddIot").value || "").trim();
   const outEl = document.getElementById("lblAddCmsLookupResult");
   if (!iotVal) {
