@@ -20,12 +20,20 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+interface SglRemoteApi {
+    suspend fun login(username: String, password: String, remember: Boolean): ApiResult<LoginResponse>
+    suspend fun logout(authToken: String)
+    suspend fun getDevices(authToken: String): ApiResult<DevicesSnapshot>
+    suspend fun getDeviceUpdates(authToken: String, since: String): ApiResult<DeltaUpdatesResponse>
+    suspend fun getIotStatus(authToken: String, iotId: String, force: Boolean): ApiResult<CmsIotStatus>
+}
+
 class SglApiClient(
     private val supabaseUrl: String,
     private val supabaseApiKey: String,
     private val gasUrl: String,
     private val httpClient: OkHttpClient
-) {
+) : SglRemoteApi {
 
     private val supabaseClient: OkHttpClient = httpClient.newBuilder()
         .callTimeout(SUPABASE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -39,7 +47,7 @@ class SglApiClient(
     /**
      * Authenticates a user against Supabase RPC `sgl_webhook` (`login`) and returns an [AuthSession].
      */
-    suspend fun login(username: String, password: String, remember: Boolean): ApiResult<LoginResponse> {
+    override suspend fun login(username: String, password: String, remember: Boolean): ApiResult<LoginResponse> {
         val payload = JSONObject()
             .put("action", "login")
             .put("username", username)
@@ -53,7 +61,7 @@ class SglApiClient(
     /**
      * Best-effort session revocation via Supabase RPC `logout`; network/server errors are ignored.
      */
-    suspend fun logout(authToken: String) {
+    override suspend fun logout(authToken: String) {
         if (authToken.isBlank()) return
         val payload = JSONObject()
             .put("action", "logout")
@@ -71,7 +79,7 @@ class SglApiClient(
     /**
      * Fetches the full read-only device inventory scoped to the caller's session token.
      */
-    suspend fun getDevices(authToken: String): ApiResult<DevicesSnapshot> {
+    override suspend fun getDevices(authToken: String): ApiResult<DevicesSnapshot> {
         val payload = JSONObject()
             .put("action", "get_devices")
             .put("auth_token", authToken)
@@ -89,7 +97,7 @@ class SglApiClient(
     /**
      * Fetches incremental device updates since [since] via Supabase RPC `get_device_updates`.
      */
-    suspend fun getDeviceUpdates(authToken: String, since: String): ApiResult<DeltaUpdatesResponse> {
+    override suspend fun getDeviceUpdates(authToken: String, since: String): ApiResult<DeltaUpdatesResponse> {
         val payload = JSONObject()
             .put("action", "get_device_updates")
             .put("auth_token", authToken)
@@ -112,7 +120,7 @@ class SglApiClient(
      * Queries SaigonIoT CMS live status through the GAS Bridge (`get_iot_statuses`).
      * Distinguishes `UNAUTHORIZED` from `FORBIDDEN` and turns non-JSON/5xx responses into [ApiResult.ApiError].
      */
-    suspend fun getIotStatus(
+    override suspend fun getIotStatus(
         authToken: String,
         iotId: String,
         force: Boolean
