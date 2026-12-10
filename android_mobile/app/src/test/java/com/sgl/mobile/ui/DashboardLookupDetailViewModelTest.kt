@@ -18,10 +18,12 @@ import com.sgl.mobile.domain.CmsIotTone
 import com.sgl.mobile.domain.Device
 import com.sgl.mobile.domain.DeviceStatus
 import com.sgl.mobile.domain.SglUser
+import androidx.compose.runtime.saveable.SaverScope
 import com.sgl.mobile.ui.dashboard.DashboardViewModel
 import com.sgl.mobile.ui.detail.BoxDetailViewModel
 import com.sgl.mobile.ui.lookup.LookupViewModel
 import com.sgl.mobile.ui.navigation.LookupNavPreset
+import com.sgl.mobile.ui.navigation.LookupNavPresetSaver
 import com.sgl.mobile.ui.navigation.NavEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -188,6 +190,84 @@ class DashboardLookupDetailViewModelTest {
         assertEquals(1, tickedState.overall.busy)
         assertEquals(1, tickedState.overall.offline)
     }
+
+    @Test
+    fun dashboard_loadInitialRunsOncePerInstanceWhileRefreshForcesAndFreshInstanceRehydrates() =
+        runTest(testDispatcher) {
+            val cachedDevice = sampleDevice(
+                mac = "AABBCC990001",
+                project = "CachedProject",
+                rawStatus = "online",
+                lastSeen = RECENT_ONLINE_ISO
+            )
+            val cacheFile = File(tempFolder.root, "devices_cache_rehydrate.json")
+            val prefs = InMemorySharedPreferences()
+            val sessionStore = EncryptedSessionStore(prefs, ReversibleTestCipher()).apply {
+                save(
+                    AuthSession(
+                        token = "sgl_sess_valid",
+                        expiresAt = "2099-12-31T23:59:59Z",
+                        user = SglUser(
+                            id = 1L,
+                            username = "admin",
+                            fullName = "Quản trị SGL",
+                            role = "super_admin",
+                            permissions = setOf("devices.view", "devices.check_iot"),
+                            allowedProjects = emptyList()
+                        )
+                    ),
+                    remember = true
+                )
+            }
+            val cacheStore = DeviceCacheStore(cacheFile).apply {
+                save(
+                    CachedDeviceSnapshot(
+                        devices = listOf(cachedDevice),
+                        serverTime = "2026-12-10T02:29:00Z",
+                        deltaCursor = "2026-12-10T02:29:00Z",
+                        syncedAtLocalMs = FIXED_NOW_MS - 30_000L
+                    )
+                )
+            }
+            val recentStore = RecentScanStore(File(tempFolder.root, "recent_scans_rehydrate.json"))
+            val fakeApi = FakeSglRemoteApi().apply {
+                nextGetDevicesResult = ApiResult.Success(
+                    DevicesSnapshot(
+                        serverTime = "2026-12-10T02:30:00Z",
+                        devices = listOf(cachedDevice)
+                    )
+                )
+            }
+
+            val repoFirstLaunch = SglRepository(fakeApi, sessionStore, cacheStore, recentStore) { FIXED_NOW_MS }
+            val vm = DashboardViewModel(repoFirstLaunch) { FIXED_NOW_MS }
+
+            // First call hydrates cache and calls get_devices once.
+            vm.loadInitial()
+            advanceUntilIdle()
+            assertEquals(1, fakeApi.getDevicesCalls)
+
+            // Repeated call on the same ViewModel instance (e.g. rotation recomposition) is a no-op.
+            vm.loadInitial()
+            advanceUntilIdle()
+            assertEquals(1, fakeApi.getDevicesCalls)
+
+            // Explicit manual refresh still forces get_devices.
+            vm.onRefresh()
+            advanceUntilIdle()
+            assertEquals(2, fakeApi.getDevicesCalls)
+
+            // Simulated process death & restoration: fresh Repository + fresh DashboardViewModel must rehydrate from cache.
+            fakeApi.nextGetDevicesResult = ApiResult.NetworkError("Ngoại tuyến khi khôi phục")
+            val repoRecreated = SglRepository(fakeApi, sessionStore, DeviceCacheStore(cacheFile), recentStore) { FIXED_NOW_MS }
+            val recreatedVm = DashboardViewModel(repoRecreated) { FIXED_NOW_MS }
+            recreatedVm.loadInitial()
+            advanceUntilIdle()
+
+            assertEquals(3, fakeApi.getDevicesCalls)
+            assertEquals(1, recreatedVm.uiState.value.overall.total)
+            assertTrue(recreatedVm.uiState.value.isOfflineStale)
+        }
 
     @Test
     fun lookup_applyPresetFiltersImmediatelyByStatusAndProject() = runTest(testDispatcher) {
@@ -391,6 +471,24 @@ class DashboardLookupDetailViewModelTest {
         assertEquals("123 456 789", state.anydeskDisplay)
         assertEquals("123456789", state.anydeskCopyValue)
         assertEquals(DeviceStatus.ONLINE, state.evaluatedStatus)
+    }
+
+    @Test
+    fun shell_lookupNavPresetSaverRoundTripsNullAndPopulatedPresets() {
+        val scope = SaverScope { true }
+        val savedNull = with(LookupNavPresetSaver) { scope.save(null) }
+        assertNull(LookupNavPresetSaver.restore(savedNull!!))
+
+        val original = LookupNavPreset(
+            requestId = 7L,
+            status = DeviceStatus.OFFLINE,
+            project = "Đắk Lắk",
+            initialQuery = "iot-01",
+            focusSearch = true
+        )
+        val saved = with(LookupNavPresetSaver) { scope.save(original) }
+        val restored = LookupNavPresetSaver.restore(saved!!)
+        assertEquals(original, restored)
     }
 
     private fun createRepository(

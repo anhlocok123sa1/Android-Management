@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,6 +103,38 @@ data class LookupNavPreset(
     val project: String? = null,
     val initialQuery: String = "",
     val focusSearch: Boolean = false
+)
+
+internal val LookupNavPresetSaver: Saver<LookupNavPreset?, Any> = Saver(
+    save = { preset ->
+        if (preset == null) {
+            false
+        } else {
+            arrayListOf(
+                preset.requestId,
+                preset.status?.name ?: "",
+                preset.project ?: "",
+                preset.initialQuery,
+                preset.focusSearch
+            )
+        }
+    },
+    restore = { saved ->
+        val list = saved as? List<*> ?: return@Saver null
+        if (list.size < 5) return@Saver null
+        val requestId = (list[0] as? Number)?.toLong() ?: return@Saver null
+        val statusName = (list[1] as? String).orEmpty()
+        val project = (list[2] as? String).orEmpty().ifEmpty { null }
+        val initialQuery = (list[3] as? String).orEmpty()
+        val focusSearch = (list[4] as? Boolean) ?: false
+        LookupNavPreset(
+            requestId = requestId,
+            status = DeviceStatus.entries.firstOrNull { it.name == statusName },
+            project = project,
+            initialQuery = initialQuery,
+            focusSearch = focusSearch
+        )
+    }
 )
 
 internal data class ShellOpenLookupPlan(
@@ -176,18 +209,16 @@ fun SglMainShell(
     val dashboardUiState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
     val lookupUiState by lookupViewModel.uiState.collectAsStateWithLifecycle()
 
-    var presetCounter by remember { mutableLongStateOf(0L) }
-    var lookupPreset by remember { mutableStateOf<LookupNavPreset?>(null) }
+    var presetCounter by rememberSaveable { mutableLongStateOf(0L) }
+    var lookupPreset by rememberSaveable(stateSaver = LookupNavPresetSaver) {
+        mutableStateOf(null)
+    }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var isLoggingOut by remember { mutableStateOf(false) }
     var stoppedAtElapsedMs by rememberSaveable { mutableStateOf<Long?>(null) }
-    var hasTriggeredInitialLoad by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(dashboardViewModel) {
-        if (!hasTriggeredInitialLoad) {
-            hasTriggeredInitialLoad = true
-            dashboardViewModel.loadInitial()
-        }
+        dashboardViewModel.loadInitial()
     }
 
     DisposableEffect(lifecycleOwner, dashboardViewModel, lookupViewModel) {
@@ -314,7 +345,12 @@ fun SglMainShell(
         modifier = modifier.fillMaxSize(),
         containerColor = palette.base,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = if (showBottomBar) Modifier else Modifier.navigationBarsPadding()
+            )
+        },
         bottomBar = {
             if (showBottomBar) {
                 LayoutABottomNavigationBar(

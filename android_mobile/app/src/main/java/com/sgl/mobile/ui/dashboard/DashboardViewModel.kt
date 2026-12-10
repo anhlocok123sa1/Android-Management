@@ -42,6 +42,7 @@ class DashboardViewModel(
     private val clockMs: () -> Long = System::currentTimeMillis
 ) : ViewModel() {
 
+    private var hasStartedInitialLoad = false
     private var isInitialLoadInFlight = false
     private var isRefreshInFlight = false
     private var isLifecycleSyncInFlight = false
@@ -69,7 +70,8 @@ class DashboardViewModel(
     }
 
     fun loadInitial() {
-        if (isInitialLoadInFlight) return
+        if (hasStartedInitialLoad || isInitialLoadInFlight) return
+        hasStartedInitialLoad = true
         isInitialLoadInFlight = true
         _uiState.update {
             buildUiState(

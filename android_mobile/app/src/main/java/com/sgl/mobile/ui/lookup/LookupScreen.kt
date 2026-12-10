@@ -104,25 +104,36 @@ fun LookupScreen(
     val focusManager = LocalFocusManager.current
 
     var savedQuery by rememberSaveable { mutableStateOf(uiState.query) }
+    var savedStatusName by rememberSaveable { mutableStateOf(uiState.statusFilter?.name) }
+    var savedProject by rememberSaveable { mutableStateOf(uiState.projectFilter) }
     var lastConsumedRequestId by rememberSaveable { mutableLongStateOf(0L) }
     var projectMenuExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(preset?.requestId) {
-        val incoming = preset ?: return@LaunchedEffect
-        if (incoming.requestId != lastConsumedRequestId) {
+        val incoming = preset
+        if (incoming != null && incoming.requestId != lastConsumedRequestId) {
             lastConsumedRequestId = incoming.requestId
             savedQuery = incoming.initialQuery
+            savedStatusName = incoming.status?.name
+            savedProject = incoming.project?.takeIf { it.isNotBlank() }
             onApplyPreset(incoming)
             if (incoming.focusSearch) {
                 yield()
                 runCatching { focusRequester.requestFocus() }
             }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (savedQuery != uiState.query && (preset == null || preset.requestId == lastConsumedRequestId)) {
-            onQueryChange(savedQuery)
+        } else {
+            val savedStatus = savedStatusName?.let { name ->
+                DeviceStatus.entries.firstOrNull { it.name == name }
+            }
+            if (savedQuery != uiState.query) {
+                onQueryChange(savedQuery)
+            }
+            if (savedStatus != uiState.statusFilter) {
+                onStatusSelect(savedStatus)
+            }
+            if (savedProject != uiState.projectFilter) {
+                onProjectSelect(savedProject)
+            }
         }
     }
 
@@ -216,22 +227,34 @@ fun LookupScreen(
                     StatusFilterChip(
                         label = "Tất cả",
                         selected = uiState.statusFilter == null,
-                        onClick = { onStatusSelect(null) }
+                        onClick = {
+                            savedStatusName = null
+                            onStatusSelect(null)
+                        }
                     )
                     StatusFilterChip(
                         label = "Offline",
                         selected = uiState.statusFilter == DeviceStatus.OFFLINE,
-                        onClick = { onStatusSelect(DeviceStatus.OFFLINE) }
+                        onClick = {
+                            savedStatusName = DeviceStatus.OFFLINE.name
+                            onStatusSelect(DeviceStatus.OFFLINE)
+                        }
                     )
                     StatusFilterChip(
                         label = "Online",
                         selected = uiState.statusFilter == DeviceStatus.ONLINE,
-                        onClick = { onStatusSelect(DeviceStatus.ONLINE) }
+                        onClick = {
+                            savedStatusName = DeviceStatus.ONLINE.name
+                            onStatusSelect(DeviceStatus.ONLINE)
+                        }
                     )
                     StatusFilterChip(
                         label = "Busy",
                         selected = uiState.statusFilter == DeviceStatus.BUSY,
-                        onClick = { onStatusSelect(DeviceStatus.BUSY) }
+                        onClick = {
+                            savedStatusName = DeviceStatus.BUSY.name
+                            onStatusSelect(DeviceStatus.BUSY)
+                        }
                     )
 
                     Box {
@@ -300,6 +323,7 @@ fun LookupScreen(
                                 modifier = Modifier.heightIn(min = 48.dp),
                                 onClick = {
                                     projectMenuExpanded = false
+                                    savedProject = null
                                     onProjectSelect(null)
                                 }
                             )
@@ -320,6 +344,7 @@ fun LookupScreen(
                                     modifier = Modifier.heightIn(min = 48.dp),
                                     onClick = {
                                         projectMenuExpanded = false
+                                        savedProject = projectName
                                         onProjectSelect(projectName)
                                     }
                                 )
@@ -375,6 +400,8 @@ fun LookupScreen(
                         TextButton(
                             onClick = {
                                 savedQuery = ""
+                                savedStatusName = null
+                                savedProject = null
                                 onClearAllFilters()
                             },
                             modifier = Modifier.heightIn(min = 48.dp)
@@ -435,6 +462,8 @@ fun LookupScreen(
                                     OutlinedButton(
                                         onClick = {
                                             savedQuery = ""
+                                            savedStatusName = null
+                                            savedProject = null
                                             onClearAllFilters()
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp),
