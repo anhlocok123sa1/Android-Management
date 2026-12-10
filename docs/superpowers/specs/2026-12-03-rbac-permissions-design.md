@@ -17,7 +17,7 @@
 
 ---
 
-## 2. Ma trận 3 Vai trò & 12 Quyền chuẩn
+## 2. Ma trận 3 Vai trò & 13 Quyền chuẩn
 
 | Mã quyền | Mô tả | `super_admin` | `technician` | `viewer` |
 | :--- | :--- | :---: | :---: | :---: |
@@ -25,6 +25,7 @@
 | `devices.check_iot` | Kiểm tra trạng thái IoT online trên CMS SaigonIoT | ✅ | ✅ | ❌ |
 | `devices.anydesk` | Kết nối AnyDesk & dùng mật khẩu AnyDesk mặc định | ✅ | ✅ | ❌ |
 | `devices.print` | In tem mã vạch đơn lẻ / hàng loạt | ✅ | ✅ | ❌ |
+| `devices.print_host` | Host máy in xưởng & đồng bộ link Cloudflare Tunnel lên Cloud | ✅ | ✅ | ❌ |
 | `devices.edit` | Thêm Box lẻ, Sửa AnyDesk/IoT, Gán/Chuyển dự án | ✅ | ✅ | ❌ |
 | `devices.import` | Import hàng loạt dự án cũ & Đẩy Google Sheet ngoài | ✅ | ✅ | ❌ |
 | `qa.view` | Xem & xuất báo cáo Thống kê QA tháng | ✅ | ✅ | ✅ |

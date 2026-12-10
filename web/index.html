@@ -329,6 +329,15 @@
             <span class="nav-label">Thống Kê QA Tháng</span>
           </button>
 
+          <button type="button" class="sidebar-link" data-perm="devices.print_host" onclick="openPrinterHostModal()" title="Host Máy In Xưởng &amp; Đồng Bộ Link Cloudflare Tunnel">
+            <svg class="ic-emerald" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/>
+              <rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/>
+            </svg>
+            <span class="nav-label">Host Máy In Xưởng</span>
+          </button>
+
           <a id="btnOpenSheetTop" data-perm="settings.manage" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" rel="noopener" class="sidebar-link" title="Mở Supabase Bảng">
             <svg class="ic-cyan" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <ellipse cx="12" cy="5" rx="9" ry="3" stroke="currentColor" stroke-width="1.8"/>
@@ -880,7 +889,7 @@
                 <input type="password" id="txtDefaultAdPass" class="input-control mono" placeholder="Được giải mã tự động khi đăng nhập Quản trị viên" autocomplete="off" />
               </div>
 
-              <div class="form-row">
+              <div class="form-row" data-perm="devices.print_host">
                 <label for="txtPrintServerUrl">Link Máy In Cục Bộ (Cloudflare Tunnel HTTPS / Localhost)</label>
                 <input type="text" id="txtPrintServerUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com hoặc http://localhost:8080" />
                 <small class="field-hint">
@@ -1645,6 +1654,47 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-outline" onclick="closeModal('modalChangePassword')">Hủy</button>
           <button type="submit" id="btnSubmitChangeMyPass" class="btn btn-primary">Lưu Mật Khẩu Mới</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 9: HOST MÁY IN XƯỞNG & CLOUDFLARE TUNNEL                       -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="modalPrinterHost" role="dialog" aria-modal="true" aria-labelledby="modalPrinterHostTitle">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-emerald" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="2"/>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="2"/>
+              <rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="2"/>
+            </svg>
+          </span>
+          <h2 class="modal-title" id="modalPrinterHostTitle">Host Máy In Xưởng (Cloudflare Tunnel)</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('modalPrinterHost')" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <form onsubmit="savePrinterHostUrl(event)">
+        <div class="modal-highlight-bar is-emerald">
+          <span>Trạng thái máy cục bộ:</span>
+          <strong id="lblModalPrinterLocalStatus" class="mono">Đang kiểm tra...</strong>
+        </div>
+        <div class="form-row">
+          <label for="txtModalPrinterHostUrl">Link Máy In Đang Chia Sẻ Lên Cloud (HTTPS / Localhost)</label>
+          <input type="text" id="txtModalPrinterHostUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com" autocomplete="off" />
+          <small class="field-hint">
+            Khi bật tool máy in trên PC xưởng, nhấn "Đồng Bộ Máy Này" hoặc dán link Cloudflare Tunnel rồi lưu để mọi người đều in tem được từ xa.
+          </small>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="syncPrinterHostFromLocal()">Đồng Bộ Máy Này (localhost:8080)</button>
+          <button type="button" class="btn btn-outline" onclick="closeModal('modalPrinterHost')">Đóng</button>
+          <button type="submit" id="btnSubmitPrinterHost" class="btn btn-primary">Lưu &amp; Đồng Bộ Lên Cloud</button>
         </div>
       </form>
     </div>

@@ -25,8 +25,9 @@ function testSupabaseSchemaRbac() {
   assert.match(sql, /extensions\.gen_salt\('bf', 10\)/);
   assert.match(sql, /extensions\.gen_random_bytes\(32\)/);
 
-  // 3. Role permissions (technician co devices.check_iot, devices.import & ota.deploy)
+  // 3. Role permissions (technician co devices.check_iot, devices.print_host, devices.import & ota.deploy)
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.sgl_all_permissions\(\)[\s\S]*?'devices\.check_iot'/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.sgl_all_permissions\(\)[\s\S]*?'devices\.print_host'/);
   const techBlock = sql.match(/WHEN 'technician' THEN ARRAY\[([\s\S]*?)\]/);
   assert.ok(techBlock, "Phải có định nghĩa quyền cho technician");
   for (const perm of [
@@ -34,6 +35,7 @@ function testSupabaseSchemaRbac() {
     "devices.check_iot",
     "devices.anydesk",
     "devices.print",
+    "devices.print_host",
     "devices.edit",
     "devices.import",
     "qa.view",
@@ -44,10 +46,16 @@ function testSupabaseSchemaRbac() {
   const viewerBlock = sql.match(/WHEN 'viewer' THEN ARRAY\[([\s\S]*?)\]/);
   assert.ok(viewerBlock, "Phải có định nghĩa quyền cho viewer");
   assert.ok(!viewerBlock[1].includes("'devices.check_iot'"), "viewer mặc định không có quyền devices.check_iot");
+  assert.ok(!viewerBlock[1].includes("'devices.print_host'"), "viewer mặc định không có quyền devices.print_host");
   assert.ok(!techBlock[1].includes("'qa.manage'"));
   assert.ok(!techBlock[1].includes("'templates.manage'"));
   assert.ok(!techBlock[1].includes("'settings.manage'"));
   assert.ok(!techBlock[1].includes("'users.manage'"));
+
+  const printerCfgGuard = sql.match(/IF v_is_printer_cfg THEN([\s\S]*?)ELSE/);
+  assert.ok(printerCfgGuard, "Phải có nhánh kiểm tra riêng cho sgl_printer_config");
+  assert.ok(printerCfgGuard[1].includes("'devices.print_host'"), "sgl_printer_config phải yêu cầu quyền devices.print_host");
+  assert.ok(!printerCfgGuard[1].includes("'devices.print'"), "sgl_printer_config không dùng chung quyền devices.print");
 
   // 4. Anti-lockout & FORBIDDEN vs UNAUTHORIZED
   assert.match(sql, /'code', 'FORBIDDEN'/);
@@ -109,6 +117,12 @@ function testCodeGsRbacBridge() {
     id: 2,
     username: "kythuat01",
     role: "technician",
+    permissions: ["devices.view", "devices.check_iot", "devices.anydesk", "devices.print", "devices.print_host", "devices.edit", "devices.import", "qa.view", "ota.deploy"]
+  };
+  const techNoHostUser = {
+    id: 5,
+    username: "kythuat_nohost",
+    role: "technician",
     permissions: ["devices.view", "devices.check_iot", "devices.anydesk", "devices.print", "devices.edit", "devices.import", "qa.view", "ota.deploy"]
   };
   const viewerUser = {
@@ -129,6 +143,9 @@ function testCodeGsRbacBridge() {
       if (payload.auth_token === "sgl_sess_tech_valid") {
         return { status: "ok", authenticated: true, user: techUser };
       }
+      if (payload.auth_token === "sgl_sess_tech_nohost_valid") {
+        return { status: "ok", authenticated: true, user: techNoHostUser };
+      }
       if (payload.auth_token === "sgl_sess_viewer_valid") {
         return { status: "ok", authenticated: true, user: viewerUser };
       }
@@ -143,6 +160,36 @@ function testCodeGsRbacBridge() {
   assert.equal(sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_tech_valid" }), null);
   assert.equal(sandbox.requireActionAuth("sync_device_to_external_sheet", { auth_token: "sgl_sess_tech_valid" }), null);
   assert.equal(sandbox.requireActionAuth("create_task", { auth_token: "sgl_sess_tech_valid" }), null);
+  assert.equal(
+    sandbox.requireActionAuth("save_template", {
+      auth_token: "sgl_sess_tech_valid",
+      template_name: "sgl_printer_config",
+      steps_json: JSON.stringify([{ action: "printer_server", params: { url: "https://demo.trycloudflare.com" } }])
+    }),
+    null
+  );
+
+  // Technician with devices.print_host still cannot save non-printer templates or spoof steps
+  const techSpoofPrinter = sandbox.requireActionAuth("save_template", {
+    auth_token: "sgl_sess_tech_valid",
+    template_name: "sgl_printer_config",
+    steps_json: JSON.stringify([{ action: "shell_cmd", params: { cmd: "id" } }])
+  });
+  assert.equal(techSpoofPrinter.code, "FORBIDDEN");
+  const techOtherTpl = sandbox.requireActionAuth("save_template", {
+    auth_token: "sgl_sess_tech_valid",
+    template_name: "other_tpl",
+    steps_json: JSON.stringify([{ action: "printer_server", params: { url: "https://demo.trycloudflare.com" } }])
+  });
+  assert.equal(techOtherTpl.code, "FORBIDDEN");
+
+  // Technician without devices.print_host (even with devices.print) cannot save sgl_printer_config
+  const techNoHostRes = sandbox.requireActionAuth("save_template", {
+    auth_token: "sgl_sess_tech_nohost_valid",
+    template_name: "sgl_printer_config",
+    steps_json: JSON.stringify([{ action: "printer_server", params: { url: "https://demo.trycloudflare.com" } }])
+  });
+  assert.equal(techNoHostRes.code, "FORBIDDEN");
 
   // Technician forbidden actions
   const techSaveExt = sandbox.requireActionAuth("save_external_sheet_config", { auth_token: "sgl_sess_tech_valid" });
@@ -275,6 +322,7 @@ async function testFrontendRbac() {
 
   const techPerms = sandbox.computeEffectivePermissions("technician", [], []);
   assert.ok(techPerms.includes("devices.check_iot"));
+  assert.ok(techPerms.includes("devices.print_host"));
   assert.ok(techPerms.includes("devices.import"));
   assert.ok(techPerms.includes("ota.deploy"));
   assert.ok(!techPerms.includes("templates.manage"));
@@ -284,6 +332,7 @@ async function testFrontendRbac() {
   const viewerPerms = sandbox.computeEffectivePermissions("viewer", [], []);
   assert.ok(viewerPerms.includes("devices.view"));
   assert.ok(!viewerPerms.includes("devices.check_iot"));
+  assert.ok(!viewerPerms.includes("devices.print_host"));
 
   // Override grant & revoke
   const customTech = sandbox.computeEffectivePermissions("technician", ["templates.manage"], ["devices.anydesk"]);
@@ -377,6 +426,62 @@ async function testFrontendRbac() {
   const techNoIotHtml = elements["deviceTableBody"].innerHTML;
   assert.ok(!techNoIotHtml.includes('data-action="check-iot"'), "Thu hồi devices.check_iot phải ẩn nút Check IoT");
   assert.ok(techNoIotHtml.includes('data-action="connect-anydesk"'));
+
+  // 4c. devices.print_host gates autoSyncLocalTunnel() & savePrinterHostUrl()
+  resetCounters();
+  const origFetchForHost = sandbox.fetch;
+  let hostFetchCalls = [];
+  sandbox.fetch = async (url, opts) => {
+    hostFetchCalls.push({ url, opts });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ status: "ok" }),
+      json: async () => ({ status: "ok" })
+    };
+  };
+  sandbox.state.currentUser = {
+    id: 5,
+    username: "kythuat_nohost",
+    full_name: "Ky Thuat Khong Host",
+    role: "technician",
+    permissions: sandbox.computeEffectivePermissions("technician", [], ["devices.print_host"])
+  };
+  sandbox.localStorage.setItem("sgl_auth_session", JSON.stringify({
+    mode: "supabase_rbac",
+    token: "sgl_sess_nohost",
+    user: sandbox.state.currentUser,
+    expiresAt: Date.now() + 60000
+  }));
+  sandbox.document.getElementById("txtModalPrinterHostUrl").value = "https://abc-demo.trycloudflare.com";
+  await sandbox.autoSyncLocalTunnel(0);
+  assert.equal(hostFetchCalls.length, 0, "Không có devices.print_host thì không được autoSyncLocalTunnel");
+  await sandbox.savePrinterHostUrl({ preventDefault: () => {} });
+  assert.equal(hostFetchCalls.length, 0, "Không có devices.print_host thì không được gửi savePrinterHostUrl");
+  assert.ok(toasts.some(t => t.isError && t.msg.includes("chưa được cấp quyền")));
+
+  resetCounters();
+  hostFetchCalls = [];
+  sandbox.state.currentUser = {
+    id: 2,
+    username: "kythuat",
+    full_name: "Ky Thuat",
+    role: "technician",
+    permissions: sandbox.computeEffectivePermissions("technician", [], [])
+  };
+  sandbox.localStorage.setItem("sgl_auth_session", JSON.stringify({
+    mode: "supabase_rbac",
+    token: "sgl_sess_tech_host",
+    user: sandbox.state.currentUser,
+    expiresAt: Date.now() + 60000
+  }));
+  await sandbox.savePrinterHostUrl({ preventDefault: () => {} });
+  assert.equal(hostFetchCalls.length, 1);
+  const savedHostBody = JSON.parse(hostFetchCalls[0].opts.body);
+  const hostPayload = savedHostBody.payload || savedHostBody;
+  assert.equal(hostPayload.action, "save_template");
+  assert.equal(hostPayload.template_name, "sgl_printer_config");
+  sandbox.fetch = origFetchForHost;
 
   // 4b. Stored XSS payload in device fields must be safely escaped in data-* attributes
   sandbox.state.devices = [{

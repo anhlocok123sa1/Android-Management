@@ -1378,6 +1378,26 @@ function resolveSupabaseActorFromGas(params) {
 }
 
 /**
+ * Kiểm tra payload save_template có phải đồng bộ cấu hình Host máy in (sgl_printer_config) hay không.
+ */
+function isPrinterConfigTemplatePayload(params) {
+  if (!params) return false;
+  var templateName = params.template_name ? String(params.template_name).trim() : "";
+  if (templateName !== "sgl_printer_config") return false;
+  try {
+    var parsed = typeof params.steps_json === "object"
+      ? params.steps_json
+      : JSON.parse(String(params.steps_json || "[]"));
+    return Array.isArray(parsed)
+      && parsed.length === 1
+      && parsed[0]
+      && parsed[0].action === "printer_server";
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
  * Kiểm tra quyền cho từng action (hỗ trợ cả token admin cũ và session RBAC từ Supabase).
  */
 function requireActionAuth(action, params) {
@@ -1396,6 +1416,9 @@ function requireActionAuth(action, params) {
       };
     }
     var reqPerm = GAS_ACTION_PERMISSIONS[action];
+    if (action === "save_template" && isPrinterConfigTemplatePayload(params)) {
+      reqPerm = "devices.print_host";
+    }
     if (reqPerm) {
       var perms = Array.isArray(actor.permissions) ? actor.permissions : [];
       if (perms.indexOf(reqPerm) === -1) {

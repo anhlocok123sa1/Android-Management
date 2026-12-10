@@ -258,6 +258,7 @@ RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
     'devices.check_iot',
     'devices.anydesk',
     'devices.print',
+    'devices.print_host',
     'devices.edit',
     'devices.import',
     'qa.view',
@@ -278,6 +279,7 @@ RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
       'devices.check_iot',
       'devices.anydesk',
       'devices.print',
+      'devices.print_host',
       'devices.edit',
       'devices.import',
       'qa.view',
@@ -1615,7 +1617,7 @@ BEGIN
         ) ORDER BY t.template_name ASC
       ), '[]'::JSONB) INTO v_res
       FROM public.templates t;
-    ELSIF public.sgl_actor_has_perm(v_actor, 'devices.print') OR public.sgl_actor_has_perm(v_actor, 'devices.view') THEN
+    ELSIF public.sgl_actor_has_perm(v_actor, 'devices.print') OR public.sgl_actor_has_perm(v_actor, 'devices.print_host') OR public.sgl_actor_has_perm(v_actor, 'devices.view') THEN
       SELECT coalesce(jsonb_agg(
         jsonb_build_object(
           'template_name', t.template_name,
@@ -2150,12 +2152,8 @@ BEGIN
     END IF;
 
     IF v_is_printer_cfg THEN
-      IF NOT (
-        public.sgl_actor_has_perm(v_actor, 'settings.manage')
-        OR public.sgl_actor_has_perm(v_actor, 'devices.print')
-        OR public.sgl_actor_has_perm(v_actor, 'templates.manage')
-      ) THEN
-        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền đồng bộ cấu hình máy in.');
+      IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print_host') THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền Host máy in / đồng bộ link máy in lên Cloud (devices.print_host).');
       END IF;
     ELSE
       IF NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
