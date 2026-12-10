@@ -15,6 +15,7 @@ import com.sgl.mobile.data.StringCipher
 import com.sgl.mobile.domain.AuthSession
 import com.sgl.mobile.domain.CmsIotStatus
 import com.sgl.mobile.domain.CmsIotTone
+import com.sgl.mobile.domain.DeviceStatus
 import com.sgl.mobile.domain.SglUser
 import com.sgl.mobile.ui.login.LoginViewModel
 import com.sgl.mobile.ui.navigation.NavEvent
@@ -25,6 +26,7 @@ import com.sgl.mobile.ui.navigation.resolveOpenLookupPlan
 import com.sgl.mobile.ui.theme.SglDarkPalette
 import com.sgl.mobile.ui.theme.SglLightPalette
 import com.sgl.mobile.ui.theme.SglMonoTextStyle
+import com.sgl.mobile.ui.theme.toStyle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -105,6 +107,7 @@ class LoginAndShellViewModelTest {
         assertEquals("secret123", fakeApi.lastPassword)
         assertEquals(false, fakeApi.lastRemember)
         assertEquals(listOf(NavEvent.OpenDashboard), emittedEvents)
+        assertEquals("", vm.uiState.value.password)
         assertFalse(vm.uiState.value.isSubmitting)
         assertNull(vm.uiState.value.errorMessage)
         collectJob.cancel()
@@ -271,6 +274,21 @@ class LoginAndShellViewModelTest {
         assertEquals(Color(0xFFFFFFFF), SglLightPalette.ctaText)
 
         assertEquals("tnum", SglMonoTextStyle.fontFeatureSettings)
+
+        val darkOnline = DeviceStatus.ONLINE.toStyle(SglDarkPalette)
+        assertEquals("ONLINE", darkOnline.label)
+        assertEquals(SglDarkPalette.emerald, darkOnline.accentColor)
+        assertEquals(SglDarkPalette.emeraldText, darkOnline.textColor)
+
+        val lightBusy = DeviceStatus.BUSY.toStyle(SglLightPalette)
+        assertEquals("BUSY", lightBusy.label)
+        assertEquals(SglLightPalette.amber, lightBusy.accentColor)
+        assertEquals(SglLightPalette.amberText, lightBusy.textColor)
+
+        val darkOffline = DeviceStatus.OFFLINE.toStyle(SglDarkPalette)
+        assertEquals("OFFLINE", darkOffline.label)
+        assertEquals(SglDarkPalette.red, darkOffline.accentColor)
+        assertEquals(SglDarkPalette.redText, darkOffline.textColor)
     }
 
     @Test
@@ -362,6 +380,73 @@ class LoginAndShellViewModelTest {
         collectJob.cancel()
     }
 
+    @Test
+    fun shellEventBus_switchLookupTabPreservesFiltersWithoutCreatingPreset() = runTest(testDispatcher) {
+        val bus = SglShellEventBus()
+        val emitted = mutableListOf<NavEvent>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            bus.events.toList(emitted)
+        }
+
+        assertTrue(bus.send(NavEvent.SwitchLookupTab))
+        advanceUntilIdle()
+
+        assertEquals(listOf(NavEvent.SwitchLookupTab), emitted)
+        val tabSwitchPlan = resolveOpenLookupPlan(
+            currentRoute = SglNavDestinations.DASHBOARD,
+            currentRequestId = 4L,
+            event = emitted.single()
+        )
+        assertFalse(tabSwitchPlan.popScannerFirst)
+        assertNull(tabSwitchPlan.nextLookupPreset)
+
+        val presetPlan = resolveOpenLookupPlan(
+            currentRoute = SglNavDestinations.DASHBOARD,
+            currentRequestId = 4L,
+            event = NavEvent.OpenLookup(status = DeviceStatus.OFFLINE)
+        )
+        assertEquals(5L, presetPlan.nextLookupPreset?.requestId)
+        assertEquals(DeviceStatus.OFFLINE, presetPlan.nextLookupPreset?.status)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun shellLogout_resetsDialogAndBusyFlagEvenWhenLogoutThrows() = runTest(testDispatcher) {
+        var showLogoutDialog = true
+        var isLoggingOut = false
+        var threw = false
+
+        try {
+            executeConfirmedLogout(
+                isAlreadyLoggingOut = isLoggingOut,
+                onStart = { isLoggingOut = true },
+                performLogout = { throw IllegalStateException("Unexpected failure") },
+                onCompleted = { showLogoutDialog = false },
+                onFinally = {
+                    isLoggingOut = false
+                    showLogoutDialog = false
+                }
+            )
+        } catch (_: IllegalStateException) {
+            threw = true
+        }
+
+        assertTrue(threw)
+        assertFalse(isLoggingOut)
+        assertFalse(showLogoutDialog)
+    }
+
+    @Test
+    fun navDestinations_boxDetailRejectsBlankMac() {
+        var threw = false
+        try {
+            SglNavDestinations.boxDetail("   ")
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("Expected IllegalArgumentException for blank MAC", threw)
+    }
+
     private fun createViewModel(fakeApi: FakeSglRemoteApi): LoginViewModel =
         LoginViewModel(createRepository(fakeApi))
 
@@ -370,7 +455,7 @@ class LoginAndShellViewModelTest {
         val sessionStore = EncryptedSessionStore(prefs, ReversibleTestCipher())
         val cacheStore = DeviceCacheStore(File(tempFolder.root, "devices_cache.json"))
         val recentStore = RecentScanStore(File(tempFolder.root, "recent_scans.json"))
-        return SglRepository(fakeApi, sessionStore, cacheStore, recentStore) { FIXED_NOW_MS }
+        return SglRepository(fakeApi, sessionStore, cacheStore, recentStore, testDispatcher) { FIXED_NOW_MS }
     }
 
     private fun sampleSession(

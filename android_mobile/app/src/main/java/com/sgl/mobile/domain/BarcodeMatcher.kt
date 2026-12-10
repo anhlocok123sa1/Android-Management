@@ -43,7 +43,7 @@ object BarcodeMatcher {
         val scanImei = scanTrimmed.replace(WHITESPACE_REGEX, "")
         return devices.firstOrNull { device ->
             SglNormalizer.hasValidValue(device.imeiSim) &&
-                device.imeiSim.trim().replace(WHITESPACE_REGEX, "").equals(scanImei, ignoreCase = true)
+                device.imeiSim.replace(WHITESPACE_REGEX, "").equals(scanImei, ignoreCase = true)
         }
     }
 

@@ -152,17 +152,27 @@ internal class SglShellEventBus {
 internal fun resolveOpenLookupPlan(
     currentRoute: String?,
     currentRequestId: Long,
-    event: NavEvent.OpenLookup
-): ShellOpenLookupPlan = ShellOpenLookupPlan(
-    popScannerFirst = currentRoute == SglNavDestinations.SCANNER,
-    nextLookupPreset = LookupNavPreset(
-        requestId = currentRequestId + 1L,
-        status = event.status,
-        project = event.project,
-        initialQuery = event.initialQuery,
-        focusSearch = event.focusSearch
+    event: NavEvent
+): ShellOpenLookupPlan = when (event) {
+    is NavEvent.OpenLookup -> ShellOpenLookupPlan(
+        popScannerFirst = currentRoute == SglNavDestinations.SCANNER,
+        nextLookupPreset = LookupNavPreset(
+            requestId = currentRequestId + 1L,
+            status = event.status,
+            project = event.project,
+            initialQuery = event.initialQuery,
+            focusSearch = event.focusSearch
+        )
     )
-)
+    NavEvent.SwitchLookupTab -> ShellOpenLookupPlan(
+        popScannerFirst = currentRoute == SglNavDestinations.SCANNER,
+        nextLookupPreset = null
+    )
+    else -> ShellOpenLookupPlan(
+        popScannerFirst = false,
+        nextLookupPreset = null
+    )
+}
 
 internal suspend fun executeConfirmedLogout(
     isAlreadyLoggingOut: Boolean,
@@ -297,7 +307,7 @@ fun SglMainShell(
                             launchSingleTop = true
                         }
                     }
-                    is NavEvent.OpenLookup -> {
+                    is NavEvent.OpenLookup, NavEvent.SwitchLookupTab -> {
                         val plan = resolveOpenLookupPlan(
                             currentRoute = navController.currentDestination?.route,
                             currentRequestId = presetCounter,
@@ -319,8 +329,10 @@ fun SglMainShell(
                         }
                     }
                     is NavEvent.OpenBoxDetail -> {
-                        navController.navigate(SglNavDestinations.boxDetail(event.mac)) {
-                            launchSingleTop = true
+                        if (event.mac.isNotBlank()) {
+                            navController.navigate(SglNavDestinations.boxDetail(event.mac)) {
+                                launchSingleTop = true
+                            }
                         }
                     }
                     NavEvent.NavigateBack -> {
@@ -359,7 +371,7 @@ fun SglMainShell(
                     onOpenScanner = { eventBus.send(NavEvent.OpenScanner) },
                     onSelectLookup = {
                         if (currentRoute != SglNavDestinations.LOOKUP) {
-                            eventBus.send(NavEvent.OpenLookup())
+                            eventBus.send(NavEvent.SwitchLookupTab)
                         }
                     }
                 )
@@ -496,7 +508,10 @@ fun SglMainShell(
                                     showLogoutDialog = false
                                     eventBus.sendSuspending(NavEvent.ReturnToLogin)
                                 },
-                                onFinally = { isLoggingOut = false }
+                                onFinally = {
+                                    isLoggingOut = false
+                                    showLogoutDialog = false
+                                }
                             )
                         }
                     },
@@ -504,16 +519,16 @@ fun SglMainShell(
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.red,
-                        contentColor = palette.ctaText,
+                        contentColor = MaterialTheme.colorScheme.onError,
                         disabledContainerColor = palette.red.copy(alpha = 0.55f),
-                        disabledContentColor = palette.ctaText.copy(alpha = 0.85f)
+                        disabledContentColor = MaterialTheme.colorScheme.onError.copy(alpha = 0.7f)
                     )
                 ) {
                     if (isLoggingOut) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = palette.ctaText
+                            color = MaterialTheme.colorScheme.onError
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Đang đăng xuất...", maxLines = 1)

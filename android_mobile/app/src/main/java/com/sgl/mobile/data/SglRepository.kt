@@ -7,14 +7,21 @@ import com.sgl.mobile.domain.DeviceDeltaMerger
 import com.sgl.mobile.domain.HeartbeatEvaluator
 import com.sgl.mobile.domain.RecentScanEntry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class DeviceStateSnapshot(
     val devices: List<Device> = emptyList(),
@@ -32,10 +39,31 @@ open class SglRepository(
     private val sessionStore: SessionStore,
     private val cacheStore: DeviceCacheStore,
     private val recentScanStore: RecentScanStore,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = System::currentTimeMillis
 ) {
 
+    constructor(
+        api: SglRemoteApi,
+        sessionStore: SessionStore,
+        cacheStore: DeviceCacheStore,
+        recentScanStore: RecentScanStore,
+        clockMs: () -> Long
+    ) : this(
+        api = api,
+        sessionStore = sessionStore,
+        cacheStore = cacheStore,
+        recentScanStore = recentScanStore,
+        ioDispatcher = Dispatchers.IO,
+        clockMs = clockMs
+    )
+
     private val syncMutex = Mutex()
+    private val recentScanMutex = Mutex()
+    private val recentMemoryLock = Any()
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private var sessionEpoch: Long = 0L
+
     private val _currentSession = MutableStateFlow(loadValidInitialSession())
     private val _devicesState = MutableStateFlow(DeviceStateSnapshot())
     private val _recentScans = MutableStateFlow(
@@ -64,11 +92,19 @@ open class SglRepository(
                     revokeBestEffort(session.token)
                     return ApiResult.Forbidden(MSG_MISSING_VIEW_PERMISSION)
                 }
-                sessionStore.save(session, remember)
-                _currentSession.value = session
-                _recentScans.value = recentScanStore.load()
-                while (_unauthorizedEvents.tryReceive().isSuccess) {
-                    // Drain stale unauthorized signals before the new session begins.
+                syncMutex.withLock {
+                    val scans = withContext(ioDispatcher) {
+                        sessionStore.save(session, remember)
+                        recentScanStore.load()
+                    }
+                    synchronized(recentMemoryLock) {
+                        sessionEpoch += 1L
+                        _currentSession.value = session
+                        _recentScans.value = scans
+                    }
+                    while (_unauthorizedEvents.tryReceive().isSuccess) {
+                        // Drain stale unauthorized signals before the new session begins.
+                    }
                 }
                 ApiResult.Success(session)
             }
@@ -80,25 +116,30 @@ open class SglRepository(
     }
 
     open suspend fun logout() {
-        val tokenToRevoke = _currentSession.value?.token.orEmpty()
-        revokeBestEffort(tokenToRevoke)
-        syncMutex.withLock {
+        val tokenToRevoke = syncMutex.withLock {
+            val token = _currentSession.value?.token.orEmpty()
             clearLocalState()
+            token
         }
+        revokeBestEffort(tokenToRevoke)
     }
 
-    open suspend fun loadInitialFromCacheAndRefresh(): ApiResult<Unit> {
-        val cached = cacheStore.load()
-        if (cached != null) {
-            deltaCursor = cached.deltaCursor
-            _devicesState.value = DeviceStateSnapshot(
-                devices = cached.devices,
-                syncedAtLocalMs = cached.syncedAtLocalMs,
-                isOfflineStale = false,
-                lastError = null
-            )
+    open suspend fun loadInitialFromCacheAndRefresh(): ApiResult<Unit> = syncMutex.withLock {
+        val session = _currentSession.value
+            ?: return@withLock unauthorizedWithoutToken()
+        if (_devicesState.value.syncedAtLocalMs == null) {
+            val cached = withContext(ioDispatcher) { cacheStore.load() }
+            if (cached != null) {
+                deltaCursor = cached.deltaCursor
+                _devicesState.value = DeviceStateSnapshot(
+                    devices = cached.devices,
+                    syncedAtLocalMs = cached.syncedAtLocalMs,
+                    isOfflineStale = false,
+                    lastError = null
+                )
+            }
         }
-        return refreshFull()
+        refreshFullLocked(session)
     }
 
     open suspend fun refreshFull(): ApiResult<Unit> = syncMutex.withLock {
@@ -110,7 +151,7 @@ open class SglRepository(
     open suspend fun syncDelta(): ApiResult<Unit> = syncMutex.withLock {
         val session = _currentSession.value
             ?: return@withLock unauthorizedWithoutToken()
-        val cached = cacheStore.load()
+        val cached = withContext(ioDispatcher) { cacheStore.load() }
         val cursor = deltaCursor.ifBlank { cached?.deltaCursor.orEmpty() }
         if (cached == null || cursor.isBlank()) {
             return@withLock refreshFullLocked(session)
@@ -128,14 +169,16 @@ open class SglRepository(
                 val nextCursor = delta.nextCursor.ifBlank { delta.serverTime }.ifBlank { cursor }
                 val nextServerTime = delta.serverTime.ifBlank { cached.serverTime }
                 val nowMs = clockMs()
-                cacheStore.save(
-                    CachedDeviceSnapshot(
-                        devices = merged,
-                        serverTime = nextServerTime,
-                        deltaCursor = nextCursor,
-                        syncedAtLocalMs = nowMs
+                withContext(ioDispatcher) {
+                    cacheStore.save(
+                        CachedDeviceSnapshot(
+                            devices = merged,
+                            serverTime = nextServerTime,
+                            deltaCursor = nextCursor,
+                            syncedAtLocalMs = nowMs
+                        )
                     )
-                )
+                }
                 deltaCursor = nextCursor
                 _devicesState.value = DeviceStateSnapshot(
                     devices = merged,
@@ -161,22 +204,40 @@ open class SglRepository(
     }
 
     open suspend fun fetchCmsIotStatus(iotId: String, force: Boolean): ApiResult<CmsIotStatus> {
-        val session = _currentSession.value
-            ?: return unauthorizedWithoutToken()
+        val session = syncMutex.withLock {
+            _currentSession.value ?: return@fetchCmsIotStatus unauthorizedWithoutToken()
+        }
         if (PERM_CHECK_IOT !in session.user.permissions) {
             return ApiResult.Forbidden(MSG_MISSING_IOT_PERMISSION)
         }
         val result = api.getIotStatus(session.token, iotId, force)
         if (result is ApiResult.Unauthorized) {
             syncMutex.withLock {
-                handleUnauthorized(result.message)
+                if (_currentSession.value?.token == session.token) {
+                    handleUnauthorized(result.message)
+                }
             }
         }
         return result
     }
 
     open fun recordRecentView(device: Device) {
-        _recentScans.value = recentScanStore.record(device)
+        val (expectedEpoch, updated) = synchronized(recentMemoryLock) {
+            val next = recentScanStore.buildUpdatedEntries(_recentScans.value, device)
+            if (next == _recentScans.value) return
+            _recentScans.value = next
+            sessionEpoch to next
+        }
+        ioScope.launch {
+            recentScanMutex.withLock {
+                val stillCurrent = synchronized(recentMemoryLock) { sessionEpoch == expectedEpoch }
+                if (stillCurrent) {
+                    withContext(ioDispatcher) {
+                        recentScanStore.save(updated)
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun refreshFullLocked(session: AuthSession): ApiResult<Unit> {
@@ -185,14 +246,16 @@ open class SglRepository(
                 val snapshot = result.data
                 val nowMs = clockMs()
                 val cursor = snapshot.serverTime
-                cacheStore.save(
-                    CachedDeviceSnapshot(
-                        devices = snapshot.devices,
-                        serverTime = snapshot.serverTime,
-                        deltaCursor = cursor,
-                        syncedAtLocalMs = nowMs
+                withContext(ioDispatcher) {
+                    cacheStore.save(
+                        CachedDeviceSnapshot(
+                            devices = snapshot.devices,
+                            serverTime = snapshot.serverTime,
+                            deltaCursor = cursor,
+                            syncedAtLocalMs = nowMs
+                        )
                     )
-                )
+                }
                 deltaCursor = cursor
                 _devicesState.value = DeviceStateSnapshot(
                     devices = snapshot.devices,
@@ -207,11 +270,21 @@ open class SglRepository(
                 result
             }
             is ApiResult.Forbidden -> {
-                preserveStateOnForbidden(result.message, cacheStore.load())
+                val cached = if (_devicesState.value.syncedAtLocalMs == null) {
+                    withContext(ioDispatcher) { cacheStore.load() }
+                } else {
+                    null
+                }
+                preserveStateOnForbidden(result.message, cached)
                 result
             }
             is ApiResult.NetworkError, is ApiResult.ApiError -> {
-                applyErrorWithCacheFallback(result.failureMessage(), cacheStore.load())
+                val cached = if (_devicesState.value.syncedAtLocalMs == null) {
+                    withContext(ioDispatcher) { cacheStore.load() }
+                } else {
+                    null
+                }
+                applyErrorWithCacheFallback(result.failureMessage(), cached)
                 result
             }
         }
@@ -230,6 +303,7 @@ open class SglRepository(
         if (isSessionExpired(stored)) {
             sessionStore.clear()
             cacheStore.clear()
+            recentScanStore.clear()
             return null
         }
         return stored
@@ -289,24 +363,31 @@ open class SglRepository(
         }
     }
 
-    private fun unauthorizedWithoutToken(): ApiResult.Unauthorized {
+    private suspend fun unauthorizedWithoutToken(): ApiResult.Unauthorized {
         handleUnauthorized(MSG_DEFAULT_UNAUTHORIZED)
         return ApiResult.Unauthorized(MSG_DEFAULT_UNAUTHORIZED)
     }
 
-    private fun handleUnauthorized(message: String) {
+    private suspend fun handleUnauthorized(message: String) {
         clearLocalState()
         _unauthorizedEvents.trySend(message.ifBlank { MSG_DEFAULT_UNAUTHORIZED })
     }
 
-    private fun clearLocalState() {
-        sessionStore.clear()
-        cacheStore.clear()
-        recentScanStore.clear()
+    private suspend fun clearLocalState() {
+        synchronized(recentMemoryLock) {
+            sessionEpoch += 1L
+            _currentSession.value = null
+            _devicesState.value = DeviceStateSnapshot()
+            _recentScans.value = emptyList()
+        }
         deltaCursor = ""
-        _currentSession.value = null
-        _devicesState.value = DeviceStateSnapshot()
-        _recentScans.value = emptyList()
+        withContext(ioDispatcher + NonCancellable) {
+            sessionStore.clear()
+            cacheStore.clear()
+            recentScanMutex.withLock {
+                recentScanStore.clear()
+            }
+        }
     }
 
     private companion object {

@@ -25,6 +25,17 @@ class RecentScanStore(
     fun record(device: Device): List<RecentScanEntry> = synchronized(lock) {
         val normalizedMac = normalizeEntryMac(device.mac)
         if (normalizedMac.isEmpty()) return loadInternal()
+        val updated = buildUpdatedEntries(loadInternal(), device)
+        saveInternal(updated)
+        return updated
+    }
+
+    internal fun buildUpdatedEntries(
+        existing: List<RecentScanEntry>,
+        device: Device
+    ): List<RecentScanEntry> {
+        val normalizedMac = normalizeEntryMac(device.mac)
+        if (normalizedMac.isEmpty()) return existing
         val anydeskDigits = SglNormalizer.normalizeAnydeskDigits(device.anydeskId)
         val displayLabel = when {
             SglNormalizer.hasValidValue(device.iotId) -> device.iotId.trim()
@@ -37,21 +48,21 @@ class RecentScanStore(
             anydeskDigits = anydeskDigits
         )
         val limit = maxEntries.coerceAtLeast(0)
-        if (limit == 0) {
-            saveInternal(emptyList())
-            return emptyList()
-        }
-        val updated = buildList(limit) {
+        if (limit == 0) return emptyList()
+        return buildList(limit) {
             add(newEntry)
-            for (existing in loadInternal()) {
+            for (item in existing) {
                 if (size >= limit) break
-                if (normalizeEntryMac(existing.mac) != normalizedMac) {
-                    add(existing)
+                if (normalizeEntryMac(item.mac) != normalizedMac) {
+                    add(item)
                 }
             }
         }
-        saveInternal(updated)
-        return updated
+    }
+
+    internal fun save(entries: List<RecentScanEntry>) = synchronized(lock) {
+        val limit = maxEntries.coerceAtLeast(0)
+        saveInternal(entries.take(limit))
     }
 
     fun clear() = synchronized(lock) {

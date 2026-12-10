@@ -60,16 +60,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.sgl.mobile.R
 import com.sgl.mobile.domain.DeviceStatus
 import com.sgl.mobile.domain.ProjectHealthSummary
+import com.sgl.mobile.domain.SglNormalizer
 import com.sgl.mobile.ui.theme.LocalSglPalette
 import com.sgl.mobile.ui.theme.SglMonoTextStyle
 import kotlinx.coroutines.delay
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -384,29 +384,34 @@ private fun SyncStatusPill(
     lastError: String?
 ) {
     val palette = LocalSglPalette.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val nowMs by produceState(
         initialValue = System.currentTimeMillis(),
         key1 = syncedAtLocalMs,
-        key2 = isOfflineStale
+        key2 = isOfflineStale,
+        key3 = lifecycleOwner
     ) {
         value = System.currentTimeMillis()
         if (!isOfflineStale && syncedAtLocalMs != null) {
-            while (true) {
-                delay(1_000L)
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 value = System.currentTimeMillis()
+                while (true) {
+                    delay(1_000L)
+                    value = System.currentTimeMillis()
+                }
             }
         }
     }
 
     val statusText = when {
         isOfflineStale && syncedAtLocalMs != null ->
-            "Dữ liệu lưu lúc ${formatVnHourMinute(syncedAtLocalMs)} (Ngoại tuyến)"
+            "Dữ liệu lưu lúc ${SglNormalizer.formatVnHourMinute(syncedAtLocalMs)} (Ngoại tuyến)"
         syncedAtLocalMs != null -> {
             val elapsedSeconds = ((nowMs - syncedAtLocalMs).coerceAtLeast(0L)) / 1_000L
             when {
                 elapsedSeconds < 60L -> "Đồng bộ ${elapsedSeconds}s trước"
                 elapsedSeconds < 3600L -> "Đồng bộ ${elapsedSeconds / 60L}p trước"
-                else -> "Đồng bộ lúc ${formatVnHourMinute(syncedAtLocalMs)}"
+                else -> "Đồng bộ lúc ${SglNormalizer.formatVnHourMinute(syncedAtLocalMs)}"
             }
         }
         !lastError.isNullOrBlank() -> "Ngoại tuyến · $lastError"
@@ -780,12 +785,3 @@ private fun SegmentedHealthBar(
         }
     }
 }
-
-private val VN_TIME_ZONE: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh")
-private val VN_HOUR_MIN_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-
-private fun formatVnHourMinute(epochMs: Long): String =
-    Instant.ofEpochMilli(epochMs)
-        .atZone(VN_TIME_ZONE)
-        .format(VN_HOUR_MIN_FORMATTER)

@@ -44,7 +44,8 @@ class SglNormalizerAndHeartbeatTest {
         assertEquals("", SglNormalizer.normalizeAnydeskDigits(null))
 
         assertEquals("123 456 789", SglNormalizer.formatAnydeskGrouped("123456789"))
-        assertEquals("123 456 789 0", SglNormalizer.formatAnydeskGrouped("123-456 7890"))
+        assertEquals("1 482 930 412", SglNormalizer.formatAnydeskGrouped("1482930412"))
+        assertEquals("1 234 567 890", SglNormalizer.formatAnydeskGrouped("123-456 7890"))
         assertEquals("", SglNormalizer.formatAnydeskGrouped("  --  "))
     }
 
@@ -86,6 +87,10 @@ class SglNormalizerAndHeartbeatTest {
         assertEquals("—", SglNormalizer.formatStorage(""))
         assertEquals("—", SglNormalizer.formatStorage("-"))
         assertEquals("—", SglNormalizer.formatStorage("null"))
+        assertEquals("—", SglNormalizer.formatStorage("NaN"))
+        assertEquals("—", SglNormalizer.formatStorage("Infinity"))
+        assertEquals("—", SglNormalizer.formatStorage("-Infinity"))
+        assertEquals("—", SglNormalizer.formatStorage("-5"))
     }
 
     @Test
@@ -98,9 +103,23 @@ class SglNormalizerAndHeartbeatTest {
             "10/12/2026 09:30:45",
             SglNormalizer.formatVnTimestamp("2026-12-10T09:30:45+07:00")
         )
+        assertEquals(
+            "10/12/2026 09:30:45",
+            SglNormalizer.formatVnTimestamp("2026-12-10T09:30:45+07")
+        )
+        assertEquals(
+            "10/12/2026 09:30:45",
+            SglNormalizer.formatVnTimestamp("2026-12-10 02:30:45+00")
+        )
         assertEquals("—", SglNormalizer.formatVnTimestamp(""))
         assertEquals("—", SglNormalizer.formatVnTimestamp("invalid-ts"))
         assertEquals("—", SglNormalizer.formatVnTimestamp(null))
+    }
+
+    @Test
+    fun formatVnHourMinute_formatsEpochInVietnamTimezone() {
+        val epochMs = Instant.parse("2026-12-10T02:45:00Z").toEpochMilli()
+        assertEquals("09:45", SglNormalizer.formatVnHourMinute(epochMs))
     }
 
     @Test

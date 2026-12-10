@@ -3,16 +3,29 @@ package com.sgl.mobile.data
 import com.sgl.mobile.domain.CmsIotInterpreter
 import com.sgl.mobile.domain.CmsIotStatus
 import com.sgl.mobile.domain.CmsIotTone
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class SglApiClientAndCmsTest {
 
@@ -444,5 +457,90 @@ class SglApiClientAndCmsTest {
         client.logout("sgl_sess_bye") // best-effort must not throw
         val netErr = client.getDevices("sgl_sess_bye")
         assertTrue(netErr is ApiResult.NetworkError)
+    }
+
+    @Test
+    fun executeJsonRequest_cancelsInFlightOkHttpCallWhenCoroutineIsCancelled() = runTest {
+        val requestStarted = CompletableDeferred<Unit>()
+        val callCanceled = CompletableDeferred<Unit>()
+        val releaseServerLatch = CountDownLatch(1)
+        val instrumentedClient = OkHttpClient.Builder()
+            .eventListener(object : EventListener() {
+                override fun requestHeadersEnd(call: Call, request: okhttp3.Request) {
+                    requestStarted.complete(Unit)
+                }
+
+                override fun canceled(call: Call) {
+                    callCanceled.complete(Unit)
+                }
+
+                override fun callFailed(call: Call, ioe: IOException) {
+                    if (call.isCanceled()) {
+                        callCanceled.complete(Unit)
+                    }
+                }
+            })
+            .build()
+        val cancellableApiClient = SglApiClient(
+            supabaseUrl = server.url("/rest/v1/rpc/sgl_webhook").toString(),
+            supabaseApiKey = "test_publishable_key",
+            gasUrl = server.url("/exec").toString(),
+            httpClient = instrumentedClient
+        )
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                releaseServerLatch.await(10, TimeUnit.SECONDS)
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"status":"ok","server_time":"2026-12-10T02:30:00Z","devices":[]}""")
+            }
+        }
+
+        try {
+            val elapsedMs = withContext(Dispatchers.Default) {
+                val job = launch {
+                    cancellableApiClient.getDevices("sgl_sess_valid")
+                }
+                withTimeout(3_000L) {
+                    requestStarted.await()
+                }
+                val startNanos = System.nanoTime()
+                job.cancelAndJoin()
+                withTimeout(2_000L) {
+                    callCanceled.await()
+                }
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            }
+
+            assertTrue("Expected OkHttp call cancellation in < 2000ms, was ${elapsedMs}ms", elapsedMs < 2_000L)
+        } finally {
+            releaseServerLatch.countDown()
+        }
+    }
+
+    @Test
+    fun logout_timesOutQuicklyWhenServerStalls() = runTest {
+        val releaseServerLatch = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                releaseServerLatch.await(10, TimeUnit.SECONDS)
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"status":"ok"}""")
+            }
+        }
+
+        try {
+            val elapsedMs = withContext(Dispatchers.IO) {
+                val startNanos = System.nanoTime()
+                client.logout("sgl_sess_stalled")
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            }
+
+            assertTrue("Expected logout() short timeout < 6000ms, was ${elapsedMs}ms", elapsedMs < 6_000L)
+        } finally {
+            releaseServerLatch.countDown()
+        }
     }
 }

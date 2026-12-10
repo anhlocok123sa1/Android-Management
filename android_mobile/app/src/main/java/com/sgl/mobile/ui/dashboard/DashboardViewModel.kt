@@ -73,23 +73,13 @@ class DashboardViewModel(
         if (hasStartedInitialLoad || isInitialLoadInFlight) return
         hasStartedInitialLoad = true
         isInitialLoadInFlight = true
-        _uiState.update {
-            buildUiState(
-                isRefreshing = isRefreshInFlight,
-                isInitialLoading = repository.devicesState.value.devices.isEmpty()
-            )
-        }
+        recomputeState()
         viewModelScope.launch {
             try {
                 repository.loadInitialFromCacheAndRefresh()
             } finally {
                 isInitialLoadInFlight = false
-                _uiState.update {
-                    buildUiState(
-                        isRefreshing = isRefreshInFlight,
-                        isInitialLoading = false
-                    )
-                }
+                recomputeState()
             }
         }
     }
@@ -97,23 +87,13 @@ class DashboardViewModel(
     fun onRefresh() {
         if (isRefreshInFlight) return
         isRefreshInFlight = true
-        _uiState.update {
-            buildUiState(
-                isRefreshing = true,
-                isInitialLoading = it.isInitialLoading
-            )
-        }
+        recomputeState()
         viewModelScope.launch {
             try {
                 repository.refreshFull()
             } finally {
                 isRefreshInFlight = false
-                _uiState.update {
-                    buildUiState(
-                        isRefreshing = false,
-                        isInitialLoading = false
-                    )
-                }
+                recomputeState()
             }
         }
     }

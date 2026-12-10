@@ -79,7 +79,7 @@ class BarcodeAndSearchTest {
         )
 
         // 4. IMEI falls back when AnyDesk, IoT, MAC do not match
-        val imeiTarget = device(mac = "222222222222", imeiSim = " 8984010000999 ")
+        val imeiTarget = device(mac = "222222222222", imeiSim = " 8984 0100 00999 ")
         assertEquals(
             imeiTarget,
             BarcodeMatcher.findMatch("8984010000999", listOf(anydeskDevice, iotDevice, imeiTarget))

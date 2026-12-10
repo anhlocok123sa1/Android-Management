@@ -11,6 +11,8 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.LinearEasing
@@ -111,6 +113,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val RETICLE_ASPECT_RATIO = 2.5f
 
@@ -247,17 +250,19 @@ private fun ScannerCameraContent(
     var cameraError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner, previewView) {
-        var disposed = false
+        val isDisposed = AtomicBoolean(false)
         var boundProvider: ProcessCameraProvider? = null
         val analysisExecutor = Executors.newSingleThreadExecutor()
         val frameAnalyzer = BarcodeFrameAnalyzer { rawCode ->
-            latestOnBarcodeDetected(rawCode)
+            if (!isDisposed.get()) {
+                latestOnBarcodeDetected(rawCode)
+            }
         }
         val providerFuture = ProcessCameraProvider.getInstance(context)
 
         providerFuture.addListener(
             {
-                if (disposed) return@addListener
+                if (isDisposed.get()) return@addListener
                 val provider = runCatching { providerFuture.get() }.getOrElse { error ->
                     cameraError = error.localizedMessage ?: "Không thể khởi động camera."
                     return@addListener
@@ -282,7 +287,16 @@ private fun ScannerCameraContent(
                 val preview = Preview.Builder().build().apply {
                     surfaceProvider = previewView.surfaceProvider
                 }
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            android.util.Size(1280, 720),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
                 val imageAnalysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                     .apply {
@@ -306,7 +320,7 @@ private fun ScannerCameraContent(
         )
 
         onDispose {
-            disposed = true
+            isDisposed.set(true)
             runCatching { camera?.cameraControl?.enableTorch(false) }
             camera = null
             runCatching { boundProvider?.unbindAll() }
@@ -913,6 +927,7 @@ private fun NotFoundBarcodeSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -937,7 +952,9 @@ private fun NotFoundBarcodeSheetContent(
             text = "Không tìm thấy mã $notFoundCode trong hệ thống",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
             color = palette.textPrimary,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
         )
 
         val detailText = if (!errorMessage.isNullOrBlank()) {

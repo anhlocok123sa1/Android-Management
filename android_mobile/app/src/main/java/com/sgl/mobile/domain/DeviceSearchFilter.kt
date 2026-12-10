@@ -41,19 +41,15 @@ object DeviceSearchFilter {
         }
     }
 
-    private fun matchesQuery(device: Device, normalizedQuery: String): Boolean {
-        val candidates = listOf(
-            SglNormalizer.foldVietnameseAccents(device.anydeskId),
-            SglNormalizer.normalizeAnydeskDigits(device.anydeskId),
-            SglNormalizer.foldVietnameseAccents(device.iotId),
-            SglNormalizer.foldVietnameseAccents(device.mac),
-            SglNormalizer.normalizeMac(device.mac).lowercase(Locale.US),
-            SglNormalizer.foldVietnameseAccents(device.macIcs),
-            SglNormalizer.normalizeMac(device.macIcs).lowercase(Locale.US),
-            SglNormalizer.foldVietnameseAccents(device.imeiSim),
-            SglNormalizer.foldVietnameseAccents(device.project),
-            SglNormalizer.foldVietnameseAccents(device.notes)
-        )
-        return candidates.any { it.contains(normalizedQuery) }
-    }
+    private fun matchesQuery(device: Device, normalizedQuery: String): Boolean =
+        SglNormalizer.foldVietnameseAccents(device.anydeskId).contains(normalizedQuery) ||
+            SglNormalizer.normalizeAnydeskDigits(device.anydeskId).contains(normalizedQuery) ||
+            SglNormalizer.foldVietnameseAccents(device.iotId).contains(normalizedQuery) ||
+            SglNormalizer.foldVietnameseAccents(device.mac).contains(normalizedQuery) ||
+            SglNormalizer.normalizeMac(device.mac).lowercase(Locale.US).contains(normalizedQuery) ||
+            SglNormalizer.foldVietnameseAccents(device.macIcs).contains(normalizedQuery) ||
+            SglNormalizer.normalizeMac(device.macIcs).lowercase(Locale.US).contains(normalizedQuery) ||
+            SglNormalizer.foldVietnameseAccents(device.imeiSim).contains(normalizedQuery) ||
+            SglNormalizer.foldVietnameseAccents(device.project).contains(normalizedQuery) ||
+            SglNormalizer.foldVietnameseAccents(device.notes).contains(normalizedQuery)
 }

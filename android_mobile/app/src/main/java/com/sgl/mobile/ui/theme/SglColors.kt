@@ -2,6 +2,7 @@ package com.sgl.mobile.ui.theme
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import com.sgl.mobile.domain.DeviceStatus
 
 @Immutable
 data class SglPalette(
@@ -69,3 +70,28 @@ val SglLightPalette = SglPalette(
     redText = Color(0xFFB91C1C),
     ctaText = Color(0xFFFFFFFF)
 )
+
+@Immutable
+data class DeviceStatusStyle(
+    val accentColor: Color,
+    val textColor: Color,
+    val label: String
+)
+
+fun DeviceStatus.toStyle(palette: SglPalette): DeviceStatusStyle = when (this) {
+    DeviceStatus.ONLINE -> DeviceStatusStyle(
+        accentColor = palette.emerald,
+        textColor = palette.emeraldText,
+        label = "ONLINE"
+    )
+    DeviceStatus.BUSY -> DeviceStatusStyle(
+        accentColor = palette.amber,
+        textColor = palette.amberText,
+        label = "BUSY"
+    )
+    DeviceStatus.OFFLINE -> DeviceStatusStyle(
+        accentColor = palette.red,
+        textColor = palette.redText,
+        label = "OFFLINE"
+    )
+}

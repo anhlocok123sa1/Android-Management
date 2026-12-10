@@ -14,6 +14,8 @@ object SglNormalizer {
     private val VN_ZONE: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh")
     private val VN_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss", Locale.US)
+    private val VN_HOUR_MINUTE_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
     /**
      * Normalizes a MAC address to uppercase HEX with `:`, `-`, and whitespace removed.
@@ -31,12 +33,12 @@ object SglNormalizer {
         raw.orEmpty().replace(NON_DIGIT_REGEX, "")
 
     /**
-     * Formats an AnyDesk ID into space-separated groups of 3 digits for readability.
+     * Formats an AnyDesk ID into space-separated groups of 3 digits from right to left.
      */
     fun formatAnydeskGrouped(raw: String?): String {
         val digits = normalizeAnydeskDigits(raw)
         if (digits.isEmpty()) return ""
-        return digits.chunked(3).joinToString(" ")
+        return digits.reversed().chunked(3).joinToString(" ").reversed()
     }
 
     /**
@@ -79,7 +81,7 @@ object SglNormalizer {
                 "$trimmed MB"
             }
         }
-        if (numericMb < 0.0) return "—"
+        if (!numericMb.isFinite() || numericMb < 0.0) return "—"
         return if (numericMb >= 1024.0) {
             String.format(Locale.US, "%.1f GB", numericMb / 1024.0)
         } else if (numericMb % 1.0 == 0.0) {
@@ -98,4 +100,12 @@ object SglNormalizer {
             .atZone(VN_ZONE)
             .format(VN_FORMATTER)
     }
+
+    /**
+     * Formats an epoch timestamp in milliseconds as `HH:mm` in `Asia/Ho_Chi_Minh`.
+     */
+    fun formatVnHourMinute(epochMs: Long): String =
+        Instant.ofEpochMilli(epochMs)
+            .atZone(VN_ZONE)
+            .format(VN_HOUR_MINUTE_FORMATTER)
 }

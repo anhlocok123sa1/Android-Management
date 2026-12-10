@@ -10,7 +10,9 @@ object HeartbeatEvaluator {
     const val OFFLINE_THRESHOLD_MS: Long = 12 * 60 * 1000L
 
     private val SPACE_TIMESTAMP_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:.*")
+    private val WHITESPACE_RUN_REGEX = Regex("\\s+")
     private val COMPACT_OFFSET_REGEX = Regex("([+-]\\d{2})(\\d{2})$")
+    private val SHORT_OFFSET_REGEX = Regex("([+-]\\d{2})$")
 
     /**
      * Parses an ISO-8601 timestamp (including UTC `Z` with microseconds or `+07:00` offsets) to epoch ms.
@@ -19,11 +21,13 @@ object HeartbeatEvaluator {
         if (!SglNormalizer.hasValidValue(iso)) return null
         var normalized = iso!!.trim()
         if (SPACE_TIMESTAMP_REGEX.matches(normalized)) {
-            normalized = normalized.replaceFirst(Regex("\\s+"), "T")
+            normalized = normalized.replaceFirst(WHITESPACE_RUN_REGEX, "T")
         }
-        // OffsetDateTime requires colon in numeric offsets (+07:00); convert +0700 if present.
+        // OffsetDateTime requires colon in numeric offsets (+07:00); convert +0700 or +07 if present.
         if (COMPACT_OFFSET_REGEX.containsMatchIn(normalized)) {
             normalized = COMPACT_OFFSET_REGEX.replace(normalized, "$1:$2")
+        } else if (SHORT_OFFSET_REGEX.containsMatchIn(normalized)) {
+            normalized = SHORT_OFFSET_REGEX.replace(normalized, "$1:00")
         }
         return try {
             OffsetDateTime.parse(normalized, DateTimeFormatter.ISO_OFFSET_DATE_TIME)

@@ -6,19 +6,24 @@ import com.sgl.mobile.domain.CmsIotStatus
 import com.sgl.mobile.domain.Device
 import com.sgl.mobile.domain.SglNormalizer
 import com.sgl.mobile.domain.SglUser
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 interface SglRemoteApi {
     suspend fun login(username: String, password: String, remember: Boolean): ApiResult<LoginResponse>
@@ -37,6 +42,12 @@ class SglApiClient(
 
     private val supabaseClient: OkHttpClient = httpClient.newBuilder()
         .callTimeout(SUPABASE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+
+    private val logoutClient: OkHttpClient = httpClient.newBuilder()
+        .connectTimeout(LOGOUT_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(LOGOUT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .callTimeout(LOGOUT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
 
     private val gasClient: OkHttpClient = httpClient.newBuilder()
@@ -67,12 +78,25 @@ class SglApiClient(
             .put("action", "logout")
             .put("auth_token", authToken)
         val request = buildSupabasePostRequest(payload) ?: return
-        withContext(Dispatchers.IO) {
-            try {
-                supabaseClient.newCall(request).execute().close()
-            } catch (_: IOException) {
-                // Best-effort call; local session clearance always proceeds.
+        suspendCancellableCoroutine { continuation ->
+            val call = logoutClient.newCall(request)
+            continuation.invokeOnCancellation {
+                call.cancel()
             }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resume(Unit)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.close()
+                    if (continuation.isActive) {
+                        continuation.resume(Unit)
+                    }
+                }
+            })
         }
     }
 
@@ -180,61 +204,98 @@ class SglApiClient(
         client: OkHttpClient,
         request: Request,
         serverLabel: String
-    ): ApiResult<JSONObject> = withContext(Dispatchers.IO) {
-        try {
-            client.newCall(request).execute().use { response ->
-                val statusCode = response.code
-                val bodyText = response.body?.string().orEmpty()
-                val json = try {
-                    if (bodyText.isBlank()) null else JSONObject(bodyText)
-                } catch (_: JSONException) {
-                    null
-                }
+    ): ApiResult<JSONObject> = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation {
+            call.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!continuation.isActive) return
+                continuation.resume(
+                    ApiResult.NetworkError(e.message ?: "Lỗi kết nối mạng tới $serverLabel.")
+                )
+            }
 
-                if (statusCode >= 500) {
-                    val code = json?.optSafeString("code")?.trim().orEmpty().ifEmpty { "HTTP_$statusCode" }
-                    val message = json?.optSafeString("message")?.trim().orEmpty()
-                        .ifEmpty { "Máy chủ $serverLabel gặp lỗi (HTTP $statusCode)." }
-                    return@withContext ApiResult.ApiError(code, message)
-                }
-
-                if (json == null) {
-                    return@withContext ApiResult.ApiError(
-                        code = "INVALID_JSON",
-                        message = "Phản hồi từ $serverLabel không phải JSON hợp lệ (HTTP $statusCode)."
-                    )
-                }
-
-                val status = json.optSafeString("status").trim()
-                if (!status.equals("ok", ignoreCase = true)) {
-                    val code = json.optSafeString("code").trim().uppercase(Locale.US)
-                    val message = json.optSafeString("message").trim()
-                        .ifEmpty { json.optSafeString("error").trim() }
-                        .ifEmpty { "Lỗi máy chủ $serverLabel (HTTP $statusCode)." }
-                    return@withContext when (code) {
-                        "UNAUTHORIZED" -> ApiResult.Unauthorized(message)
-                        "FORBIDDEN" -> ApiResult.Forbidden(message)
-                        else -> ApiResult.ApiError(
-                            code = code.ifEmpty {
-                                if (statusCode >= 400) "HTTP_$statusCode" else "API_ERROR"
-                            },
-                            message = message
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val result = response.use { res ->
+                        parseJsonResponse(res, serverLabel)
+                    }
+                    if (continuation.isActive) {
+                        continuation.resume(result)
+                    }
+                } catch (e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resume(
+                            ApiResult.NetworkError(e.message ?: "Lỗi kết nối mạng tới $serverLabel.")
                         )
                     }
+                } catch (e: CancellationException) {
+                    if (continuation.isActive) {
+                        continuation.cancel(e)
+                    }
+                } catch (t: Throwable) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(t)
+                    }
                 }
-
-                if (!response.isSuccessful) {
-                    return@withContext ApiResult.ApiError(
-                        code = "HTTP_$statusCode",
-                        message = "Lỗi HTTP $statusCode từ $serverLabel."
-                    )
-                }
-
-                ApiResult.Success(json)
             }
-        } catch (e: IOException) {
-            ApiResult.NetworkError(e.message ?: "Lỗi kết nối mạng tới $serverLabel.")
+        })
+    }
+
+    private fun parseJsonResponse(
+        response: Response,
+        serverLabel: String
+    ): ApiResult<JSONObject> {
+        val statusCode = response.code
+        val bodyText = response.body?.string().orEmpty()
+        val json = try {
+            if (bodyText.isBlank()) null else JSONObject(bodyText)
+        } catch (_: JSONException) {
+            null
         }
+
+        if (statusCode >= 500) {
+            val code = json?.optSafeString("code")?.trim().orEmpty().ifEmpty { "HTTP_$statusCode" }
+            val message = json?.optSafeString("message")?.trim().orEmpty()
+                .ifEmpty { "Máy chủ $serverLabel gặp lỗi (HTTP $statusCode)." }
+            return ApiResult.ApiError(code, message)
+        }
+
+        if (json == null) {
+            return ApiResult.ApiError(
+                code = "INVALID_JSON",
+                message = "Phản hồi từ $serverLabel không phải JSON hợp lệ (HTTP $statusCode)."
+            )
+        }
+
+        val status = json.optSafeString("status").trim()
+        if (!status.equals("ok", ignoreCase = true)) {
+            val code = json.optSafeString("code").trim().uppercase(Locale.US)
+            val message = json.optSafeString("message").trim()
+                .ifEmpty { json.optSafeString("error").trim() }
+                .ifEmpty { "Lỗi máy chủ $serverLabel (HTTP $statusCode)." }
+            return when (code) {
+                "UNAUTHORIZED" -> ApiResult.Unauthorized(message)
+                "FORBIDDEN" -> ApiResult.Forbidden(message)
+                else -> ApiResult.ApiError(
+                    code = code.ifEmpty {
+                        if (statusCode >= 400) "HTTP_$statusCode" else "API_ERROR"
+                    },
+                    message = message
+                )
+            }
+        }
+
+        if (!response.isSuccessful) {
+            return ApiResult.ApiError(
+                code = "HTTP_$statusCode",
+                message = "Lỗi HTTP $statusCode từ $serverLabel."
+            )
+        }
+
+        return ApiResult.Success(json)
     }
 
     private fun parseLoginResponse(json: JSONObject): ApiResult<LoginResponse> {
@@ -313,6 +374,8 @@ class SglApiClient(
 
     private companion object {
         const val SUPABASE_TIMEOUT_SECONDS = 15L
+        const val LOGOUT_CONNECT_TIMEOUT_SECONDS = 2L
+        const val LOGOUT_TIMEOUT_SECONDS = 3L
         const val GAS_TIMEOUT_SECONDS = 25L
         const val USER_AGENT = "SGLMobile/1.0 (Android)"
         const val DEFAULT_PROJECT = "Kho thiết bị"

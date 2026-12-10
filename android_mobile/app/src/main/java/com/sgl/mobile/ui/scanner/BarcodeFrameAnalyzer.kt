@@ -133,6 +133,9 @@ class BarcodeFrameAnalyzer(
     private val onBarcodeDetected: (String) -> Unit
 ) : ImageAnalysis.Analyzer {
 
+    @Volatile
+    private var isClosed = false
+
     private val scannerOptions: BarcodeScannerOptions = BarcodeScannerOptions.Builder()
         .setBarcodeFormats(
             Barcode.FORMAT_CODE_128,
@@ -142,10 +145,15 @@ class BarcodeFrameAnalyzer(
         )
         .build()
 
-    private val scanner: BarcodeScanner = BarcodeScanning.getClient(scannerOptions)
+    private val scannerDelegate = lazy { BarcodeScanning.getClient(scannerOptions) }
+    private val scanner: BarcodeScanner by scannerDelegate
 
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
+        if (isClosed) {
+            imageProxy.close()
+            return
+        }
         val mediaImage = imageProxy.image
         if (mediaImage == null) {
             imageProxy.close()
@@ -161,6 +169,7 @@ class BarcodeFrameAnalyzer(
             val inputImage = InputImage.fromMediaImage(mediaImage, rotationDegrees)
             scanner.process(inputImage)
                 .addOnSuccessListener { barcodes ->
+                    if (isClosed) return@addOnSuccessListener
                     val candidates = barcodes.mapNotNull { barcode ->
                         val raw = barcode.rawValue?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                         BarcodeCandidate(
@@ -168,11 +177,11 @@ class BarcodeFrameAnalyzer(
                             bounds = barcode.boundingBox?.toRoiRect()
                         )
                     }
-                    selectBestBarcodeFromCandidates(
+                    dispatchDetectedBarcode(
                         candidates = candidates,
                         uprightWidth = uprightWidth,
                         uprightHeight = uprightHeight
-                    )?.let(onBarcodeDetected)
+                    )
                 }
                 .addOnCompleteListener {
                     imageProxy.close()
@@ -182,7 +191,26 @@ class BarcodeFrameAnalyzer(
         }
     }
 
+    internal fun dispatchDetectedBarcode(
+        candidates: List<BarcodeCandidate>,
+        uprightWidth: Int,
+        uprightHeight: Int
+    ) {
+        if (isClosed) return
+        val matchedCode = selectBestBarcodeFromCandidates(
+            candidates = candidates,
+            uprightWidth = uprightWidth,
+            uprightHeight = uprightHeight
+        )
+        if (matchedCode != null && !isClosed) {
+            onBarcodeDetected(matchedCode)
+        }
+    }
+
     fun close() {
-        runCatching { scanner.close() }
+        isClosed = true
+        if (scannerDelegate.isInitialized()) {
+            runCatching { scanner.close() }
+        }
     }
 }

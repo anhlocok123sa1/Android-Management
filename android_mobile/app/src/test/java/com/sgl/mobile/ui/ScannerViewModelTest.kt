@@ -18,11 +18,14 @@ import com.sgl.mobile.domain.CmsIotTone
 import com.sgl.mobile.domain.Device
 import com.sgl.mobile.domain.RecentScanEntry
 import com.sgl.mobile.domain.SglUser
+import androidx.camera.core.ImageProxy
 import com.sgl.mobile.ui.navigation.NavEvent
 import com.sgl.mobile.ui.scanner.BarcodeCandidate
+import com.sgl.mobile.ui.scanner.BarcodeFrameAnalyzer
 import com.sgl.mobile.ui.scanner.RoiRect
 import com.sgl.mobile.ui.scanner.ScannerViewModel
 import com.sgl.mobile.ui.scanner.selectBestBarcodeFromCandidates
+import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -406,6 +409,46 @@ class ScannerViewModelTest {
         assertEquals("SLIGHTLY_OFFSET", expandedHit)
     }
 
+    @Test
+    fun barcodeFrameAnalyzer_ignoresFramesAndCallbacksAfterClose() {
+        val detectedCodes = mutableListOf<String>()
+        val analyzer = BarcodeFrameAnalyzer { detectedCodes.add(it) }
+
+        analyzer.dispatchDetectedBarcode(
+            candidates = listOf(BarcodeCandidate("1482930412", RoiRect(200, 580, 520, 700))),
+            uprightWidth = 720,
+            uprightHeight = 1280
+        )
+        assertEquals(listOf("1482930412"), detectedCodes)
+
+        analyzer.close()
+
+        // Any in-flight ML Kit success callback arriving after close() must be ignored.
+        analyzer.dispatchDetectedBarcode(
+            candidates = listOf(BarcodeCandidate("999888777", RoiRect(200, 580, 520, 700))),
+            uprightWidth = 720,
+            uprightHeight = 1280
+        )
+        assertEquals(listOf("1482930412"), detectedCodes)
+
+        // Any new analyze() call after close() must close the ImageProxy immediately and never invoke ML Kit.
+        var closedCount = 0
+        val fakeImageProxy = Proxy.newProxyInstance(
+            ImageProxy::class.java.classLoader,
+            arrayOf(ImageProxy::class.java)
+        ) { _, method, _ ->
+            if (method.name == "close") {
+                closedCount += 1
+                Unit
+            } else {
+                null
+            }
+        } as ImageProxy
+
+        analyzer.analyze(fakeImageProxy)
+        assertEquals(1, closedCount)
+    }
+
     private fun createRepository(
         fakeApi: FakeSglRemoteApi,
         clockMs: () -> Long
@@ -430,7 +473,7 @@ class ScannerViewModelTest {
         }
         val cacheStore = DeviceCacheStore(File(tempFolder.root, "devices_cache_${System.nanoTime()}.json"))
         val recentStore = RecentScanStore(File(tempFolder.root, "recent_scans_${System.nanoTime()}.json"))
-        return SglRepository(fakeApi, sessionStore, cacheStore, recentStore, clockMs)
+        return SglRepository(fakeApi, sessionStore, cacheStore, recentStore, testDispatcher, clockMs)
     }
 
     private fun sampleDevice(

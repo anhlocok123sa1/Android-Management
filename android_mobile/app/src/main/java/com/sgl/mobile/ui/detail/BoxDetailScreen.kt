@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
@@ -62,6 +63,7 @@ import com.sgl.mobile.domain.DeviceStatus
 import com.sgl.mobile.domain.SglNormalizer
 import com.sgl.mobile.ui.theme.LocalSglPalette
 import com.sgl.mobile.ui.theme.SglMonoTextStyle
+import com.sgl.mobile.ui.theme.toStyle
 import kotlinx.coroutines.delay
 
 @Composable
@@ -122,6 +124,17 @@ fun BoxDetailScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val activeError = uiState.errorMessage?.takeIf { it.isNotBlank() }
+                if (activeError != null || uiState.isOfflineStale) {
+                    item(key = "offline_error_banner") {
+                        OfflineErrorBannerCard(
+                            isOfflineStale = uiState.isOfflineStale,
+                            syncedAtLocalMs = uiState.syncedAtLocalMs,
+                            errorMessage = activeError
+                        )
+                    }
+                }
+
                 item(key = "status_banner") {
                     StatusBannerCard(
                         device = device,
@@ -247,6 +260,51 @@ private fun BoxDetailHeader(
 }
 
 @Composable
+private fun OfflineErrorBannerCard(
+    isOfflineStale: Boolean,
+    syncedAtLocalMs: Long?,
+    errorMessage: String?
+) {
+    val palette = LocalSglPalette.current
+    val bannerText = when {
+        isOfflineStale && syncedAtLocalMs != null ->
+            "Dữ liệu lưu lúc ${SglNormalizer.formatVnHourMinute(syncedAtLocalMs)} (Ngoại tuyến)"
+        isOfflineStale && errorMessage != null -> "Ngoại tuyến · $errorMessage"
+        isOfflineStale -> "Đang hiển thị dữ liệu ngoại tuyến"
+        errorMessage != null -> errorMessage
+        else -> return
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = palette.amber.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.40f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CloudOff,
+                contentDescription = null,
+                tint = palette.amberText,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = bannerText,
+                style = SglMonoTextStyle.copy(fontSize = 11.sp),
+                color = palette.amberText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun StatusBannerCard(
     device: Device,
     evaluatedStatus: DeviceStatus,
@@ -257,16 +315,12 @@ private fun StatusBannerCard(
     onCheckCmsIotForce: () -> Unit
 ) {
     val palette = LocalSglPalette.current
-    val (accentColor, statusTextColor, statusLabel) = when (evaluatedStatus) {
-        DeviceStatus.ONLINE -> Triple(palette.emerald, palette.emeraldText, "ONLINE")
-        DeviceStatus.BUSY -> Triple(palette.amber, palette.amberText, "BUSY")
-        DeviceStatus.OFFLINE -> Triple(palette.red, palette.redText, "OFFLINE")
-    }
+    val statusStyle = evaluatedStatus.toStyle(palette)
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = palette.surface,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, statusStyle.accentColor.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -280,8 +334,8 @@ private fun StatusBannerCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = accentColor.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.40f))
+                    color = statusStyle.accentColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, statusStyle.accentColor.copy(alpha = 0.40f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -292,15 +346,15 @@ private fun StatusBannerCard(
                             modifier = Modifier
                                 .size(9.dp)
                                 .clip(CircleShape)
-                                .background(accentColor)
+                                .background(statusStyle.accentColor)
                         )
                         Text(
-                            text = statusLabel,
+                            text = statusStyle.label,
                             style = SglMonoTextStyle.copy(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = statusTextColor
+                            color = statusStyle.textColor
                         )
                     }
                 }

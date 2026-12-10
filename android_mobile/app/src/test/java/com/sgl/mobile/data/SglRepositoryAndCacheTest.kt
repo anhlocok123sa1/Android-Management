@@ -8,14 +8,22 @@ import com.sgl.mobile.domain.Device
 import com.sgl.mobile.domain.HeartbeatEvaluator
 import com.sgl.mobile.domain.RecentScanEntry
 import com.sgl.mobile.domain.SglUser
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,6 +35,9 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.security.GeneralSecurityException
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SglRepositoryAndCacheTest {
@@ -418,7 +429,9 @@ class SglRepositoryAndCacheTest {
                 )
             )
         }
-        val recentStore = RecentScanStore(File(tempFolder.root, "recent_scans.json"))
+        val recentStore = RecentScanStore(File(tempFolder.root, "recent_scans.json")).apply {
+            record(sampleDevice())
+        }
         val nowMs = HeartbeatEvaluator.parseIsoEpochMs("2026-12-10T02:00:00Z")!!
 
         val repo = SglRepository(FakeSglRemoteApi(), sessionStore, cacheStore, recentStore) { nowMs }
@@ -426,6 +439,8 @@ class SglRepositoryAndCacheTest {
         assertNull(repo.currentSession.value)
         assertNull(sessionStore.load())
         assertNull(cacheStore.load())
+        assertTrue(recentStore.load().isEmpty())
+        assertTrue(repo.recentScans.value.isEmpty())
     }
 
     @Test
@@ -477,8 +492,83 @@ class SglRepositoryAndCacheTest {
     }
 
     @Test
-    fun recordRecentView_updatesStateFlowAndPersistsAcrossRepositoryInstances() {
-        val (repo, sessionStore, cacheStore, recentStore, fakeApi) = createAuthenticatedRepo()
+    fun logout_clearsLocalStateImmediatelyBeforeRemoteRevocationCompletesAndTimesOutQuickly() = runTest {
+        // 1. Verify local stores & StateFlows clear BEFORE api.logout finishes.
+        val testIoDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val (repo, sessionStore, cacheStore, recentStore, fakeApi) = createAuthenticatedRepo(testIoDispatcher)
+        val logoutStarted = CompletableDeferred<Unit>()
+        val logoutGate = CompletableDeferred<Unit>()
+        fakeApi.logoutStarted = logoutStarted
+        fakeApi.pendingLogoutDeferred = logoutGate
+
+        val logoutJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            repo.logout()
+        }
+        withTimeout(2_000L) { logoutStarted.await() }
+
+        assertNull(repo.currentSession.value)
+        assertNull(sessionStore.load())
+        assertNull(cacheStore.load())
+        assertTrue(recentStore.load().isEmpty())
+        assertTrue(repo.recentScans.value.isEmpty())
+        assertTrue(repo.devicesState.value.devices.isEmpty())
+
+        logoutGate.complete(Unit)
+        logoutJob.join()
+        assertEquals(listOf("sgl_sess_valid"), fakeApi.logoutTokens)
+
+        // 2. Verify real SglApiClient + stalling MockWebServer clears local state and returns in < 6s.
+        val releaseServerLatch = CountDownLatch(1)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                releaseServerLatch.await(10, TimeUnit.SECONDS)
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"status":"ok"}""")
+            }
+        }
+        server.start()
+        try {
+            val apiClient = SglApiClient(
+                supabaseUrl = server.url("/rest/v1/rpc/sgl_webhook").toString(),
+                supabaseApiKey = "test_key",
+                gasUrl = server.url("/exec").toString(),
+                httpClient = OkHttpClient()
+            )
+            val prefs2 = InMemorySharedPreferences()
+            val sessionStore2 = EncryptedSessionStore(prefs2, ReversibleTestCipher()).apply {
+                save(sampleSession(), remember = true)
+            }
+            val cacheStore2 = DeviceCacheStore(File(tempFolder.root, "stall_cache.json")).apply {
+                save(CachedDeviceSnapshot(listOf(sampleDevice()), "2026-12-10T02:00:00Z", "2026-12-10T02:00:00Z", FIXED_NOW_MS))
+            }
+            val recentStore2 = RecentScanStore(File(tempFolder.root, "stall_recent.json")).apply {
+                record(sampleDevice())
+            }
+            val repo2 = SglRepository(apiClient, sessionStore2, cacheStore2, recentStore2) { FIXED_NOW_MS }
+
+            val elapsedMs = withContext(Dispatchers.IO) {
+                val startNanos = System.nanoTime()
+                repo2.logout()
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            }
+
+            assertTrue("Expected logout() with stalled server to complete in < 6000ms, was ${elapsedMs}ms", elapsedMs < 6_000L)
+            assertNull(repo2.currentSession.value)
+            assertNull(sessionStore2.load())
+            assertNull(cacheStore2.load())
+            assertTrue(recentStore2.load().isEmpty())
+        } finally {
+            releaseServerLatch.countDown()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun recordRecentView_updatesStateFlowAndPersistsAcrossRepositoryInstances() = runTest {
+        val testIoDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val (repo, sessionStore, cacheStore, recentStore, fakeApi) = createAuthenticatedRepo(testIoDispatcher)
         val secondDevice = sampleDevice(mac = "11:22:33:44:55:66", anydeskId = "987654321", iotId = "SGL-DN-009")
 
         repo.recordRecentView(secondDevice)
@@ -487,8 +577,71 @@ class SglRepositoryAndCacheTest {
         assertEquals("112233445566", repo.recentScans.value.first().mac)
         assertEquals("SGL-DN-009", repo.recentScans.value.first().displayLabel)
 
-        val reloadedRepo = SglRepository(fakeApi, sessionStore, cacheStore, recentStore) { FIXED_NOW_MS }
+        val reloadedRepo = SglRepository(fakeApi, sessionStore, cacheStore, recentStore, testIoDispatcher) { FIXED_NOW_MS }
         assertEquals(repo.recentScans.value, reloadedRepo.recentScans.value)
+    }
+
+    @Test
+    fun repository_offloadsDiskOperationsToInjectedIoDispatcherAndGuardsFetchCmsWhenLoggedOut() = runTest {
+        val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "sgl-test-io-thread")
+        }
+        val trackedIoDispatcher = ioExecutor.asCoroutineDispatcher()
+        var dispatchCount = 0
+        val countingIoDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                dispatchCount += 1
+                trackedIoDispatcher.dispatch(context, block)
+            }
+        }
+        try {
+            val prefs = InMemorySharedPreferences()
+            val sessionStore = EncryptedSessionStore(prefs, ReversibleTestCipher())
+            val cacheStore = DeviceCacheStore(File(tempFolder.root, "io_cache.json"))
+            val recentStore = RecentScanStore(File(tempFolder.root, "io_recent.json"))
+            val fakeApi = FakeSglRemoteApi().apply {
+                nextLoginResult = ApiResult.Success(LoginResponse(sampleSession()))
+                nextGetDevicesResult = ApiResult.Success(
+                    DevicesSnapshot("2026-12-10T02:30:00Z", listOf(sampleDevice()))
+                )
+            }
+            val repo = SglRepository(
+                api = fakeApi,
+                sessionStore = sessionStore,
+                cacheStore = cacheStore,
+                recentScanStore = recentStore,
+                ioDispatcher = countingIoDispatcher,
+                clockMs = { FIXED_NOW_MS }
+            )
+
+            assertTrue(repo.login("kythuat", "pass", remember = true) is ApiResult.Success)
+            val countAfterLogin = dispatchCount
+            assertTrue("Expected login disk I/O to dispatch onto ioDispatcher", countAfterLogin > 0)
+
+            assertTrue(repo.loadInitialFromCacheAndRefresh() is ApiResult.Success)
+            assertTrue("Expected loadInitial disk I/O to dispatch onto ioDispatcher", dispatchCount > countAfterLogin)
+            val countAfterLoad = dispatchCount
+
+            assertTrue(repo.syncDelta() is ApiResult.Success)
+            assertTrue("Expected syncDelta disk I/O to dispatch onto ioDispatcher", dispatchCount > countAfterLoad)
+            val countAfterDelta = dispatchCount
+
+            val unauthorizedEvents = mutableListOf<String>()
+            val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+                repo.unauthorizedEvents.toList(unauthorizedEvents)
+            }
+            repo.logout()
+            assertTrue("Expected logout disk cleanup to dispatch onto ioDispatcher", dispatchCount > countAfterDelta)
+            assertTrue(unauthorizedEvents.isEmpty())
+
+            // Calling fetchCmsIotStatus without a valid session must emit Unauthorized inside syncMutex.
+            val cmsResult = repo.fetchCmsIotStatus("SGL-QN-042", force = false)
+            collectJob.cancel()
+            assertTrue(cmsResult is ApiResult.Unauthorized)
+            assertEquals(1, unauthorizedEvents.size)
+        } finally {
+            ioExecutor.shutdownNow()
+        }
     }
 
     @Test
@@ -576,7 +729,9 @@ class SglRepositoryAndCacheTest {
         val fakeApi: FakeSglRemoteApi
     )
 
-    private fun createAuthenticatedRepo(): RepoFixture {
+    private fun createAuthenticatedRepo(
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): RepoFixture {
         val prefs = InMemorySharedPreferences()
         val sessionStore = EncryptedSessionStore(prefs, ReversibleTestCipher()).apply {
             save(sampleSession(), remember = true)
@@ -595,7 +750,7 @@ class SglRepositoryAndCacheTest {
             record(sampleDevice())
         }
         val fakeApi = FakeSglRemoteApi()
-        val repo = SglRepository(fakeApi, sessionStore, cacheStore, recentStore) { FIXED_NOW_MS }
+        val repo = SglRepository(fakeApi, sessionStore, cacheStore, recentStore, ioDispatcher) { FIXED_NOW_MS }
         return RepoFixture(repo, sessionStore, cacheStore, recentStore, fakeApi)
     }
 
@@ -653,12 +808,16 @@ class SglRepositoryAndCacheTest {
             ApiResult.Success(DeltaUpdatesResponse("2026-12-10T02:30:05Z", "2026-12-10T02:30:05Z", emptyList()))
         var nextGetIotStatusResult: ApiResult<CmsIotStatus> =
             ApiResult.Success(CmsIotStatus(CmsIotTone.ONLINE, "CMS IoT: Online", "OK"))
+        var logoutStarted: CompletableDeferred<Unit>? = null
+        var pendingLogoutDeferred: CompletableDeferred<Unit>? = null
 
         override suspend fun login(username: String, password: String, remember: Boolean): ApiResult<LoginResponse> =
             nextLoginResult
 
         override suspend fun logout(authToken: String) {
             logoutTokens.add(authToken)
+            logoutStarted?.complete(Unit)
+            pendingLogoutDeferred?.await()
         }
 
         override suspend fun getDevices(authToken: String): ApiResult<DevicesSnapshot> {

@@ -9,6 +9,7 @@ import com.sgl.mobile.domain.SglUser
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import java.util.Base64
@@ -32,7 +33,10 @@ class AndroidKeystoreCipher(
         try {
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(forceRecreate = false))
         } catch (e: GeneralSecurityException) {
-            if (e is KeyPermanentlyInvalidatedException || e is UnrecoverableKeyException) {
+            if (e is KeyPermanentlyInvalidatedException ||
+                e is UnrecoverableKeyException ||
+                e is InvalidKeyException
+            ) {
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(forceRecreate = true))
             } else {
                 throw e
@@ -63,12 +67,12 @@ class AndroidKeystoreCipher(
 
     private fun getOrCreateKey(forceRecreate: Boolean): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        if (forceRecreate && keyStore.containsAlias(alias)) {
-            keyStore.deleteEntry(alias)
-        }
         if (!forceRecreate) {
             val existing = runCatching { keyStore.getKey(alias, null) as? SecretKey }.getOrNull()
             if (existing != null) return existing
+        }
+        if (keyStore.containsAlias(alias)) {
+            keyStore.deleteEntry(alias)
         }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(

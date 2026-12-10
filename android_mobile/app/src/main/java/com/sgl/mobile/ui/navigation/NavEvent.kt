@@ -5,6 +5,7 @@ import com.sgl.mobile.domain.DeviceStatus
 sealed interface NavEvent {
     data object OpenDashboard : NavEvent
     data object OpenScanner : NavEvent
+    data object SwitchLookupTab : NavEvent
     data class OpenLookup(
         val status: DeviceStatus? = null,
         val project: String? = null,

@@ -239,7 +239,7 @@ class DashboardLookupDetailViewModelTest {
                 )
             }
 
-            val repoFirstLaunch = SglRepository(fakeApi, sessionStore, cacheStore, recentStore) { FIXED_NOW_MS }
+            val repoFirstLaunch = SglRepository(fakeApi, sessionStore, cacheStore, recentStore, testDispatcher) { FIXED_NOW_MS }
             val vm = DashboardViewModel(repoFirstLaunch) { FIXED_NOW_MS }
 
             // First call hydrates cache and calls get_devices once.
@@ -259,7 +259,7 @@ class DashboardLookupDetailViewModelTest {
 
             // Simulated process death & restoration: fresh Repository + fresh DashboardViewModel must rehydrate from cache.
             fakeApi.nextGetDevicesResult = ApiResult.NetworkError("Ngoại tuyến khi khôi phục")
-            val repoRecreated = SglRepository(fakeApi, sessionStore, DeviceCacheStore(cacheFile), recentStore) { FIXED_NOW_MS }
+            val repoRecreated = SglRepository(fakeApi, sessionStore, DeviceCacheStore(cacheFile), recentStore, testDispatcher) { FIXED_NOW_MS }
             val recreatedVm = DashboardViewModel(repoRecreated) { FIXED_NOW_MS }
             recreatedVm.loadInitial()
             advanceUntilIdle()
@@ -449,28 +449,74 @@ class DashboardLookupDetailViewModelTest {
 
     @Test
     fun boxDetail_copyValueForAnydeskStripsSpacesWhileDisplayIsGrouped() = runTest(testDispatcher) {
-        val device = sampleDevice(
+        val device9 = sampleDevice(
             mac = "aa:bb:cc:11:22:33",
             anydeskId = "123 456 789",
             iotId = "IOT-01",
             lastSeen = RECENT_ONLINE_ISO
         )
+        val device10 = sampleDevice(
+            mac = "11:22:33:44:55:66",
+            anydeskId = "1482930412",
+            iotId = "IOT-02",
+            lastSeen = RECENT_ONLINE_ISO
+        )
         val fakeApi = FakeSglRemoteApi().apply {
             nextGetDevicesResult = ApiResult.Success(
-                DevicesSnapshot("2026-12-10T02:30:00Z", listOf(device))
+                DevicesSnapshot("2026-12-10T02:30:00Z", listOf(device9, device10))
             )
         }
         val repo = createRepository(fakeApi, permissions = setOf("devices.view"))
         repo.refreshFull()
+
+        val vm9 = BoxDetailViewModel("AABBCC112233", repo) { FIXED_NOW_MS }
+        val vm10 = BoxDetailViewModel("112233445566", repo) { FIXED_NOW_MS }
+        advanceUntilIdle()
+
+        val state9 = vm9.uiState.value
+        assertNotNull(state9.device)
+        assertEquals("123 456 789", state9.anydeskDisplay)
+        assertEquals("123456789", state9.anydeskCopyValue)
+        assertEquals(DeviceStatus.ONLINE, state9.evaluatedStatus)
+
+        val state10 = vm10.uiState.value
+        assertNotNull(state10.device)
+        assertEquals("1 482 930 412", state10.anydeskDisplay)
+        assertEquals("1482930412", state10.anydeskCopyValue)
+    }
+
+    @Test
+    fun boxDetail_exposesOfflineStaleAndSyncedAtWhenCachedDeviceRefreshFails() = runTest(testDispatcher) {
+        val cachedSyncMs = FIXED_NOW_MS - 60_000L
+        val cachedDevice = sampleDevice(
+            mac = "AABBCC112233",
+            anydeskId = "1482930412",
+            iotId = "IOT-CACHE",
+            lastSeen = RECENT_ONLINE_ISO
+        )
+        val fakeApi = FakeSglRemoteApi().apply {
+            nextGetDevicesResult = ApiResult.NetworkError("Mất kết nối mạng")
+        }
+        val repo = createRepository(
+            fakeApi = fakeApi,
+            permissions = setOf("devices.view"),
+            preloadedCache = CachedDeviceSnapshot(
+                devices = listOf(cachedDevice),
+                serverTime = "2026-12-10T02:29:00Z",
+                deltaCursor = "2026-12-10T02:29:00Z",
+                syncedAtLocalMs = cachedSyncMs
+            )
+        )
+        repo.loadInitialFromCacheAndRefresh()
 
         val vm = BoxDetailViewModel("AABBCC112233", repo) { FIXED_NOW_MS }
         advanceUntilIdle()
 
         val state = vm.uiState.value
         assertNotNull(state.device)
-        assertEquals("123 456 789", state.anydeskDisplay)
-        assertEquals("123456789", state.anydeskCopyValue)
-        assertEquals(DeviceStatus.ONLINE, state.evaluatedStatus)
+        assertTrue(state.isOfflineStale)
+        assertEquals(cachedSyncMs, state.syncedAtLocalMs)
+        assertEquals("Mất kết nối mạng", state.errorMessage)
     }
 
     @Test
@@ -519,7 +565,7 @@ class DashboardLookupDetailViewModelTest {
             if (preloadedCache != null) save(preloadedCache)
         }
         val recentStore = RecentScanStore(File(tempFolder.root, "recent_scans_${System.nanoTime()}.json"))
-        return SglRepository(fakeApi, sessionStore, cacheStore, recentStore, clockMs)
+        return SglRepository(fakeApi, sessionStore, cacheStore, recentStore, testDispatcher, clockMs)
     }
 
     private fun sampleDevice(

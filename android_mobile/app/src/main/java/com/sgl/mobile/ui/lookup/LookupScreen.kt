@@ -79,11 +79,8 @@ import com.sgl.mobile.domain.SglNormalizer
 import com.sgl.mobile.ui.navigation.LookupNavPreset
 import com.sgl.mobile.ui.theme.LocalSglPalette
 import com.sgl.mobile.ui.theme.SglMonoTextStyle
+import com.sgl.mobile.ui.theme.toStyle
 import kotlinx.coroutines.yield
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -372,7 +369,7 @@ fun LookupScreen(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = "Dữ liệu lưu lúc ${formatVnHourMinute(uiState.syncedAtLocalMs)} (Ngoại tuyến)",
+                                text = "Dữ liệu lưu lúc ${SglNormalizer.formatVnHourMinute(uiState.syncedAtLocalMs)} (Ngoại tuyến)",
                                 style = SglMonoTextStyle.copy(fontSize = 11.sp),
                                 color = palette.amberText,
                                 maxLines = 1,
@@ -517,7 +514,7 @@ private fun StatusFilterChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.heightIn(min = 48.dp),
+        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
         label = {
             Text(
                 text = label,
@@ -555,11 +552,7 @@ private fun DeviceLookupCard(
     val hasAnydesk = SglNormalizer.hasValidValue(device.anydeskId) && anydeskFormatted.isNotEmpty()
     val normalizedMac = SglNormalizer.normalizeMac(device.mac).ifEmpty { device.mac }
 
-    val (dotColor, statusText, statusColor) = when (status) {
-        DeviceStatus.ONLINE -> Triple(palette.emerald, "ONLINE", palette.emeraldText)
-        DeviceStatus.BUSY -> Triple(palette.amber, "BUSY", palette.amberText)
-        DeviceStatus.OFFLINE -> Triple(palette.red, "OFFLINE", palette.redText)
-    }
+    val statusStyle = status.toStyle(palette)
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -584,7 +577,7 @@ private fun DeviceLookupCard(
                     modifier = Modifier
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(dotColor)
+                        .background(statusStyle.accentColor)
                 )
                 Text(
                     text = iotLabel,
@@ -600,15 +593,15 @@ private fun DeviceLookupCard(
                 )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = dotColor.copy(alpha = 0.14f)
+                    color = statusStyle.accentColor.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        text = statusText,
+                        text = statusStyle.label,
                         style = SglMonoTextStyle.copy(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = statusColor,
+                        color = statusStyle.textColor,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -671,11 +664,3 @@ private fun DeviceLookupCard(
         }
     }
 }
-
-private val VN_ZONE: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh")
-private val VN_HOUR_MIN: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-
-private fun formatVnHourMinute(epochMs: Long): String =
-    Instant.ofEpochMilli(epochMs)
-        .atZone(VN_ZONE)
-        .format(VN_HOUR_MIN)
