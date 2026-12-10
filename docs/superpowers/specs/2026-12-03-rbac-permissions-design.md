@@ -17,11 +17,12 @@
 
 ---
 
-## 2. Ma trận 3 Vai trò & 11 Quyền chuẩn
+## 2. Ma trận 3 Vai trò & 12 Quyền chuẩn
 
 | Mã quyền | Mô tả | `super_admin` | `technician` | `viewer` |
 | :--- | :--- | :---: | :---: | :---: |
-| `devices.view` | Xem Dashboard, lọc, xuất CSV, kiểm tra CMS IoT | ✅ | ✅ | ✅ |
+| `devices.view` | Xem Dashboard, lọc & xuất CSV | ✅ | ✅ | ✅ |
+| `devices.check_iot` | Kiểm tra trạng thái IoT online trên CMS SaigonIoT | ✅ | ✅ | ❌ |
 | `devices.anydesk` | Kết nối AnyDesk & dùng mật khẩu AnyDesk mặc định | ✅ | ✅ | ❌ |
 | `devices.print` | In tem mã vạch đơn lẻ / hàng loạt | ✅ | ✅ | ❌ |
 | `devices.edit` | Thêm Box lẻ, Sửa AnyDesk/IoT, Gán/Chuyển dự án | ✅ | ✅ | ❌ |

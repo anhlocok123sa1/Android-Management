@@ -1340,7 +1340,7 @@ var GAS_ACTION_PERMISSIONS = {
   "sync_device_to_external_sheet": "devices.import",
   "get_cmsiot_config_status": "settings.manage",
   "save_cmsiot_config": "settings.manage",
-  "get_iot_statuses": "devices.view"
+  "get_iot_statuses": "devices.check_iot"
 };
 
 /**

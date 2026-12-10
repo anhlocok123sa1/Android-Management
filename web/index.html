@@ -602,7 +602,7 @@
           <div class="action-bar-split">
             <div class="action-group">
               <span id="lblSelectedCount" class="selected-counter mono">Đã chọn: 0</span>
-              <button type="button" class="btn btn-cyan btn-sm" id="btnCheckSelectedIot" data-perm="devices.view" onclick="checkSelectedIotStatuses()" title="Chỉ kiểm tra trạng thái CMS IoT cho các Box đã tick chọn (tối đa 20 box/lần)">
+              <button type="button" class="btn btn-cyan btn-sm" id="btnCheckSelectedIot" data-perm="devices.check_iot" onclick="checkSelectedIotStatuses()" title="Chỉ kiểm tra trạng thái CMS IoT cho các Box đã tick chọn (tối đa 20 box/lần)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>
                 <span>Check IoT</span>
               </button>
@@ -1222,7 +1222,7 @@
             <label for="txtAddIot">Mã IoT (Mạch IoT)</label>
             <div class="inline-input-group">
               <input type="text" id="txtAddIot" name="iot_id" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 11738" />
-              <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" onclick="lookupSingleIotInModal()" title="Tra cứu nhanh trạng thái từ cmsiot.saigoniot.vn">
+              <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" data-perm="devices.check_iot" onclick="lookupSingleIotInModal()" title="Tra cứu nhanh trạng thái từ cmsiot.saigoniot.vn">
                 Tra CMS
               </button>
             </div>

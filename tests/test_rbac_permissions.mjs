@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -24,11 +25,13 @@ function testSupabaseSchemaRbac() {
   assert.match(sql, /extensions\.gen_salt\('bf', 10\)/);
   assert.match(sql, /extensions\.gen_random_bytes\(32\)/);
 
-  // 3. Role permissions (technician co devices.import & ota.deploy)
+  // 3. Role permissions (technician co devices.check_iot, devices.import & ota.deploy)
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.sgl_all_permissions\(\)[\s\S]*?'devices\.check_iot'/);
   const techBlock = sql.match(/WHEN 'technician' THEN ARRAY\[([\s\S]*?)\]/);
   assert.ok(techBlock, "Phải có định nghĩa quyền cho technician");
   for (const perm of [
     "devices.view",
+    "devices.check_iot",
     "devices.anydesk",
     "devices.print",
     "devices.edit",
@@ -38,6 +41,9 @@ function testSupabaseSchemaRbac() {
   ]) {
     assert.ok(techBlock[1].includes(`'${perm}'`), `technician phải có quyền ${perm}`);
   }
+  const viewerBlock = sql.match(/WHEN 'viewer' THEN ARRAY\[([\s\S]*?)\]/);
+  assert.ok(viewerBlock, "Phải có định nghĩa quyền cho viewer");
+  assert.ok(!viewerBlock[1].includes("'devices.check_iot'"), "viewer mặc định không có quyền devices.check_iot");
   assert.ok(!techBlock[1].includes("'qa.manage'"));
   assert.ok(!techBlock[1].includes("'templates.manage'"));
   assert.ok(!techBlock[1].includes("'settings.manage'"));
@@ -90,12 +96,7 @@ function loadCodeGsSandbox(mockSupabaseVerifyHandler) {
     Utilities: {
       DigestAlgorithm: { SHA_256: "SHA_256" },
       Charset: { UTF_8: "UTF_8" },
-      computeDigest: (_alg, str) => {
-        // Simple deterministic digest mock for cache-key hashing in unit test
-        const out = [];
-        for (let i = 0; i < 32; i++) out.push((str.charCodeAt(i % str.length) + i) & 0xff);
-        return out;
-      }
+      computeDigest: (_alg, str) => Array.from(crypto.createHash("sha256").update(String(str), "utf8").digest())
     }
   };
   vm.createContext(sandbox);
@@ -108,13 +109,19 @@ function testCodeGsRbacBridge() {
     id: 2,
     username: "kythuat01",
     role: "technician",
-    permissions: ["devices.view", "devices.anydesk", "devices.print", "devices.edit", "devices.import", "qa.view", "ota.deploy"]
+    permissions: ["devices.view", "devices.check_iot", "devices.anydesk", "devices.print", "devices.edit", "devices.import", "qa.view", "ota.deploy"]
   };
   const viewerUser = {
     id: 3,
     username: "ketoan01",
     role: "viewer",
     permissions: ["devices.view", "qa.view"]
+  };
+  const viewerWithCheckIot = {
+    id: 4,
+    username: "ketoan_iot",
+    role: "viewer",
+    permissions: ["devices.view", "devices.check_iot", "qa.view"]
   };
 
   const sandbox = loadCodeGsSandbox((payload) => {
@@ -124,6 +131,9 @@ function testCodeGsRbacBridge() {
       }
       if (payload.auth_token === "sgl_sess_viewer_valid") {
         return { status: "ok", authenticated: true, user: viewerUser };
+      }
+      if (payload.auth_token === "sgl_sess_viewer_iot_valid") {
+        return { status: "ok", authenticated: true, user: viewerWithCheckIot };
       }
     }
     return { status: "error", code: "UNAUTHORIZED", message: "Invalid token" };
@@ -140,9 +150,11 @@ function testCodeGsRbacBridge() {
   const techDelQa = sandbox.requireActionAuth("delete_qa_log", { auth_token: "sgl_sess_tech_valid" });
   assert.equal(techDelQa.code, "FORBIDDEN");
 
-  // Viewer allowed vs forbidden
-  assert.equal(sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_viewer_valid" }), null);
+  // Viewer allowed vs forbidden (devices.check_iot split out from devices.view)
   assert.equal(sandbox.requireActionAuth("get_qa_logs", { auth_token: "sgl_sess_viewer_valid" }), null);
+  const viewerIot = sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_viewer_valid" });
+  assert.equal(viewerIot.code, "FORBIDDEN");
+  assert.equal(sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_viewer_iot_valid" }), null);
   const viewerExt = sandbox.requireActionAuth("sync_device_to_external_sheet", { auth_token: "sgl_sess_viewer_valid" });
   assert.equal(viewerExt.code, "FORBIDDEN");
 
@@ -262,11 +274,16 @@ async function testFrontendRbac() {
   assert.deepEqual(roleKeys.sort(), ["super_admin", "technician", "viewer"]);
 
   const techPerms = sandbox.computeEffectivePermissions("technician", [], []);
+  assert.ok(techPerms.includes("devices.check_iot"));
   assert.ok(techPerms.includes("devices.import"));
   assert.ok(techPerms.includes("ota.deploy"));
   assert.ok(!techPerms.includes("templates.manage"));
   assert.ok(!techPerms.includes("settings.manage"));
   assert.ok(!techPerms.includes("users.manage"));
+
+  const viewerPerms = sandbox.computeEffectivePermissions("viewer", [], []);
+  assert.ok(viewerPerms.includes("devices.view"));
+  assert.ok(!viewerPerms.includes("devices.check_iot"));
 
   // Override grant & revoke
   const customTech = sandbox.computeEffectivePermissions("technician", ["templates.manage"], ["devices.anydesk"]);
@@ -310,12 +327,26 @@ async function testFrontendRbac() {
   sandbox.renderDeviceTable();
   const viewerHtml = elements["deviceTableBody"].innerHTML;
   assert.ok(viewerHtml.includes("Chỉ xem"), "Viewer phải thấy nhãn Chỉ xem ở cột thao tác");
+  assert.ok(!viewerHtml.includes('data-action="check-iot"'), "Viewer mặc định không được thấy nút Check IoT");
   assert.ok(!viewerHtml.includes('data-action="connect-anydesk"'), "Viewer không được thấy nút AnyDesk");
   assert.ok(!viewerHtml.includes('data-action="quick-assign"'), "Viewer không được thấy nút Dự án");
   assert.ok(!viewerHtml.includes('data-action="print-label"'), "Viewer không được thấy nút In Tem");
   assert.ok(!viewerHtml.includes('data-action="edit-iot"'), "Viewer không được thấy nút Sửa IoT");
 
-  // 4. Technician renderDeviceTable has AnyDesk, Dự án, In Tem, Sửa IoT (and no inline onclick XSS)
+  // 3b. Viewer calling checkSingleIotStatus directly must be blocked client-side without fetch
+  resetCounters();
+  let fetchCalledForBlockedIot = false;
+  const origFetch = sandbox.fetch;
+  sandbox.fetch = async (...args) => {
+    fetchCalledForBlockedIot = true;
+    return origFetch(...args);
+  };
+  await sandbox.checkSingleIotStatus("11250");
+  assert.equal(fetchCalledForBlockedIot, false);
+  assert.ok(toasts.some(t => t.isError && t.msg.includes("chưa được cấp quyền")));
+  sandbox.fetch = origFetch;
+
+  // 4. Technician renderDeviceTable has Check IoT, AnyDesk, Dự án, In Tem, Sửa IoT (and no inline onclick XSS)
   sandbox.state.currentUser = {
     id: 2,
     username: "kythuat",
@@ -327,11 +358,25 @@ async function testFrontendRbac() {
   assert.equal(sandbox.canAccessTab("tab-builder"), false);
   sandbox.renderDeviceTable();
   const techHtml = elements["deviceTableBody"].innerHTML;
+  assert.ok(techHtml.includes('data-action="check-iot"'));
   assert.ok(techHtml.includes('data-action="connect-anydesk"'));
   assert.ok(techHtml.includes('data-action="quick-assign"'));
   assert.ok(techHtml.includes('data-action="print-label"'));
   assert.ok(techHtml.includes('data-action="edit-iot"'));
   assert.ok(!techHtml.includes("onclick="), "Không được sinh inline onclick trong bảng thiết bị");
+
+  // 4a. Revoking devices.check_iot from technician hides data-action="check-iot"
+  sandbox.state.currentUser = {
+    id: 2,
+    username: "kythuat",
+    full_name: "Ky Thuat",
+    role: "technician",
+    permissions: sandbox.computeEffectivePermissions("technician", [], ["devices.check_iot"])
+  };
+  sandbox.renderDeviceTable();
+  const techNoIotHtml = elements["deviceTableBody"].innerHTML;
+  assert.ok(!techNoIotHtml.includes('data-action="check-iot"'), "Thu hồi devices.check_iot phải ẩn nút Check IoT");
+  assert.ok(techNoIotHtml.includes('data-action="connect-anydesk"'));
 
   // 4b. Stored XSS payload in device fields must be safely escaped in data-* attributes
   sandbox.state.devices = [{

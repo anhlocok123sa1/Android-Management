@@ -255,6 +255,7 @@ CREATE OR REPLACE FUNCTION public.sgl_all_permissions()
 RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
   SELECT ARRAY[
     'devices.view',
+    'devices.check_iot',
     'devices.anydesk',
     'devices.print',
     'devices.edit',
@@ -274,6 +275,7 @@ RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
     WHEN 'super_admin' THEN public.sgl_all_permissions()
     WHEN 'technician' THEN ARRAY[
       'devices.view',
+      'devices.check_iot',
       'devices.anydesk',
       'devices.print',
       'devices.edit',
@@ -2246,6 +2248,13 @@ BEGIN
       RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem cấu hình SaigonIoT CMS.');
     END IF;
     RETURN jsonb_build_object('status', 'ok', 'configured', false, 'username_hint', '');
+  END IF;
+
+  IF v_action = 'get_iot_statuses' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.check_iot') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền kiểm tra trạng thái IoT online (devices.check_iot).');
+    END IF;
+    RETURN jsonb_build_object('status', 'error', 'message', 'Hành động get_iot_statuses được xử lý qua cầu nối Google Apps Script.');
   END IF;
 
   RETURN jsonb_build_object('status', 'error', 'message', 'Hành động chưa hỗ trợ trên Supabase: ' || v_action);
