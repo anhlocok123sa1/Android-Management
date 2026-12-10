@@ -417,6 +417,7 @@ const RBAC_ROLES = {
       "devices.check_iot",
       "devices.anydesk",
       "devices.print",
+      "devices.print_host",
       "devices.edit",
       "devices.import",
       "qa.view",
@@ -435,6 +436,7 @@ const RBAC_ROLES = {
       "devices.check_iot",
       "devices.anydesk",
       "devices.print",
+      "devices.print_host",
       "devices.edit",
       "devices.import",
       "qa.view",
@@ -456,6 +458,7 @@ const RBAC_PERMISSION_CATALOG = [
   { key: "devices.check_iot", group: "Thiết bị", label: "Kiểm tra trạng thái IoT online (CMS SaigonIoT)" },
   { key: "devices.anydesk", group: "Thiết bị", label: "Kết nối AnyDesk & dùng mật khẩu mặc định" },
   { key: "devices.print", group: "Thiết bị", label: "In tem mã vạch đơn lẻ & hàng loạt" },
+  { key: "devices.print_host", group: "Thiết bị", label: "Host máy in xưởng & đồng bộ link Cloudflare Tunnel" },
   { key: "devices.edit", group: "Thiết bị", label: "Thêm Box lẻ, sửa AnyDesk/IoT, gán dự án" },
   { key: "devices.import", group: "Thiết bị", label: "Import dự án cũ & Đẩy Google Sheet ngoài" },
   { key: "qa.view", group: "QA & Lương", label: "Xem & xuất báo cáo Thống kê QA tháng" },
@@ -864,7 +867,7 @@ function unlockApplication() {
 
   syncCurrentUserSession();
   refreshAllData();
-  if (hasPermission("settings.manage") || hasPermission("devices.print")) {
+  if (hasPermission("devices.print_host")) {
     autoSyncLocalTunnel();
   }
   if (hasPermission("settings.manage")) {
@@ -1715,7 +1718,7 @@ async function refreshAllData() {
 
   try {
     const canQaView = hasPermission("qa.view");
-    const canFetchTpl = hasAnyPermission(["ota.deploy", "templates.manage", "devices.print", "devices.view"]);
+    const canFetchTpl = hasAnyPermission(["ota.deploy", "templates.manage", "devices.print", "devices.print_host", "devices.view"]);
     const [devRes, tplRes, qaRes] = await Promise.all([
       apiGet({ action: "get_devices" }),
       canFetchTpl ? apiGet({ action: "get_templates" }).catch(() => null) : Promise.resolve(null),
@@ -1773,7 +1776,7 @@ async function refreshAllData() {
 
     const nowStr = new Date().toLocaleTimeString("vi-VN");
     if (lblSync) lblSync.textContent = `Đã đồng bộ: ${nowStr} (${state.devices.length} box)`;
-    if (!state.localTokenSynced && (hasPermission("settings.manage") || hasPermission("devices.print"))) {
+    if (!state.localTokenSynced && hasPermission("devices.print_host")) {
       autoSyncLocalTunnel();
     }
   } catch (err) {
@@ -3914,7 +3917,7 @@ function saveSettings() {
   }
 
   const printUrlInput = document.getElementById("txtPrintServerUrl");
-  if (printUrlInput) {
+  if (printUrlInput && hasPermission("devices.print_host")) {
     state.printServerUrl = printUrlInput.value.trim().replace(/\/+$/, "");
     if (state.printServerUrl) {
       localStorage.setItem("sgl_print_server_url", state.printServerUrl);
@@ -4005,6 +4008,7 @@ function escapeHtml(str) {
 // AUTO-SYNC CLOUDFLARE TUNNEL TỪ MÁY CỤC BỘ LÊN CLOUD / GITHUB PAGES
 // ============================================================================
 async function autoSyncLocalTunnel(retryAttempt = 0) {
+  if (!hasPermission("devices.print_host")) return;
   const sess = getStoredAuthSession();
   if (!sess) return;
 
@@ -4021,8 +4025,8 @@ async function autoSyncLocalTunnel(retryAttempt = 0) {
       if (!infoResp.ok) continue;
       const info = await infoResp.json();
 
-      // 1. Gửi token Admin cho server local lưu vào .sgl_local_token để lần sau bật .bat tự đẩy không cần mở trình duyệt
-      const canManageTunnelToken = hasPermission("templates.manage") || hasPermission("settings.manage");
+      // 1. Gửi token Host máy in cho server local lưu vào .sgl_local_token để lần sau bật .bat tự đẩy không cần mở trình duyệt
+      const canManageTunnelToken = hasPermission("devices.print_host");
       if (canManageTunnelToken) {
         try {
           const tokResp = await fetch(`${baseUrl}/api/sync_admin_token`, {
@@ -4068,6 +4072,96 @@ async function autoSyncLocalTunnel(retryAttempt = 0) {
       return;
     } catch (e) {
       // Thử candidate tiếp theo hoặc bỏ qua im lặng nếu không có server local
+    }
+  }
+}
+
+async function refreshPrinterHostLocalStatus() {
+  const statusEl = document.getElementById("lblModalPrinterLocalStatus");
+  if (!statusEl) return;
+  statusEl.textContent = "Đang kiểm tra localhost:8080...";
+  const baseCandidates = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+    ? [window.location.origin]
+    : ["http://127.0.0.1:8080", "http://localhost:8080"];
+  for (const baseUrl of baseCandidates) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2000);
+      const resp = await fetch(`${baseUrl}/api/tunnel_info`, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const info = await resp.json();
+      const tUrl = String(info.tunnel_url || "").trim();
+      statusEl.textContent = tUrl
+        ? `Đang chạy Tunnel: ${tUrl}`
+        : "Đang chạy máy in cục bộ (chưa có Cloudflare Tunnel)";
+      return;
+    } catch (e) {}
+  }
+  statusEl.textContent = "Không phát hiện server máy in cục bộ trên máy này";
+}
+
+function openPrinterHostModal() {
+  if (!requirePermission("devices.print_host")) return;
+  const input = document.getElementById("txtModalPrinterHostUrl");
+  if (input) input.value = state.printServerUrl || "";
+  openModal("modalPrinterHost");
+  refreshPrinterHostLocalStatus();
+}
+
+async function syncPrinterHostFromLocal() {
+  if (!requirePermission("devices.print_host")) return;
+  state.localTokenSynced = false;
+  await autoSyncLocalTunnel(0);
+  const input = document.getElementById("txtModalPrinterHostUrl");
+  if (input) input.value = state.printServerUrl || "";
+  await refreshPrinterHostLocalStatus();
+  if (state.localTokenSynced || state.printServerUrl) {
+    showToast("✅ Đã kiểm tra & đồng bộ thông tin Host máy in từ máy cục bộ!");
+  } else {
+    showToast("⚠️ Không tìm thấy tool Host máy in (localhost:8080) đang chạy trên máy này.", true);
+  }
+}
+
+async function savePrinterHostUrl(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (!requirePermission("devices.print_host")) return;
+  const input = document.getElementById("txtModalPrinterHostUrl");
+  const cleanUrl = String((input && input.value) || "").trim().replace(/\/+$/, "");
+  if (!cleanUrl || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
+    showToast("⚠️ Vui lòng nhập link máy in hợp lệ (bắt đầu bằng https:// hoặc http://)!", true);
+    return;
+  }
+
+  const submitBtn = document.getElementById("btnSubmitPrinterHost");
+  const origLabel = submitBtn ? submitBtn.textContent : "";
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "⏳ Đang đồng bộ Cloud...";
+  }
+  try {
+    const res = await apiPost({
+      action: "save_template",
+      template_name: "sgl_printer_config",
+      steps_json: JSON.stringify([{ action: "printer_server", params: { url: cleanUrl } }]),
+      description: "Cấu hình máy in nhãn nhiệt AiYin D11S từ xa (Cloudflare Tunnel)"
+    });
+    if (res && res.status === "ok") {
+      state.printServerUrl = cleanUrl;
+      localStorage.setItem("sgl_print_server_url", cleanUrl);
+      const settingsInp = document.getElementById("txtPrintServerUrl");
+      if (settingsInp) settingsInp.value = cleanUrl;
+      showToast("☁️ Đã lưu & đồng bộ Host máy in lên Cloud!");
+      closeModal("modalPrinterHost");
+    } else {
+      showToast(`❌ ${(res && res.message) || "Không thể lưu cấu hình Host máy in"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi đồng bộ Host máy in: ${err.message}`, true);
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = origLabel || "Lưu & Đồng Bộ Lên Cloud";
     }
   }
 }
