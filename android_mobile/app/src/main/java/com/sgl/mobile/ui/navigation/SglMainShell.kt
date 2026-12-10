@@ -15,16 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
@@ -85,6 +79,8 @@ import com.sgl.mobile.ui.detail.BoxDetailScreen
 import com.sgl.mobile.ui.detail.BoxDetailViewModel
 import com.sgl.mobile.ui.lookup.LookupScreen
 import com.sgl.mobile.ui.lookup.LookupViewModel
+import com.sgl.mobile.ui.scanner.ScannerScreen
+import com.sgl.mobile.ui.scanner.ScannerViewModel
 import com.sgl.mobile.ui.theme.LocalSglPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -404,11 +400,28 @@ fun SglMainShell(
                 )
             }
             composable(SglNavDestinations.SCANNER) {
-                ScannerShellPlaceholder(
-                    onClose = { eventBus.send(NavEvent.NavigateBack) },
-                    onManualSearch = {
-                        eventBus.send(NavEvent.OpenLookup(focusSearch = true))
+                val scannerViewModel: ScannerViewModel = viewModel(
+                    factory = appContainer.viewModelFactory()
+                )
+                val scannerUiState by scannerViewModel.uiState.collectAsStateWithLifecycle()
+
+                LaunchedEffect(scannerViewModel, eventBus) {
+                    withContext(Dispatchers.Main.immediate) {
+                        scannerViewModel.events.collect { event ->
+                            eventBus.sendSuspending(event)
+                        }
                     }
+                }
+
+                ScannerScreen(
+                    uiState = scannerUiState,
+                    hapticEvents = scannerViewModel.hapticEvents,
+                    onBarcodeDetected = scannerViewModel::onBarcodeDetected,
+                    onToggleFlash = scannerViewModel::toggleFlash,
+                    onDismissNotFound = scannerViewModel::dismissNotFound,
+                    onRecentScanClick = scannerViewModel::onRecentScanClick,
+                    onManualSearch = scannerViewModel::onManualSearch,
+                    onCloseClick = scannerViewModel::onCloseClick
                 )
             }
             composable(
@@ -636,78 +649,5 @@ private fun BottomTabItem(
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun ScannerShellPlaceholder(
-    onClose: () -> Unit,
-    onManualSearch: () -> Unit
-) {
-    val palette = LocalSglPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Đóng quét tem",
-                    tint = palette.textPrimary
-                )
-            }
-            Text(
-                text = "Quét tem 15x40mm (Task 7)",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.textPrimary
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = palette.surface,
-            border = BorderStroke(1.dp, palette.border),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "CameraX + ML Kit Code 128 sẽ được nối tại đây ở Task 7.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-                Button(
-                    onClick = onManualSearch,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.emerald,
-                        contentColor = palette.ctaText
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Nhập tay trong Tra cứu")
-                }
-            }
-        }
     }
 }

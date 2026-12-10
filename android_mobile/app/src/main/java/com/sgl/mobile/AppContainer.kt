@@ -14,6 +14,7 @@ import com.sgl.mobile.ui.dashboard.DashboardViewModel
 import com.sgl.mobile.ui.detail.BoxDetailViewModel
 import com.sgl.mobile.ui.login.LoginViewModel
 import com.sgl.mobile.ui.lookup.LookupViewModel
+import com.sgl.mobile.ui.scanner.ScannerViewModel
 import okhttp3.OkHttpClient
 import java.io.File
 
@@ -59,6 +60,8 @@ class AppContainer(context: Context) {
 
     fun createLookupViewModel(): LookupViewModel = LookupViewModel(repository)
 
+    fun createScannerViewModel(): ScannerViewModel = ScannerViewModel(repository)
+
     fun createBoxDetailViewModel(mac: String): BoxDetailViewModel = BoxDetailViewModel(mac, repository)
 
     fun viewModelFactory(): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
@@ -67,6 +70,7 @@ class AppContainer(context: Context) {
             modelClass.isAssignableFrom(LoginViewModel::class.java) -> createLoginViewModel() as T
             modelClass.isAssignableFrom(DashboardViewModel::class.java) -> createDashboardViewModel() as T
             modelClass.isAssignableFrom(LookupViewModel::class.java) -> createLookupViewModel() as T
+            modelClass.isAssignableFrom(ScannerViewModel::class.java) -> createScannerViewModel() as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }

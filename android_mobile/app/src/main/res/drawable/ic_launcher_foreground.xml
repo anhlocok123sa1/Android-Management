@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- SGL wave scaled inside the 66dp central safe zone of the 108dp adaptive canvas -->
+    <group
+        android:scaleX="2.5"
+        android:scaleY="2.5"
+        android:translateX="24"
+        android:translateY="24">
+        <path
+            android:pathData="M4.9,19.1 C1,15.2 1,8.8 4.9,4.9 M7.8,16.2 c-2.3,-2.3 -2.3,-6.1 0,-8.5 M19.1,4.9 c3.9,3.9 3.9,10.2 0,14.1 M16.2,7.8 c2.3,2.3 2.3,6.1 0,8.5"
+            android:strokeWidth="2"
+            android:strokeColor="#10B981"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="#10B981"
+            android:pathData="M12,9.8 A2.2,2.2 0 1,0 12,14.2 A2.2,2.2 0 1,0 12,9.8 Z" />
+    </group>
+</vector>
