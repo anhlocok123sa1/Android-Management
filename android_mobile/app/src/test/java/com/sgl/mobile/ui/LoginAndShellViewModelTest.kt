@@ -18,6 +18,10 @@ import com.sgl.mobile.domain.CmsIotTone
 import com.sgl.mobile.domain.SglUser
 import com.sgl.mobile.ui.login.LoginViewModel
 import com.sgl.mobile.ui.navigation.NavEvent
+import com.sgl.mobile.ui.navigation.SglNavDestinations
+import com.sgl.mobile.ui.navigation.SglShellEventBus
+import com.sgl.mobile.ui.navigation.executeConfirmedLogout
+import com.sgl.mobile.ui.navigation.resolveOpenLookupPlan
 import com.sgl.mobile.ui.theme.SglDarkPalette
 import com.sgl.mobile.ui.theme.SglLightPalette
 import com.sgl.mobile.ui.theme.SglMonoTextStyle
@@ -30,6 +34,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -266,6 +271,95 @@ class LoginAndShellViewModelTest {
         assertEquals(Color(0xFFFFFFFF), SglLightPalette.ctaText)
 
         assertEquals("tnum", SglMonoTextStyle.fontFeatureSettings)
+    }
+
+    @Test
+    fun shellLogout_keepsDialogBusyUntilLogoutFinishesAndIgnoresDuplicateConfirm() = runTest(testDispatcher) {
+        val logoutGate = CompletableDeferred<Unit>()
+        var logoutCalls = 0
+        var showLogoutDialog = true
+        var isLoggingOut = false
+        val bus = SglShellEventBus()
+        val emitted = mutableListOf<NavEvent>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            bus.events.toList(emitted)
+        }
+
+        val firstAttempt = launch(testDispatcher) {
+            executeConfirmedLogout(
+                isAlreadyLoggingOut = isLoggingOut,
+                onStart = { isLoggingOut = true },
+                performLogout = {
+                    logoutCalls += 1
+                    logoutGate.await()
+                },
+                onCompleted = {
+                    showLogoutDialog = false
+                    bus.sendSuspending(NavEvent.ReturnToLogin)
+                },
+                onFinally = { isLoggingOut = false }
+            )
+        }
+        runCurrent()
+
+        assertTrue(isLoggingOut)
+        assertTrue(showLogoutDialog)
+        assertEquals(1, logoutCalls)
+        assertTrue(emitted.isEmpty())
+
+        val secondAccepted = executeConfirmedLogout(
+            isAlreadyLoggingOut = isLoggingOut,
+            onStart = { isLoggingOut = true },
+            performLogout = { logoutCalls += 1 },
+            onCompleted = {
+                showLogoutDialog = false
+                bus.sendSuspending(NavEvent.ReturnToLogin)
+            },
+            onFinally = { isLoggingOut = false }
+        )
+        assertFalse(secondAccepted)
+        assertEquals(1, logoutCalls)
+
+        logoutGate.complete(Unit)
+        firstAttempt.join()
+        advanceUntilIdle()
+
+        assertFalse(isLoggingOut)
+        assertFalse(showLogoutDialog)
+        assertEquals(listOf(NavEvent.ReturnToLogin), emitted)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun shellEventBus_openLookupFromScannerPlansScannerPopViaChannel() = runTest(testDispatcher) {
+        val bus = SglShellEventBus()
+        val emitted = mutableListOf<NavEvent>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            bus.events.toList(emitted)
+        }
+
+        assertTrue(bus.send(NavEvent.OpenLookup(focusSearch = true)))
+        advanceUntilIdle()
+
+        assertEquals(1, emitted.size)
+        val lookupEvent = emitted.single() as NavEvent.OpenLookup
+        val fromScanner = resolveOpenLookupPlan(
+            currentRoute = SglNavDestinations.SCANNER,
+            currentRequestId = 0L,
+            event = lookupEvent
+        )
+        assertTrue(fromScanner.popScannerFirst)
+        assertEquals(1L, fromScanner.nextLookupPreset?.requestId)
+        assertTrue(fromScanner.nextLookupPreset?.focusSearch == true)
+
+        val fromDashboard = resolveOpenLookupPlan(
+            currentRoute = SglNavDestinations.DASHBOARD,
+            currentRequestId = 1L,
+            event = lookupEvent
+        )
+        assertFalse(fromDashboard.popScannerFirst)
+        assertEquals(2L, fromDashboard.nextLookupPreset?.requestId)
+        collectJob.cancel()
     }
 
     private fun createViewModel(fakeApi: FakeSglRemoteApi): LoginViewModel =

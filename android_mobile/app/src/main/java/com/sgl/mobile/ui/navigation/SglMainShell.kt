@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +59,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -83,6 +86,9 @@ import com.sgl.mobile.domain.DeviceStatus
 import com.sgl.mobile.ui.theme.LocalSglPalette
 import com.sgl.mobile.ui.theme.SglMonoTextStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -94,6 +100,55 @@ data class LookupNavPreset(
     val initialQuery: String = "",
     val focusSearch: Boolean = false
 )
+
+internal data class ShellOpenLookupPlan(
+    val popScannerFirst: Boolean,
+    val nextLookupPreset: LookupNavPreset? = null
+)
+
+internal class SglShellEventBus {
+    private val channel = Channel<NavEvent>(Channel.BUFFERED)
+    val events: Flow<NavEvent> = channel.receiveAsFlow()
+
+    fun send(event: NavEvent): Boolean = channel.trySend(event).isSuccess
+
+    suspend fun sendSuspending(event: NavEvent) {
+        channel.send(event)
+    }
+}
+
+internal fun resolveOpenLookupPlan(
+    currentRoute: String?,
+    currentRequestId: Long,
+    event: NavEvent.OpenLookup
+): ShellOpenLookupPlan = ShellOpenLookupPlan(
+    popScannerFirst = currentRoute == SglNavDestinations.SCANNER,
+    nextLookupPreset = LookupNavPreset(
+        requestId = currentRequestId + 1L,
+        status = event.status,
+        project = event.project,
+        initialQuery = event.initialQuery,
+        focusSearch = event.focusSearch
+    )
+)
+
+internal suspend fun executeConfirmedLogout(
+    isAlreadyLoggingOut: Boolean,
+    onStart: () -> Unit,
+    performLogout: suspend () -> Unit,
+    onCompleted: suspend () -> Unit,
+    onFinally: () -> Unit
+): Boolean {
+    if (isAlreadyLoggingOut) return false
+    onStart()
+    try {
+        performLogout()
+        onCompleted()
+    } finally {
+        onFinally()
+    }
+    return true
+}
 
 @Composable
 fun SglMainShell(
@@ -110,63 +165,72 @@ fun SglMainShell(
     val session by appContainer.repository.currentSession.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val latestOnReturnToLogin by rememberUpdatedState(onReturnToLogin)
+    val eventBus = remember { SglShellEventBus() }
 
     var presetCounter by remember { mutableLongStateOf(0L) }
     var lookupPreset by remember { mutableStateOf<LookupNavPreset?>(null) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var isLoggingOut by remember { mutableStateOf(false) }
 
     LaunchedEffect(appContainer.repository) {
         withContext(Dispatchers.Main.immediate) {
             appContainer.repository.unauthorizedEvents.collect { message ->
-                onReturnToLogin(message)
+                latestOnReturnToLogin(message)
             }
         }
     }
 
-    val dispatchNavEvent: (NavEvent) -> Unit = remember(navController, onReturnToLogin) {
-        { event ->
-            when (event) {
-                NavEvent.OpenDashboard -> {
-                    navController.navigate(SglNavDestinations.DASHBOARD) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
+    LaunchedEffect(navController, eventBus) {
+        withContext(Dispatchers.Main.immediate) {
+            eventBus.events.collect { event ->
+                when (event) {
+                    NavEvent.OpenDashboard -> {
+                        navController.navigate(SglNavDestinations.DASHBOARD) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
                         }
-                        launchSingleTop = true
-                        restoreState = true
                     }
-                }
-                NavEvent.OpenScanner -> {
-                    navController.navigate(SglNavDestinations.SCANNER) {
-                        launchSingleTop = true
-                    }
-                }
-                is NavEvent.OpenLookup -> {
-                    presetCounter += 1L
-                    lookupPreset = LookupNavPreset(
-                        requestId = presetCounter,
-                        status = event.status,
-                        project = event.project,
-                        initialQuery = event.initialQuery,
-                        focusSearch = event.focusSearch
-                    )
-                    navController.navigate(SglNavDestinations.LOOKUP) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
+                    NavEvent.OpenScanner -> {
+                        navController.navigate(SglNavDestinations.SCANNER) {
+                            launchSingleTop = true
                         }
-                        launchSingleTop = true
-                        restoreState = true
                     }
-                }
-                is NavEvent.OpenBoxDetail -> {
-                    navController.navigate(SglNavDestinations.boxDetail(event.mac)) {
-                        launchSingleTop = true
+                    is NavEvent.OpenLookup -> {
+                        val plan = resolveOpenLookupPlan(
+                            currentRoute = navController.currentDestination?.route,
+                            currentRequestId = presetCounter,
+                            event = event
+                        )
+                        if (plan.popScannerFirst) {
+                            navController.popBackStack()
+                        }
+                        plan.nextLookupPreset?.let { nextPreset ->
+                            presetCounter = nextPreset.requestId
+                            lookupPreset = nextPreset
+                        }
+                        navController.navigate(SglNavDestinations.LOOKUP) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
-                }
-                NavEvent.NavigateBack -> {
-                    navController.popBackStack()
-                }
-                NavEvent.ReturnToLogin -> {
-                    onReturnToLogin(null)
+                    is NavEvent.OpenBoxDetail -> {
+                        navController.navigate(SglNavDestinations.boxDetail(event.mac)) {
+                            launchSingleTop = true
+                        }
+                    }
+                    NavEvent.NavigateBack -> {
+                        navController.popBackStack()
+                    }
+                    NavEvent.ReturnToLogin -> {
+                        latestOnReturnToLogin(null)
+                    }
                 }
             }
         }
@@ -184,9 +248,9 @@ fun SglMainShell(
             if (showBottomBar) {
                 LayoutABottomNavigationBar(
                     currentRoute = currentRoute,
-                    onSelectDashboard = { dispatchNavEvent(NavEvent.OpenDashboard) },
-                    onOpenScanner = { dispatchNavEvent(NavEvent.OpenScanner) },
-                    onSelectLookup = { dispatchNavEvent(NavEvent.OpenLookup()) }
+                    onSelectDashboard = { eventBus.send(NavEvent.OpenDashboard) },
+                    onOpenScanner = { eventBus.send(NavEvent.OpenScanner) },
+                    onSelectLookup = { eventBus.send(NavEvent.OpenLookup()) }
                 )
             }
         }
@@ -203,27 +267,28 @@ fun SglMainShell(
                     session = session,
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = onToggleTheme,
-                    onRequestLogout = { showLogoutDialog = true },
-                    onOpenLookup = { status ->
-                        dispatchNavEvent(NavEvent.OpenLookup(status = status))
+                    onRequestLogout = {
+                        if (!isLoggingOut) showLogoutDialog = true
                     },
-                    onOpenScanner = { dispatchNavEvent(NavEvent.OpenScanner) }
+                    onOpenLookup = { status ->
+                        eventBus.send(NavEvent.OpenLookup(status = status))
+                    },
+                    onOpenScanner = { eventBus.send(NavEvent.OpenScanner) }
                 )
             }
             composable(SglNavDestinations.LOOKUP) {
                 LookupShellPlaceholder(
                     preset = lookupPreset,
                     onOpenBoxDetail = { mac ->
-                        dispatchNavEvent(NavEvent.OpenBoxDetail(mac))
+                        eventBus.send(NavEvent.OpenBoxDetail(mac))
                     }
                 )
             }
             composable(SglNavDestinations.SCANNER) {
                 ScannerShellPlaceholder(
-                    onClose = { dispatchNavEvent(NavEvent.NavigateBack) },
+                    onClose = { eventBus.send(NavEvent.NavigateBack) },
                     onManualSearch = {
-                        navController.popBackStack()
-                        dispatchNavEvent(NavEvent.OpenLookup(focusSearch = true))
+                        eventBus.send(NavEvent.OpenLookup(focusSearch = true))
                     }
                 )
             }
@@ -236,7 +301,7 @@ fun SglMainShell(
                 val mac = entry.arguments?.getString(SglNavDestinations.ARG_MAC).orEmpty()
                 BoxDetailShellPlaceholder(
                     mac = mac,
-                    onNavigateBack = { dispatchNavEvent(NavEvent.NavigateBack) }
+                    onNavigateBack = { eventBus.send(NavEvent.NavigateBack) }
                 )
             }
         }
@@ -244,7 +309,13 @@ fun SglMainShell(
 
     if (showLogoutDialog) {
         AlertDialog(
-            onDismissRequest = { showLogoutDialog = false },
+            onDismissRequest = {
+                if (!isLoggingOut) showLogoutDialog = false
+            },
+            properties = DialogProperties(
+                dismissOnBackPress = !isLoggingOut,
+                dismissOnClickOutside = !isLoggingOut
+            ),
             containerColor = palette.surface,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
@@ -263,27 +334,54 @@ fun SglMainShell(
             confirmButton = {
                 Button(
                     onClick = {
-                        showLogoutDialog = false
-                        coroutineScope.launch {
-                            appContainer.repository.logout()
-                            dispatchNavEvent(NavEvent.ReturnToLogin)
+                        if (isLoggingOut) return@Button
+                        coroutineScope.launch(Dispatchers.Main.immediate) {
+                            executeConfirmedLogout(
+                                isAlreadyLoggingOut = isLoggingOut,
+                                onStart = { isLoggingOut = true },
+                                performLogout = { appContainer.repository.logout() },
+                                onCompleted = {
+                                    showLogoutDialog = false
+                                    eventBus.sendSuspending(NavEvent.ReturnToLogin)
+                                },
+                                onFinally = { isLoggingOut = false }
+                            )
                         }
                     },
+                    enabled = !isLoggingOut,
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.red,
-                        contentColor = palette.ctaText
+                        contentColor = palette.ctaText,
+                        disabledContainerColor = palette.red.copy(alpha = 0.55f),
+                        disabledContentColor = palette.ctaText.copy(alpha = 0.85f)
                     )
                 ) {
-                    Text("Đăng xuất")
+                    if (isLoggingOut) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.ctaText
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Đang đăng xuất...", maxLines = 1)
+                    } else {
+                        Text("Đăng xuất", maxLines = 1)
+                    }
                 }
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showLogoutDialog = false },
+                    onClick = {
+                        if (!isLoggingOut) showLogoutDialog = false
+                    },
+                    enabled = !isLoggingOut,
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Hủy", color = palette.textPrimary)
+                    Text(
+                        text = "Hủy",
+                        color = if (isLoggingOut) palette.textMuted else palette.textPrimary
+                    )
                 }
             }
         )
