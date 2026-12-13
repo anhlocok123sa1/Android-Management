@@ -111,6 +111,9 @@ let state = {
   devices: [],
   qaLogs: [],
   qaLogsLoaded: false,
+  qaLogsLoadedMonths: new Set(),
+  qaLogsLoadingMonths: new Set(),
+  qaLogsAllLoaded: false,
   templates: [],
   tasks: [],
   selectedMacs: new Set(),
@@ -1107,6 +1110,13 @@ function handleLogout(customMsg) {
   state.localTokenSynced = false;
   state.qaLogs = [];
   state.qaLogsLoaded = false;
+  if (state.qaLogsLoadedMonths && typeof state.qaLogsLoadedMonths.clear === "function") {
+    state.qaLogsLoadedMonths.clear();
+  }
+  if (state.qaLogsLoadingMonths && typeof state.qaLogsLoadingMonths.clear === "function") {
+    state.qaLogsLoadingMonths.clear();
+  }
+  state.qaLogsAllLoaded = false;
   for (const tbId of ["deviceTableBody", "tasksTableBody", "usersTableBody", "auditLogsTableBody"]) {
     const tbEl = document.getElementById(tbId);
     if (tbEl) tbEl.innerHTML = "";
@@ -1717,12 +1727,16 @@ async function refreshAllData() {
   if (lblSync) lblSync.textContent = "⏳ Đang đồng bộ...";
 
   try {
+    const useSb = isUsingSupabaseBackend();
+    const curQaMonth = getCurrentVietnamMonth();
     const canQaView = hasPermission("qa.view");
     const canFetchTpl = hasAnyPermission(["ota.deploy", "templates.manage", "devices.print", "devices.print_host", "devices.view"]);
     const [devRes, tplRes, qaRes] = await Promise.all([
       apiGet({ action: "get_devices" }),
       canFetchTpl ? apiGet({ action: "get_templates" }).catch(() => null) : Promise.resolve(null),
-      canQaView ? apiGet({ action: "get_qa_logs" }).catch(() => null) : Promise.resolve(null)
+      canQaView
+        ? apiGet(useSb ? { action: "get_qa_logs", month: curQaMonth } : { action: "get_qa_logs" }).catch(() => null)
+        : Promise.resolve(null)
     ]);
 
     // Bỏ qua phản hồi cũ nếu trong lúc chờ đã có thao tác thêm/sửa Box hoặc lần đồng bộ mới hơn
@@ -1731,7 +1745,18 @@ async function refreshAllData() {
     }
 
     if (qaRes && qaRes.status === "ok" && Array.isArray(qaRes.logs)) {
-      state.qaLogs = qaRes.logs;
+      if (useSb) {
+        const otherMonthsLogs = (state.qaLogs || []).filter(l => {
+          const m = String((l && (l.qa_month || (l.qa_date ? String(l.qa_date).slice(0, 7) : ""))) || "");
+          return m && m !== curQaMonth;
+        });
+        state.qaLogs = qaRes.logs.concat(otherMonthsLogs);
+        if (state.qaLogsLoadedMonths) state.qaLogsLoadedMonths.add(curQaMonth);
+        state.qaLogsAllLoaded = false;
+      } else {
+        state.qaLogs = qaRes.logs;
+        state.qaLogsAllLoaded = true;
+      }
       state.qaLogsLoaded = true;
     }
 
@@ -5153,10 +5178,53 @@ function shiftQaStatsMonth(delta) {
   renderQaStatsModal();
 }
 
+async function ensureQaLogsMonthLoaded(monthKey) {
+  if (!isUsingSupabaseBackend() || !hasPermission("qa.view") || state.qaLogsAllLoaded) return;
+  if (!/^\d{4}-\d{2}$/.test(String(monthKey || ""))) return;
+  if (!state.qaLogsLoadedMonths) state.qaLogsLoadedMonths = new Set();
+  if (!state.qaLogsLoadingMonths) state.qaLogsLoadingMonths = new Set();
+  if (state.qaLogsLoadedMonths.has(monthKey) || state.qaLogsLoadingMonths.has(monthKey)) return;
+
+  state.qaLogsLoadingMonths.add(monthKey);
+  try {
+    const res = await apiGet({ action: "get_qa_logs", month: monthKey });
+    if (res && res.status === "ok" && Array.isArray(res.logs)) {
+      const merged = (state.qaLogs || []).filter(l => {
+        const m = String((l && (l.qa_month || (l.qa_date ? String(l.qa_date).slice(0, 7) : ""))) || "");
+        return m !== monthKey;
+      });
+      const seenIds = new Set(merged.map(l => l && l.log_id).filter(Boolean));
+      res.logs.forEach(l => {
+        if (!l) return;
+        if (!l.log_id || !seenIds.has(l.log_id)) {
+          if (l.log_id) seenIds.add(l.log_id);
+          merged.push(l);
+        }
+      });
+      state.qaLogs = merged;
+      state.qaLogsLoaded = true;
+      state.qaLogsLoadedMonths.add(monthKey);
+    }
+  } catch (err) {
+    console.warn("ensureQaLogsMonthLoaded warning:", err);
+  } finally {
+    state.qaLogsLoadingMonths.delete(monthKey);
+    const modal = document.getElementById("modalQaStats");
+    if (modal && modal.classList.contains("open")) {
+      renderQaStatsModal();
+    }
+  }
+}
+
 function renderQaStatsModal() {
   const inp = document.getElementById("inpQaStatsMonth");
   const monthKey = (inp && /^\d{4}-\d{2}$/.test(inp.value)) ? inp.value : getCurrentVietnamMonth();
   if (inp && inp.value !== monthKey) inp.value = monthKey;
+
+  if (isUsingSupabaseBackend() && !state.qaLogsAllLoaded && state.qaLogsLoadedMonths && state.qaLogsLoadedMonths.size > 0 && !state.qaLogsLoadedMonths.has(monthKey)) {
+    ensureQaLogsMonthLoaded(monthKey);
+  }
+  const isMonthLoading = Boolean(state.qaLogsLoadingMonths && state.qaLogsLoadingMonths.has(monthKey));
 
   const stats = computeMonthlyQaStats(state.devices, monthKey);
   const elTotal = document.getElementById("qaStatTotal");
@@ -5176,10 +5244,13 @@ function renderQaStatsModal() {
   const tbody = document.getElementById("qaStatsProjectBody");
   if (tbody) {
     if (stats.projects.length === 0) {
+      const emptyMsg = isMonthLoading
+        ? `⏳ Đang tải dữ liệu QA tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>...`
+        : `Chưa có lượt QA nào được ghi nhận trong tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>.`;
       tbody.innerHTML = `
         <tr>
           <td colspan="5" style="text-align:center; padding:22px; color:var(--text-secondary);">
-            Chưa có lượt QA nào được ghi nhận trong tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>.
+            ${emptyMsg}
           </td>
         </tr>
       `;
@@ -5223,10 +5294,13 @@ function renderQaStatsModal() {
   const logsTbody = document.getElementById("qaLogsTableBody");
   if (logsTbody) {
     if (stats.matchedLogs.length === 0) {
+      const emptyLogsMsg = isMonthLoading
+        ? `⏳ Đang tải nhật ký QA tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>...`
+        : `Chưa có lượt QA nào trong tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>.`;
       logsTbody.innerHTML = `
         <tr>
           <td colspan="8" style="text-align:center; padding:22px; color:var(--text-secondary);">
-            Chưa có lượt QA nào trong tháng <b>${escapeHtml(formatMonthVi(monthKey))}</b>.
+            ${emptyLogsMsg}
           </td>
         </tr>
       `;
