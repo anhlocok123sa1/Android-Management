@@ -30,6 +30,7 @@ CREATE INDEX IF NOT EXISTS idx_devices_project ON public.devices (project);
 CREATE INDEX IF NOT EXISTS idx_devices_iot_id  ON public.devices (iot_id);
 CREATE INDEX IF NOT EXISTS idx_devices_qa_date ON public.devices (qa_date);
 CREATE INDEX IF NOT EXISTS idx_devices_updated_at ON public.devices (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_devices_created_at ON public.devices (created_at ASC);
 
 CREATE TABLE IF NOT EXISTS public.qa_logs (
   log_id      TEXT PRIMARY KEY,
@@ -51,6 +52,7 @@ CREATE INDEX IF NOT EXISTS idx_qa_logs_month   ON public.qa_logs (qa_month);
 CREATE INDEX IF NOT EXISTS idx_qa_logs_anydesk ON public.qa_logs (anydesk_id);
 CREATE INDEX IF NOT EXISTS idx_qa_logs_mac     ON public.qa_logs (mac);
 CREATE INDEX IF NOT EXISTS idx_qa_logs_project ON public.qa_logs (project);
+CREATE INDEX IF NOT EXISTS idx_qa_logs_month_date_ts ON public.qa_logs (qa_month, qa_date DESC, "timestamp" DESC);
 
 CREATE TABLE IF NOT EXISTS public.tasks (
   task_id       TEXT PRIMARY KEY,
@@ -63,7 +65,8 @@ CREATE TABLE IF NOT EXISTS public.tasks (
   result        TEXT NOT NULL DEFAULT ''
 );
 
-CREATE INDEX IF NOT EXISTS idx_tasks_target_mac_status ON public.tasks (target_mac, status);
+DROP INDEX IF EXISTS public.idx_tasks_target_mac_status;
+CREATE INDEX IF NOT EXISTS idx_tasks_pending_mac_created ON public.tasks (target_mac, created_at ASC) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_tasks_created_at        ON public.tasks (created_at DESC);
 
 CREATE TABLE IF NOT EXISTS public.templates (
@@ -86,7 +89,8 @@ CREATE TABLE IF NOT EXISTS public.heartbeats (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_heartbeats_mac_created ON public.heartbeats (mac, created_at DESC);
+DROP INDEX IF EXISTS public.idx_heartbeats_mac_created;
+CREATE INDEX IF NOT EXISTS idx_heartbeats_created_at_brin ON public.heartbeats USING BRIN (created_at);
 
 CREATE TABLE IF NOT EXISTS public.app_settings (
   key        TEXT PRIMARY KEY,
@@ -136,7 +140,7 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON public.audit_logs (created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_logs_actor   ON public.audit_logs (actor_username);
+DROP INDEX IF EXISTS public.idx_audit_logs_actor;
 
 INSERT INTO public.app_users (username, full_name, password_hash, role, is_active, created_by)
 VALUES ('admin', 'Quản trị viên', '', 'super_admin', TRUE, 'system')
@@ -299,28 +303,35 @@ CREATE OR REPLACE FUNCTION public.sgl_effective_permissions(
   p_revoked JSONB DEFAULT '[]'::JSONB
 )
 RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
-  WITH base AS (
-    SELECT unnest(public.sgl_role_permissions(p_role)) AS perm
-  ),
-  extra AS (
-    SELECT jsonb_array_elements_text(
-      CASE WHEN p_extra IS NOT NULL AND jsonb_typeof(p_extra) = 'array' THEN p_extra ELSE '[]'::JSONB END
-    ) AS perm
-  ),
-  revoked AS (
-    SELECT jsonb_array_elements_text(
-      CASE WHEN p_revoked IS NOT NULL AND jsonb_typeof(p_revoked) = 'array' THEN p_revoked ELSE '[]'::JSONB END
-    ) AS perm
-  ),
-  combined AS (
-    SELECT perm FROM base
-    UNION
-    SELECT perm FROM extra
-  )
-  SELECT coalesce(array_agg(c.perm ORDER BY c.perm), ARRAY[]::TEXT[])
-  FROM combined c
-  WHERE c.perm = ANY(public.sgl_all_permissions())
-    AND c.perm NOT IN (SELECT r.perm FROM revoked r);
+  SELECT CASE
+    WHEN (p_extra IS NULL OR jsonb_typeof(p_extra) <> 'array' OR jsonb_array_length(p_extra) = 0)
+     AND (p_revoked IS NULL OR jsonb_typeof(p_revoked) <> 'array' OR jsonb_array_length(p_revoked) = 0)
+    THEN public.sgl_role_permissions(p_role)
+    ELSE (
+      WITH base AS (
+        SELECT unnest(public.sgl_role_permissions(p_role)) AS perm
+      ),
+      extra AS (
+        SELECT jsonb_array_elements_text(
+          CASE WHEN p_extra IS NOT NULL AND jsonb_typeof(p_extra) = 'array' THEN p_extra ELSE '[]'::JSONB END
+        ) AS perm
+      ),
+      revoked AS (
+        SELECT jsonb_array_elements_text(
+          CASE WHEN p_revoked IS NOT NULL AND jsonb_typeof(p_revoked) = 'array' THEN p_revoked ELSE '[]'::JSONB END
+        ) AS perm
+      ),
+      combined AS (
+        SELECT perm FROM base
+        UNION
+        SELECT perm FROM extra
+      )
+      SELECT coalesce(array_agg(c.perm ORDER BY c.perm), ARRAY[]::TEXT[])
+      FROM combined c
+      WHERE c.perm = ANY(public.sgl_all_permissions())
+        AND c.perm NOT IN (SELECT r.perm FROM revoked r)
+    )
+  END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.sgl_project_allowed(p_allowed JSONB, p_project TEXT)
@@ -737,26 +748,66 @@ BEGIN
 
   IF v_is_new THEN
     INSERT INTO public.devices(mac, anydesk_id, project, software, mac_ics, iot_id, imei_sim, status, last_seen, app_version, storage_mb, task_id, notes, qa_date, updated_at)
-    VALUES (v_target.mac, v_target.anydesk_id, v_target.project, v_target.software, v_target.mac_ics, v_target.iot_id, v_target.imei_sim, v_target.status, v_target.last_seen, v_target.app_version, v_target.storage_mb, v_target.task_id, v_target.notes, v_target.qa_date, now());
+    VALUES (v_target.mac, v_target.anydesk_id, v_target.project, v_target.software, v_target.mac_ics, v_target.iot_id, v_target.imei_sim, v_target.status, v_target.last_seen, v_target.app_version, v_target.storage_mb, v_target.task_id, v_target.notes, v_target.qa_date, now())
+    ON CONFLICT (mac) DO UPDATE SET
+      anydesk_id = CASE WHEN EXCLUDED.anydesk_id <> '' THEN EXCLUDED.anydesk_id ELSE public.devices.anydesk_id END,
+      project = CASE WHEN EXCLUDED.project NOT IN ('', 'Kho thiết bị') THEN EXCLUDED.project ELSE coalesce(nullif(public.devices.project, ''), EXCLUDED.project) END,
+      software = CASE WHEN EXCLUDED.software NOT IN ('', 'Chưa đồng bộ') THEN EXCLUDED.software ELSE coalesce(nullif(public.devices.software, ''), EXCLUDED.software) END,
+      mac_ics = CASE WHEN EXCLUDED.mac_ics <> '' THEN EXCLUDED.mac_ics ELSE public.devices.mac_ics END,
+      iot_id = CASE WHEN EXCLUDED.iot_id <> '' THEN EXCLUDED.iot_id ELSE public.devices.iot_id END,
+      imei_sim = CASE WHEN EXCLUDED.imei_sim <> '' THEN EXCLUDED.imei_sim ELSE public.devices.imei_sim END,
+      status = CASE
+        WHEN EXCLUDED.status <> '' AND NOT (EXCLUDED.status = 'offline' AND public.devices.status = 'online' AND public.sgl_is_placeholder_mac(EXCLUDED.mac))
+        THEN EXCLUDED.status ELSE public.devices.status END,
+      last_seen = CASE WHEN EXCLUDED.last_seen <> '' THEN EXCLUDED.last_seen ELSE public.devices.last_seen END,
+      app_version = CASE WHEN EXCLUDED.app_version <> '' THEN EXCLUDED.app_version ELSE public.devices.app_version END,
+      storage_mb = CASE WHEN EXCLUDED.storage_mb <> '' THEN EXCLUDED.storage_mb ELSE public.devices.storage_mb END,
+      task_id = CASE WHEN EXCLUDED.task_id <> '' THEN EXCLUDED.task_id ELSE public.devices.task_id END,
+      notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE public.devices.notes END,
+      qa_date = CASE WHEN public.devices.qa_date <> '' THEN public.devices.qa_date ELSE EXCLUDED.qa_date END,
+      updated_at = now();
   ELSE
-    UPDATE public.devices
-    SET mac = v_target.mac,
-        anydesk_id = v_target.anydesk_id,
-        project = v_target.project,
-        software = v_target.software,
-        mac_ics = v_target.mac_ics,
-        iot_id = v_target.iot_id,
-        imei_sim = v_target.imei_sim,
-        status = v_target.status,
-        last_seen = v_target.last_seen,
-        app_version = v_target.app_version,
-        storage_mb = v_target.storage_mb,
-        task_id = v_target.task_id,
-        notes = v_target.notes,
-        qa_date = v_target.qa_date,
-        created_at = CASE WHEN v_bump_order THEN clock_timestamp() ELSE created_at END,
-        updated_at = now()
-    WHERE mac = v_old_pk;
+    BEGIN
+      UPDATE public.devices
+      SET mac = v_target.mac,
+          anydesk_id = v_target.anydesk_id,
+          project = v_target.project,
+          software = v_target.software,
+          mac_ics = v_target.mac_ics,
+          iot_id = v_target.iot_id,
+          imei_sim = v_target.imei_sim,
+          status = v_target.status,
+          last_seen = v_target.last_seen,
+          app_version = v_target.app_version,
+          storage_mb = v_target.storage_mb,
+          task_id = v_target.task_id,
+          notes = v_target.notes,
+          qa_date = v_target.qa_date,
+          created_at = CASE WHEN v_bump_order THEN clock_timestamp() ELSE created_at END,
+          updated_at = now()
+      WHERE mac = v_old_pk;
+    EXCEPTION WHEN unique_violation THEN
+      IF v_target.mac <> v_old_pk THEN
+        DELETE FROM public.devices WHERE mac = v_old_pk;
+        UPDATE public.devices
+        SET anydesk_id = CASE WHEN v_target.anydesk_id <> '' THEN v_target.anydesk_id ELSE anydesk_id END,
+            project = CASE WHEN v_target.project NOT IN ('', 'Kho thiết bị') THEN v_target.project ELSE project END,
+            software = CASE WHEN v_target.software NOT IN ('', 'Chưa đồng bộ') THEN v_target.software ELSE software END,
+            mac_ics = CASE WHEN v_target.mac_ics <> '' THEN v_target.mac_ics ELSE mac_ics END,
+            iot_id = CASE WHEN v_target.iot_id <> '' THEN v_target.iot_id ELSE iot_id END,
+            imei_sim = CASE WHEN v_target.imei_sim <> '' THEN v_target.imei_sim ELSE imei_sim END,
+            status = CASE WHEN v_target.status <> '' THEN v_target.status ELSE status END,
+            last_seen = CASE WHEN v_target.last_seen <> '' THEN v_target.last_seen ELSE last_seen END,
+            app_version = CASE WHEN v_target.app_version <> '' THEN v_target.app_version ELSE app_version END,
+            storage_mb = CASE WHEN v_target.storage_mb <> '' THEN v_target.storage_mb ELSE storage_mb END,
+            task_id = CASE WHEN v_target.task_id <> '' THEN v_target.task_id ELSE task_id END,
+            notes = CASE WHEN v_target.notes <> '' THEN v_target.notes ELSE notes END,
+            qa_date = CASE WHEN qa_date <> '' THEN qa_date ELSE v_target.qa_date END,
+            created_at = CASE WHEN v_bump_order THEN clock_timestamp() ELSE created_at END,
+            updated_at = now()
+        WHERE mac = v_target.mac;
+      END IF;
+    END;
   END IF;
 
   RETURN jsonb_build_object(
@@ -850,6 +901,11 @@ DECLARE
   v_filter_act TEXT;
   v_is_printer_cfg BOOLEAN := FALSE;
   v_steps_json JSONB;
+  v_has_proj_filter BOOLEAN := FALSE;
+  v_online_cutoff TEXT := to_char((now() - interval '12 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  v_hb_items JSONB;
+  v_ret_days INTEGER;
+  v_batch_lim INTEGER;
 BEGIN
   IF v_action = '' THEN
     RETURN jsonb_build_object(
@@ -960,25 +1016,7 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok', 'v2_bound', true);
   END IF;
 
-  -- GIAI MA PHIEN / NGUOI DUNG HIEN TAI
-  v_actor := public.sgl_resolve_actor(payload);
-  v_is_authed := coalesce((v_actor->>'authenticated')::BOOLEAN, FALSE);
-  v_actor_user := coalesce(v_actor->>'username', '');
-  v_allowed_projs := coalesce(v_actor->'allowed_projects', '[]'::JSONB);
-
-  -- LOGOUT
-  IF v_action = 'logout' THEN
-    v_raw_tok := coalesce(nullif(trim(coalesce(payload->>'session_token', '')), ''), trim(coalesce(payload->>'auth_token', '')));
-    IF v_raw_tok LIKE 'sgl_sess_%' THEN
-      DELETE FROM public.app_sessions WHERE token_hash = public.sgl_sha256_hex(v_raw_tok || ':SGL_SESSION_PEPPER_2026');
-    END IF;
-    IF v_is_authed THEN
-      PERFORM public.sgl_write_audit(v_actor, 'logout', v_actor_user, '{}'::JSONB);
-    END IF;
-    RETURN jsonb_build_object('status', 'ok', 'logged_out', true);
-  END IF;
-
-  -- HEARTBEAT (ANDROID BOX AGENT — KHONG CAN DANG NHAP USER)
+  -- HEARTBEAT (ANDROID BOX AGENT — KHONG CAN DANG NHAP USER, CHAY TRUOC RESOLVE_ACTOR)
   IF v_action = 'heartbeat' THEN
     v_mac := public.sgl_norm_mac(payload->>'mac');
     IF v_mac = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu tham số bắt buộc: mac'); END IF;
@@ -1007,7 +1045,7 @@ BEGIN
       coalesce(payload->>'ip', '')
     );
 
-    SELECT * INTO v_task FROM public.tasks WHERE upper(target_mac) = v_mac AND lower(status) = 'pending' ORDER BY created_at ASC LIMIT 1;
+    SELECT * INTO v_task FROM public.tasks WHERE target_mac = v_mac AND status = 'pending' ORDER BY created_at ASC LIMIT 1;
     IF FOUND THEN
       SELECT coalesce(steps_json, '[]') INTO v_steps FROM public.templates WHERE lower(template_name) = lower(v_task.template_name) LIMIT 1;
       v_pending := jsonb_build_object('task_id', v_task.task_id, 'template_name', v_task.template_name, 'steps_json', coalesce(v_steps, '[]'));
@@ -1018,6 +1056,51 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok', 'pending_task', v_pending);
   END IF;
 
+  -- BATCH HEARTBEAT (GAS BRIDGE — GOM NHIEU BOX TRONG 1 RPC)
+  IF v_action = 'batch_heartbeat' THEN
+    v_hb_items := payload->'items';
+    IF jsonb_typeof(v_hb_items) = 'string' THEN v_hb_items := (v_hb_items#>>'{}')::JSONB; END IF;
+    IF v_hb_items IS NULL OR jsonb_typeof(v_hb_items) <> 'array' THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu danh sách items hợp lệ');
+    END IF;
+
+    v_cnt := 0;
+    FOR v_item IN SELECT jsonb_array_elements(v_hb_items) LOOP
+      EXIT WHEN v_cnt >= 250;
+      v_mac := public.sgl_norm_mac(v_item->>'mac');
+      IF v_mac = '' OR public.sgl_is_placeholder_mac(v_mac) OR v_mac !~ '^[0-9A-F]{12}$' THEN
+        CONTINUE;
+      END IF;
+      v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
+
+      PERFORM public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
+        'mac', v_mac,
+        'anydesk_id', v_ad,
+        'status', 'online',
+        'last_seen', v_now_iso,
+        'app_version', coalesce(v_item->>'app_version', ''),
+        'storage_mb', coalesce(v_item->>'storage_mb', ''),
+        'task_id', coalesce(v_item->>'current_task', ''),
+        'software', trim(coalesce(v_item->>'software', '')),
+        'mac_ics', trim(coalesce(v_item->>'mac_ics', ''))
+      ));
+
+      INSERT INTO public.heartbeats(mac, "timestamp", ram_mb, storage_mb, current_task, app_version, ip)
+      VALUES (
+        v_mac,
+        v_now_iso,
+        coalesce(nullif(regexp_replace(coalesce(v_item->>'ram_mb', ''), '[^0-9.]', '', 'g'), '')::NUMERIC, 0),
+        coalesce(nullif(regexp_replace(coalesce(v_item->>'storage_mb', ''), '[^0-9.]', '', 'g'), '')::NUMERIC, 0),
+        coalesce(v_item->>'current_task', ''),
+        coalesce(v_item->>'app_version', ''),
+        coalesce(v_item->>'ip', '')
+      );
+      v_cnt := v_cnt + 1;
+    END LOOP;
+
+    RETURN jsonb_build_object('status', 'ok', 'processed', v_cnt);
+  END IF;
+
   -- CLAIM TASK (ANDROID BOX AGENT)
   IF v_action = 'claim_task' THEN
     v_tid := trim(coalesce(payload->>'task_id', ''));
@@ -1025,7 +1108,7 @@ BEGIN
     IF v_tid <> '' THEN
       SELECT * INTO v_task FROM public.tasks WHERE task_id = v_tid LIMIT 1 FOR UPDATE SKIP LOCKED;
     ELSIF v_mac <> '' THEN
-      SELECT * INTO v_task FROM public.tasks WHERE upper(target_mac) = v_mac AND lower(status) = 'pending' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED;
+      SELECT * INTO v_task FROM public.tasks WHERE target_mac = v_mac AND status = 'pending' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED;
     ELSE
       RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu task_id hoặc mac');
     END IF;
@@ -1069,6 +1152,25 @@ BEGIN
       WHERE mac = v_mac;
     END IF;
     RETURN jsonb_build_object('status', 'ok');
+  END IF;
+
+  -- GIAI MA PHIEN / NGUOI DUNG HIEN TAI
+  v_actor := public.sgl_resolve_actor(payload);
+  v_is_authed := coalesce((v_actor->>'authenticated')::BOOLEAN, FALSE);
+  v_actor_user := coalesce(v_actor->>'username', '');
+  v_allowed_projs := coalesce(v_actor->'allowed_projects', '[]'::JSONB);
+  v_has_proj_filter := (jsonb_typeof(v_allowed_projs) = 'array' AND jsonb_array_length(v_allowed_projs) > 0);
+
+  -- LOGOUT
+  IF v_action = 'logout' THEN
+    v_raw_tok := coalesce(nullif(trim(coalesce(payload->>'session_token', '')), ''), trim(coalesce(payload->>'auth_token', '')));
+    IF v_raw_tok LIKE 'sgl_sess_%' THEN
+      DELETE FROM public.app_sessions WHERE token_hash = public.sgl_sha256_hex(v_raw_tok || ':SGL_SESSION_PEPPER_2026');
+    END IF;
+    IF v_is_authed THEN
+      PERFORM public.sgl_write_audit(v_actor, 'logout', v_actor_user, '{}'::JSONB);
+    END IF;
+    RETURN jsonb_build_object('status', 'ok', 'logged_out', true);
   END IF;
 
   -- REGISTER DEVICE (HO TRO CA ANDROID BOX AGENT LAN USER WEB CO QUYEN devices.edit)
@@ -1512,32 +1614,39 @@ BEGIN
     IF NOT public.sgl_actor_has_perm(v_actor, 'devices.view') THEN
       RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem danh sách thiết bị.');
     END IF;
-    SELECT coalesce(jsonb_agg(
-      jsonb_build_object(
-        'mac', d.mac,
-        'anydesk_id', d.anydesk_id,
-        'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
-        'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
-        'mac_ics', d.mac_ics,
-        'iot_id', d.iot_id,
-        'imei_sim', d.imei_sim,
-        'status', CASE
+    SELECT coalesce(json_agg(t)::JSONB, '[]'::JSONB) INTO v_res
+    FROM (
+      SELECT
+        d.mac,
+        d.anydesk_id,
+        coalesce(nullif(d.project, ''), 'Kho thiết bị') AS project,
+        coalesce(nullif(d.software, ''), 'Radio 3.6') AS software,
+        d.mac_ics,
+        d.iot_id,
+        d.imei_sim,
+        CASE
           WHEN lower(d.status) = 'busy' THEN 'busy'
           WHEN d.last_seen <> '' AND (
-            CASE WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T' THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes' ELSE FALSE END
+            CASE
+              WHEN length(d.last_seen) >= 20 AND substr(d.last_seen, 11, 1) = 'T' AND right(d.last_seen, 1) = 'Z'
+                THEN substr(d.last_seen, 1, 19) >= substr(v_online_cutoff, 1, 19)
+              WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T'
+                THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes'
+              ELSE FALSE
+            END
           ) THEN 'online'
           ELSE 'offline'
-        END,
-        'last_seen', d.last_seen,
-        'app_version', d.app_version,
-        'storage_mb', d.storage_mb,
-        'task_id', d.task_id,
-        'notes', d.notes,
-        'qa_date', d.qa_date
-      ) ORDER BY d.created_at ASC
-    ), '[]'::JSONB) INTO v_res
-    FROM public.devices d
-    WHERE public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị'));
+        END AS status,
+        d.last_seen,
+        d.app_version,
+        d.storage_mb,
+        d.task_id,
+        d.notes,
+        d.qa_date
+      FROM public.devices d
+      WHERE (NOT v_has_proj_filter OR public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị')))
+      ORDER BY d.created_at ASC
+    ) t;
 
     RETURN jsonb_build_object('status', 'ok', 'version', '5.0.0-rbac', 'backend', 'supabase', 'server_time', v_now_iso, 'devices', v_res);
   END IF;
@@ -1572,7 +1681,13 @@ BEGIN
         'status', CASE
           WHEN lower(d.status) = 'busy' THEN 'busy'
           WHEN d.last_seen <> '' AND (
-            CASE WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T' THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes' ELSE FALSE END
+            CASE
+              WHEN length(d.last_seen) >= 20 AND substr(d.last_seen, 11, 1) = 'T' AND right(d.last_seen, 1) = 'Z'
+                THEN substr(d.last_seen, 1, 19) >= substr(v_online_cutoff, 1, 19)
+              WHEN d.last_seen ~ '^\d{4}-\d{2}-\d{2}T'
+                THEN (now() - d.last_seen::TIMESTAMPTZ) <= interval '12 minutes'
+              ELSE FALSE
+            END
           ) THEN 'online'
           ELSE 'offline'
         END,
@@ -1586,7 +1701,7 @@ BEGIN
       ) AS obj
       FROM public.devices d
       WHERE d.updated_at > v_since_ts
-        AND public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị'))
+        AND (NOT v_has_proj_filter OR public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị')))
       ORDER BY d.updated_at ASC
       LIMIT 200
     ) sub;
@@ -1654,10 +1769,10 @@ BEGIN
         'result', t.result
       ) AS obj
       FROM public.tasks t
-      LEFT JOIN public.devices d ON upper(d.mac) = upper(t.target_mac)
-      WHERE (v_mac = '' OR upper(t.target_mac) = v_mac)
+      LEFT JOIN public.devices d ON d.mac = t.target_mac
+      WHERE (v_mac = '' OR t.target_mac = v_mac)
         AND (
-          jsonb_array_length(v_allowed_projs) = 0
+          NOT v_has_proj_filter
           OR public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị'))
         )
       ORDER BY t.created_at DESC
@@ -1672,26 +1787,30 @@ BEGIN
       RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem nhật ký QA.');
     END IF;
     v_filter_month := trim(coalesce(payload->>'month', ''));
-    SELECT coalesce(jsonb_agg(
-      jsonb_build_object(
-        'log_id', q.log_id,
-        'qa_date', q.qa_date,
-        'qa_month', q.qa_month,
-        'timestamp', q."timestamp",
-        'anydesk_id', q.anydesk_id,
-        'mac', q.mac,
-        'iot_id', q.iot_id,
-        'project', q.project,
-        'result', q.result,
-        'qa_round', q.qa_round,
-        'source', q.source,
-        'notes', q.notes,
-        'performed_by', q.performed_by
-      ) ORDER BY q.qa_date DESC, q."timestamp" DESC
-    ), '[]'::JSONB) INTO v_res
-    FROM public.qa_logs q
-    WHERE (v_filter_month = '' OR v_filter_month !~ '^\d{4}-\d{2}$' OR q.qa_month = v_filter_month)
-      AND public.sgl_project_allowed(v_allowed_projs, q.project);
+    IF v_filter_month ~ '^\d{4}-\d{2}$' THEN
+      SELECT coalesce(json_agg(t)::JSONB, '[]'::JSONB) INTO v_res
+      FROM (
+        SELECT
+          q.log_id, q.qa_date, q.qa_month, q."timestamp",
+          q.anydesk_id, q.mac, q.iot_id, q.project,
+          q.result, q.qa_round, q.source, q.notes, q.performed_by
+        FROM public.qa_logs q
+        WHERE q.qa_month = v_filter_month
+          AND (NOT v_has_proj_filter OR public.sgl_project_allowed(v_allowed_projs, q.project))
+        ORDER BY q.qa_date DESC, q."timestamp" DESC
+      ) t;
+    ELSE
+      SELECT coalesce(json_agg(t)::JSONB, '[]'::JSONB) INTO v_res
+      FROM (
+        SELECT
+          q.log_id, q.qa_date, q.qa_month, q."timestamp",
+          q.anydesk_id, q.mac, q.iot_id, q.project,
+          q.result, q.qa_round, q.source, q.notes, q.performed_by
+        FROM public.qa_logs q
+        WHERE (NOT v_has_proj_filter OR public.sgl_project_allowed(v_allowed_projs, q.project))
+        ORDER BY q.qa_date DESC, q."timestamp" DESC
+      ) t;
+    END IF;
     RETURN jsonb_build_object('status', 'ok', 'logs', v_res);
   END IF;
 
@@ -2223,6 +2342,24 @@ BEGIN
     END LOOP;
     PERFORM public.sgl_write_audit(v_actor, 'batch_import_devices', 'devices', jsonb_build_object('imported_count', v_cnt));
     RETURN jsonb_build_object('status', 'ok', 'imported_count', v_cnt, 'message', 'Đã nạp thành công ' || v_cnt || ' thiết bị vào Supabase!');
+  END IF;
+
+  -- CLEANUP OLD HEARTBEATS (CHONG PHINH BANG LOGS)
+  IF v_action = 'cleanup_old_heartbeats' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'settings.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền dọn dẹp dữ liệu heartbeat cũ.');
+    END IF;
+    v_ret_days := GREATEST(3, LEAST(90, coalesce(NULLIF(trim(coalesce(payload->>'retention_days', '')), '')::INTEGER, 14)));
+    v_batch_lim := GREATEST(1000, LEAST(50000, coalesce(NULLIF(trim(coalesce(payload->>'batch_limit', '')), '')::INTEGER, 20000)));
+    WITH doomed AS (
+      SELECT id FROM public.heartbeats
+      WHERE created_at < now() - make_interval(days => v_ret_days)
+      ORDER BY id ASC
+      LIMIT v_batch_lim
+    )
+    DELETE FROM public.heartbeats h USING doomed d WHERE h.id = d.id;
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    RETURN jsonb_build_object('status', 'ok', 'deleted', v_cnt, 'retention_days', v_ret_days);
   END IF;
 
   -- COMPATIBILITY ACTIONS

@@ -173,7 +173,7 @@ def main() -> int:
         f"removed={qa_res.get('removed', 0)} | changed={qa_res.get('changed', False)}"
     )
 
-    # 3. Full Sync mode: also refresh DASHBOARD sheet from Supabase
+    # 3. Full Sync mode: also refresh DASHBOARD sheet from Supabase & prune old heartbeats
     if args.mode == "full-sync":
         dash_res = call_with_retry(
             lambda: post_gas_webhook(
@@ -188,6 +188,28 @@ def main() -> int:
             f"[OK] Google Sheet DASHBOARD: total_devices={summary.get('total_devices', 'n/a')} | "
             f"qa_month_total={summary.get('qa_month_total', 'n/a')}"
         )
+
+        try:
+            clean_res = post_supabase_rpc(
+                supabase_url,
+                supabase_key,
+                {
+                    "action": "cleanup_old_heartbeats",
+                    "retention_days": 14,
+                    "batch_limit": 20000,
+                    **auth_fields,
+                },
+            )
+            if isinstance(clean_res, dict) and clean_res.get("status") == "ok":
+                print(
+                    f"[OK] Supabase Heartbeat Cleanup: deleted={clean_res.get('deleted', 0)} "
+                    f"(retention_days={clean_res.get('retention_days', 14)})"
+                )
+            else:
+                msg = clean_res.get("message", "Unknown") if isinstance(clean_res, dict) else "Invalid response"
+                print(f"[WARN] Supabase Heartbeat Cleanup skipped: {msg}")
+        except Exception as exc:
+            print(f"[WARN] Supabase Heartbeat Cleanup error ({type(exc).__name__}): {exc}")
 
     elapsed = time.time() - t0
     print(f"=== SGL CRON SYNC DONE ({elapsed:.1f}s) ===")

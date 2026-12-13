@@ -44,35 +44,79 @@ function forwardHeartbeatsBatchToSupabase(items) {
   if (!Array.isArray(items) || items.length === 0) return 0;
   try {
     var maxItems = items.slice(0, 240);
-    var reqs = [];
+    var batchItems = [];
     for (var i = 0; i < maxItems.length; i++) {
       var it = maxItems[i];
       if (!it || !it.mac || isPlaceholderMac(it.mac)) continue;
-      reqs.push({
-        url: SUPABASE_RPC_URL,
-        method: "post",
-        contentType: "application/json",
-        muteHttpExceptions: true,
-        headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
-        payload: JSON.stringify({
-          payload: {
-            action: "heartbeat",
-            mac: it.mac,
-            anydesk_id: it.anydesk_id || "",
-            software: it.software || "",
-            mac_ics: it.mac_ics || "",
-            app_version: it.app_version || "",
-            storage_mb: it.storage_mb || "",
-            current_task: it.current_task || ""
-          }
-        })
+      batchItems.push({
+        mac: it.mac,
+        anydesk_id: it.anydesk_id || "",
+        software: it.software || "",
+        mac_ics: it.mac_ics || "",
+        app_version: it.app_version || "",
+        storage_mb: it.storage_mb || "",
+        current_task: it.current_task || ""
       });
     }
-    var CHUNK_SIZE = 30;
-    for (var c = 0; c < reqs.length; c += CHUNK_SIZE) {
-      UrlFetchApp.fetchAll(reqs.slice(c, c + CHUNK_SIZE));
+    if (batchItems.length === 0) return 0;
+
+    var BATCH_CHUNK = 60;
+    var processedTotal = 0;
+    var fallbackItems = [];
+    for (var c = 0; c < batchItems.length; c += BATCH_CHUNK) {
+      var chunk = batchItems.slice(c, c + BATCH_CHUNK);
+      try {
+        var res = callSupabaseRpcFromGas({
+          action: "batch_heartbeat",
+          items: chunk
+        });
+        if (res && res.status === "ok") {
+          processedTotal += (typeof res.processed === "number" ? res.processed : chunk.length);
+          continue;
+        }
+        var msg = String((res && res.message) || "");
+        if (msg.indexOf("chưa hỗ trợ") >= 0) {
+          fallbackItems = fallbackItems.concat(chunk);
+        } else {
+          Logger.log("forwardHeartbeatsBatchToSupabase batch_heartbeat error: " + msg);
+        }
+      } catch (batchErr) {
+        Logger.log("forwardHeartbeatsBatchToSupabase batch_heartbeat exception: " + batchErr.message);
+      }
     }
-    return reqs.length;
+
+    if (fallbackItems.length > 0) {
+      var reqs = [];
+      for (var j = 0; j < fallbackItems.length; j++) {
+        var fb = fallbackItems[j];
+        reqs.push({
+          url: SUPABASE_RPC_URL,
+          method: "post",
+          contentType: "application/json",
+          muteHttpExceptions: true,
+          headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
+          payload: JSON.stringify({
+            payload: {
+              action: "heartbeat",
+              mac: fb.mac,
+              anydesk_id: fb.anydesk_id,
+              software: fb.software,
+              mac_ics: fb.mac_ics,
+              app_version: fb.app_version,
+              storage_mb: fb.storage_mb,
+              current_task: fb.current_task
+            }
+          })
+        });
+      }
+      var FALLBACK_CHUNK = 5;
+      for (var k = 0; k < reqs.length; k += FALLBACK_CHUNK) {
+        UrlFetchApp.fetchAll(reqs.slice(k, k + FALLBACK_CHUNK));
+      }
+      processedTotal += reqs.length;
+    }
+
+    return processedTotal;
   } catch (e) {
     Logger.log("forwardHeartbeatsBatchToSupabase warning: " + e.message);
     return 0;
