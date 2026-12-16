@@ -8,7 +8,12 @@ import threading
 import socketserver
 import time
 
-from web_server import SGLWebHandler, is_valid_gas_webhook_url
+from web_server import (
+    SGLWebHandler,
+    _REMOTE_AUTH_CACHE,
+    is_valid_gas_webhook_url,
+    verify_remote_print_auth,
+)
 
 ALLOWED_ORIGIN = "https://anhlocok123sa1.github.io"
 
@@ -141,6 +146,147 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         self.assertFalse(is_valid_gas_webhook_url("https://evil.example/script.google.com"))
         self.assertFalse(is_valid_gas_webhook_url("http://script.google.com/macros/s/abc/exec"))
         self.assertTrue(is_valid_gas_webhook_url("https://script.google.com/macros/s/abc/exec"))
+
+    def test_verify_remote_print_auth_uses_verify_auth_action(self):
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        _REMOTE_AUTH_CACHE.clear()
+        try:
+            seen_actions = []
+
+            def _fake_urlopen(req, timeout=10):
+                body = json.loads(req.data.decode("utf-8"))
+                seen_actions.append(body.get("payload", {}).get("action"))
+                tok = body.get("payload", {}).get("auth_token")
+                if tok == "sgl_sess_tech":
+                    return _FakeResp({
+                        "status": "ok",
+                        "user": {"role": "technician", "permissions": ["devices.print"]},
+                    })
+                if tok == "sgl_sess_viewer":
+                    return _FakeResp({
+                        "status": "ok",
+                        "user": {"role": "viewer", "permissions": ["devices.view"]},
+                    })
+                return _FakeResp({"status": "error", "message": "UNAUTHORIZED"})
+
+            with patch("web_server.urllib.request.urlopen", side_effect=_fake_urlopen):
+                ok_tech, msg_tech = verify_remote_print_auth("sgl_sess_tech")
+                self.assertTrue(ok_tech)
+                self.assertEqual(msg_tech, "ok")
+
+                ok_viewer, _ = verify_remote_print_auth("sgl_sess_viewer")
+                self.assertFalse(ok_viewer)
+
+                ok_bad, _ = verify_remote_print_auth("sgl_sess_bad")
+                self.assertFalse(ok_bad)
+
+            self.assertEqual(seen_actions, ["verify_auth", "verify_auth", "verify_auth"])
+        finally:
+            _REMOTE_AUTH_CACHE.clear()
+
+    def test_open_anydesk_session_uses_shownormal_startupinfo(self):
+        from sgl_manager import config as sgl_config
+
+        class _FakeStdin:
+            def __init__(self):
+                self.buf = b""
+                self.closed = False
+
+            def write(self, data):
+                self.buf += data
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class _FakeProc:
+            def __init__(self):
+                self.stdin = _FakeStdin()
+
+        captured = {}
+
+        def _fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return _FakeProc()
+
+        with patch.object(sgl_config, "get_anydesk_exe", return_value=r"C:\Program Files (x86)\AnyDesk\AnyDesk.exe"), \
+             patch.object(sgl_config.subprocess, "Popen", side_effect=_fake_popen):
+            ok, msg = sgl_config.open_anydesk_session("123 456 789", password="pw", clipboard_fn=lambda _: None)
+
+        self.assertTrue(ok, msg)
+        self.assertEqual(captured["cmd"][1:], ["123456789", "--with-password"])
+        if os.name == "nt":
+            si = captured["kwargs"].get("startupinfo")
+            self.assertIsNotNone(si)
+            self.assertEqual(si.wShowWindow, 1)
+
+    def test_run_supabase_print_queue_once_claims_and_completes_job(self):
+        from web_server import run_supabase_print_queue_once
+
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        rpc_requests = []
+
+        def _fake_urlopen(req, timeout=12):
+            body = json.loads(req.data.decode("utf-8"))
+            payload = body.get("payload", {})
+            rpc_requests.append(payload)
+            act = payload.get("action")
+            if act == "print_host_heartbeat":
+                return _FakeResp({
+                    "status": "ok",
+                    "pending_count": 0,
+                    "job": {
+                        "job_id": "PRT_PY_1",
+                        "anydesk_id": "1138372093",
+                        "iot_id": "13872",
+                        "label_type": "box_15x40",
+                        "requested_by": "kythuat01",
+                    },
+                })
+            if act == "complete_print_job":
+                return _FakeResp({"status": "ok", "job_id": "PRT_PY_1"})
+            return _FakeResp({"status": "error"})
+
+        with patch("web_server.load_local_admin_tokens", return_value={"auth_token": "sgl_sess_admin"}), \
+             patch("web_server.urllib.request.urlopen", side_effect=_fake_urlopen), \
+             patch("web_server.print_box_label", return_value=(True, "Printed OK")) as mock_print:
+            ok, state_str, delay = run_supabase_print_queue_once("usb_host_test", "PC-Xuong (USB PC)")
+
+        self.assertTrue(ok)
+        self.assertEqual(state_str, "printed")
+        self.assertEqual(delay, 2.5)
+        mock_print.assert_called_once_with("1138372093", "13872")
+        self.assertEqual([r.get("action") for r in rpc_requests], ["print_host_heartbeat", "complete_print_job"])
+        self.assertEqual(rpc_requests[0].get("transport"), "local")
+        self.assertEqual(rpc_requests[1].get("job_id"), "PRT_PY_1")
+        self.assertTrue(rpc_requests[1].get("success"))
 
 if __name__ == "__main__":
     unittest.main()

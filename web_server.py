@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import socketserver
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from sgl_manager.config import DEFAULT_ANYDESK_PASS, WEBHOOK_URL, open_anydesk_session
-from sgl_manager.printer_engine import print_box_label
+from sgl_manager.printer_engine import print_anydesk_only_label, print_box_label
 from sgl_manager.webhook import WebhookClient
 
 PORT = 8080
@@ -71,7 +72,7 @@ def is_valid_gas_webhook_url(url: str) -> bool:
 
 
 def verify_remote_print_auth(auth_token: str, legacy_token: str = "") -> tuple:
-    """Xác thực token từ xa qua Supabase (me) và kiểm tra quyền devices.print."""
+    """Xác thực token từ xa qua Supabase (verify_auth) và kiểm tra quyền devices.print."""
     tok = str(auth_token or "").strip()
     leg = str(legacy_token or "").strip()
     if not tok and not leg:
@@ -85,7 +86,7 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "") -> tuple:
             return cached[1], ("ok" if cached[1] else "Không có quyền in tem")
 
     payload_obj = {
-        "action": "me",
+        "action": "verify_auth",
         "auth_token": tok,
         "legacy_token": leg,
     }
@@ -111,7 +112,7 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "") -> tuple:
         role = str(user.get("role") or "").strip().lower()
         allowed = (role == "super_admin") or ("devices.print" in perms)
         with _STATE_LOCK:
-            _REMOTE_AUTH_CACHE[cache_key] = (now + 60, allowed)
+            _REMOTE_AUTH_CACHE[cache_key] = (now + 180, allowed)
         return allowed, ("ok" if allowed else "Tài khoản không có quyền devices.print")
     except Exception as exc:
         return False, f"Lỗi xác thực quyền in từ xa: {exc}"
@@ -158,6 +159,158 @@ def save_local_admin_tokens(auth_token: str, legacy_token: str = "", webhook_url
             return False
 
 
+def post_supabase_rpc(payload_obj: dict, timeout: int = 12) -> dict:
+    """Gọi RPC public.sgl_webhook trên Supabase."""
+    req = urllib.request.Request(
+        SUPABASE_RPC_URL,
+        data=json.dumps({"payload": payload_obj}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "apikey": SUPABASE_PUBLISHABLE_KEY,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+
+
+def is_usb_printer_attached() -> bool:
+    """Kiểm tra nhanh máy in nhãn USB vật lý có đang cắm trên máy Windows này không."""
+    if os.environ.get("SGL_MOCK_PRINT") == "1":
+        return True
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\usbprint\Enum") as k:
+                cnt, _ = winreg.QueryValueEx(k, "Count")
+                return int(cnt or 0) > 0
+        except OSError:
+            return False
+        except Exception:
+            return False
+    return True
+
+
+def notify_supabase_print_host_offline(host_id: str) -> None:
+    """Báo tắt Host USB trên Supabase khi dừng server hoặc rút cáp USB."""
+    clean_id = str(host_id or "").strip()
+    if not clean_id:
+        return
+    tokens = load_local_admin_tokens()
+    auth_token = tokens.get("auth_token", "")
+    legacy_token = tokens.get("legacy_token", "")
+    if not auth_token and not legacy_token:
+        return
+    try:
+        post_supabase_rpc({
+            "action": "print_host_offline",
+            "host_id": clean_id,
+            "auth_token": auth_token,
+            "legacy_token": legacy_token,
+        }, timeout=5)
+    except Exception:
+        pass
+
+
+def run_supabase_print_queue_once(host_id: str, host_name: str) -> tuple:
+    """
+    Thực hiện 1 nhịp heartbeat + nhận & in tối đa 1 tem từ hàng đợi Supabase print_jobs (transport='local').
+    Trả về (ok: bool, state_str: str, next_delay_sec: float).
+    """
+    tokens = load_local_admin_tokens()
+    auth_token = tokens.get("auth_token", "")
+    legacy_token = tokens.get("legacy_token", "")
+    if not auth_token and not legacy_token:
+        return False, "missing_token", 10.0
+
+    try:
+        hb_res = post_supabase_rpc({
+            "action": "print_host_heartbeat",
+            "host_id": host_id,
+            "host_name": host_name,
+            "transport": "local",
+            "printer_label": "AiYin_D11 (USB PC)",
+            "claim_next": True,
+            "auth_token": auth_token,
+            "legacy_token": legacy_token,
+        }, timeout=12)
+    except Exception as exc:
+        return False, f"rpc_error: {exc}", 6.0
+
+    if not isinstance(hb_res, dict) or hb_res.get("status") != "ok":
+        code = hb_res.get("code") if isinstance(hb_res, dict) else ""
+        delay = 15.0 if code in ("UNAUTHORIZED", "FORBIDDEN") else 6.0
+        msg = hb_res.get("message", "rpc_failed") if isinstance(hb_res, dict) else "rpc_failed"
+        return False, str(msg), delay
+
+    job = hb_res.get("job")
+    if isinstance(job, dict) and job.get("job_id"):
+        job_id = str(job.get("job_id") or "").strip()
+        anydesk_id = str(job.get("anydesk_id") or "").strip()
+        iot_id = str(job.get("iot_id") or "").strip()
+        label_type = str(job.get("label_type") or "box_15x40").strip().lower()
+        try:
+            if label_type == "anydesk_only":
+                ok_print, msg_print = print_anydesk_only_label(anydesk_id)
+            else:
+                ok_print, msg_print = print_box_label(anydesk_id, iot_id)
+        except Exception as exc:
+            ok_print, msg_print = False, str(exc)
+
+        try:
+            post_supabase_rpc({
+                "action": "complete_print_job",
+                "job_id": job_id,
+                "host_id": host_id,
+                "success": bool(ok_print),
+                "error_message": "" if ok_print else str(msg_print or "Lỗi máy in USB"),
+                "auth_token": auth_token,
+                "legacy_token": legacy_token,
+            }, timeout=12)
+        except Exception:
+            pass
+
+        req_by = str(job.get("requested_by") or "Web")
+        if ok_print:
+            print(f"  🖨️ [USB Queue] Đã in tem cho {req_by}: AnyDesk {anydesk_id} (IoT: {iot_id or '---'})")
+        else:
+            print(f"  ❌ [USB Queue] Lỗi in tem {anydesk_id}: {msg_print}")
+
+        pending_cnt = int(hb_res.get("pending_count") or 0)
+        return True, ("printed" if ok_print else "print_failed"), (0.35 if pending_cnt > 0 else 2.5)
+
+    return True, "idle", 3.0
+
+
+def start_supabase_print_queue_worker():
+    """Khởi chạy luồng nền cho Host USB tự nhận lệnh in từ hàng đợi Supabase (không phụ thuộc Cloudflare Tunnel)."""
+    stop_event = threading.Event()
+    raw_host = socket.gethostname() or "PC-Xuong"
+    host_id = "usb_" + hashlib.sha256(raw_host.encode("utf-8")).hexdigest()[:12]
+    host_name = f"{raw_host} (USB PC)"
+
+    def _worker():
+        was_registered = False
+        while not stop_event.is_set():
+            if not is_usb_printer_attached():
+                if was_registered:
+                    notify_supabase_print_host_offline(host_id)
+                    was_registered = False
+                stop_event.wait(8.0)
+                continue
+
+            ok, _, delay_sec = run_supabase_print_queue_once(host_id, host_name)
+            if ok:
+                was_registered = True
+            stop_event.wait(delay_sec)
+
+    atexit.register(lambda: notify_supabase_print_host_offline(host_id))
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    return stop_event, host_id
+
+
 def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
     """Tự động đẩy link Cloudflare Tunnel mới lên Google Apps Script (sgl_printer_config) để GitHub Pages tự nhận."""
     global TUNNEL_CLOUD_SYNCED
@@ -186,22 +339,12 @@ def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
 
     sb_ok = False
     try:
-        sb_req = urllib.request.Request(
-            SUPABASE_RPC_URL,
-            data=json.dumps({"payload": payload_obj}).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "apikey": SUPABASE_PUBLISHABLE_KEY,
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(sb_req, timeout=12) as resp:
-            sb_res = json.loads(resp.read().decode("utf-8"))
-            if isinstance(sb_res, dict) and sb_res.get("status") == "ok":
-                sb_ok = True
-                with _STATE_LOCK:
-                    TUNNEL_CLOUD_SYNCED = True
-                print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN SUPABASE! Web Production sẽ tự cập nhật.")
+        sb_res = post_supabase_rpc(payload_obj, timeout=12)
+        if isinstance(sb_res, dict) and sb_res.get("status") == "ok":
+            sb_ok = True
+            with _STATE_LOCK:
+                TUNNEL_CLOUD_SYNCED = True
+            print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN SUPABASE! Web Production sẽ tự cập nhật.")
     except Exception as sb_err:
         print(f"  ⚠️ Lỗi đẩy Tunnel lên Supabase: {sb_err}")
 
@@ -509,7 +652,8 @@ def start_cloudflared_tunnel(port: int = PORT):
 
 
 class SGLThreadingTCPServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
+    # Trên Windows, SO_REUSEADDR cho phép 2 tiến trình cùng bind chung cổng 8080 gây xung đột
+    allow_reuse_address = (os.name != "nt")
     daemon_threads = True
 
 
@@ -539,8 +683,11 @@ def main():
     no_browser = ("--no-browser" in args) or (os.environ.get("SGL_NO_BROWSER", "").strip() == "1")
 
     os.chdir(BASE_DIR)
+    queue_stop_event = None
+    usb_host_id = ""
     if not no_tunnel:
         start_cloudflared_tunnel(PORT)
+        queue_stop_event, usb_host_id = start_supabase_print_queue_worker()
     bind_host = os.environ.get("SGL_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
     with SGLThreadingTCPServer((bind_host, PORT), SGLWebHandler) as httpd:
         url = f"http://localhost:{PORT}"
@@ -557,6 +704,11 @@ def main():
             httpd.serve_forever()
         except KeyboardInterrupt:
             print("\nDa dung Web Server.")
+        finally:
+            if queue_stop_event is not None:
+                queue_stop_event.set()
+            if usb_host_id:
+                notify_supabase_print_host_offline(usb_host_id)
 
 
 if __name__ == "__main__":

@@ -905,7 +905,7 @@ RETURNS JSONB LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = public AS $
   ), '[]'::JSONB)
   FROM public.print_hosts h
   WHERE h.is_active = TRUE
-    AND h.last_seen_at >= now() - interval '25 seconds';
+    AND h.last_seen_at >= now() - interval '75 seconds';
 $$;
 
 -- 6. ENTRY POINT CHÍNH: POST /rest/v1/rpc/sgl_webhook (TƯƠNG THÍCH 100% VỚI WEB, RBAC & ANDROID AGENT)

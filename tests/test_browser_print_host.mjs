@@ -32,6 +32,7 @@ function testSupabasePrintQueueSchema() {
   assert.match(sql, /IF v_action = 'get_print_job_status'/);
   assert.match(sql, /interval '10 minutes'/i);
   assert.match(sql, /interval '45 seconds'/i);
+  assert.match(sql, /interval '75 seconds'/i);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.sgl_cleanup_stale_print_jobs\(\) FROM PUBLIC, anon, authenticated;/);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.sgl_get_online_print_hosts\(\) FROM PUBLIC, anon, authenticated;/);
 
@@ -40,9 +41,9 @@ function testSupabasePrintQueueSchema() {
 
 function testHtmlStructure() {
   const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
-  const d11Idx = html.indexOf('src="d11_printer.js"');
-  const appIdx = html.indexOf('src="app.js"');
-  assert.ok(d11Idx > 0 && appIdx > d11Idx, "index.html phải nạp d11_printer.js trước app.js");
+  const d11Match = html.match(/src="d11_printer\.js(?:\?v=[^"]+)?"/);
+  const appMatch = html.match(/src="app\.js(?:\?v=[^"]+)?"/);
+  assert.ok(d11Match && appMatch && appMatch.index > d11Match.index, "index.html phải nạp d11_printer.js trước app.js");
 
   for (const id of [
     "btnSidebarPrinterHost",
@@ -332,10 +333,31 @@ function loadAppWithMockPrinter(fetchImpl) {
 async function testFrontendPrintRoutingAndHost() {
   const rpcCalls = [];
   let queueMode = "done";
+  let failLocal8080 = false;
   const { sandbox, elements, toasts, directPrinted } = loadAppWithMockPrinter(async (url, opts) => {
     const body = JSON.parse((opts && opts.body) || "{}");
     const payload = body.payload || body;
     rpcCalls.push({ url, payload });
+
+    if (String(url).includes("dead-tunnel.trycloudflare.com")) {
+      throw new TypeError("Failed to fetch");
+    }
+    if (String(url).includes("127.0.0.1:8080") && failLocal8080) {
+      throw new TypeError("Connection refused");
+    }
+    if (payload.action === "get_templates") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          status: "ok",
+          templates: [{
+            template_name: "sgl_printer_config",
+            steps_json: JSON.stringify([{ action: "printer_server", params: { url: "https://fresh-tunnel.trycloudflare.com" } }])
+          }]
+        })
+      };
+    }
 
     if (payload.action === "print_host_heartbeat") {
       return {
@@ -501,6 +523,17 @@ async function testFrontendPrintRoutingAndHost() {
   assert.ok(sandbox.document.getElementById("lblCloudPrintHostSummary").textContent.includes("Host USB"));
   sandbox.closeModal("modalPrinterHost");
   assert.equal(sandbox.document.getElementById("modalPrinterHost").classList.contains("open"), false);
+
+  // 8. Tự hồi phục khi link Cloudflare Tunnel cũ chết -> lấy link mới từ Cloud & thử lại
+  queueMode = "no_host";
+  failLocal8080 = true;
+  rpcCalls.length = 0;
+  sandbox.state.printServerUrl = "https://dead-tunnel.trycloudflare.com";
+  const okAutoHeal = await sandbox.printDeviceLabel("1233589246", "11250");
+  failLocal8080 = false;
+  assert.equal(okAutoHeal, true);
+  assert.equal(sandbox.state.printServerUrl, "https://fresh-tunnel.trycloudflare.com");
+  assert.ok(rpcCalls.some(c => String(c.url).includes("fresh-tunnel.trycloudflare.com/api/print_label")));
 
   console.log("✅ Frontend Browser Print Host, USB coexistence & logout cleanup tests passed");
 }
