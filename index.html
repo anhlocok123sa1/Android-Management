@@ -331,13 +331,14 @@
             <span class="nav-label">Thống Kê QA Tháng</span>
           </button>
 
-          <button type="button" class="sidebar-link" data-perm="devices.print_host" onclick="openPrinterHostModal()" title="Host Máy In Xưởng &amp; Đồng Bộ Link Cloudflare Tunnel">
+          <button type="button" id="btnSidebarPrinterHost" class="sidebar-link" data-perm="devices.print_host" onclick="openPrinterHostModal()" title="Host Máy In Xưởng (Bluetooth Trực Tiếp &amp; Cloud)">
             <svg class="ic-emerald" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/>
               <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/>
               <rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/>
             </svg>
             <span class="nav-label">Host Máy In Xưởng</span>
+            <span id="badgeSidebarPrintHost" class="nav-host-pill" hidden>LIVE</span>
           </button>
 
           <a id="btnOpenSheetTop" data-perm="settings.manage" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" rel="noopener" class="sidebar-link" title="Mở Supabase Bảng">
@@ -801,6 +802,80 @@
               </div>
             </div>
 
+            <details id="stage1AnydeskWizard" class="stage1-wizard-details">
+              <summary class="stage1-wizard-summary">
+                Trợ lý GĐ1: Cài lại AnyDesk + Mật khẩu + Cấp quyền (Giữ nguyên app đài &amp; dự án)
+              </summary>
+              <div class="stage1-wizard-body">
+                <p class="panel-desc">
+                  Chỉ cài lại <strong>AnyDesk</strong>, <strong>ADControl</strong>, nạp lại cấu hình mật khẩu từ thư mục <code>anydesk_config</code> trên máy tính và cấp lại quyền hệ thống/Accessibility. Giữ nguyên hoàn toàn app Radio/ICS, dự án và thông số Box. Dữ liệu cấu hình chỉ lưu vào <strong>Supabase Cloud riêng tư</strong> khi bạn bấm Lưu (không đẩy lên GitHub).
+                </p>
+
+                <div class="form-grid-2">
+                  <div class="form-row">
+                    <label for="txtStage1AnydeskUrl">Link tải <code>02_anydesk.apk</code> (Tùy chọn — bỏ trống nếu chỉ cấp quyền / nạp MK)</label>
+                    <input
+                      type="url"
+                      id="txtStage1AnydeskUrl"
+                      name="stage1_anydesk_url"
+                      class="input-control mono"
+                      placeholder="https://drive.google.com/file/d/.../view"
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      data-clear-invalid="true"
+                      aria-describedby="hintStage1AnydeskUrl"
+                    />
+                    <small id="hintStage1AnydeskUrl" class="field-hint">Tự động chuẩn hóa link Google Drive sang tải trực tiếp.</small>
+                  </div>
+
+                  <div class="form-row">
+                    <label for="txtStage1AdcontrolUrl">Link tải <code>03_adcontrol-aosp.apk</code> (Tùy chọn)</label>
+                    <input
+                      type="url"
+                      id="txtStage1AdcontrolUrl"
+                      name="stage1_adcontrol_url"
+                      class="input-control mono"
+                      placeholder="https://drive.google.com/file/d/.../view"
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      data-clear-invalid="true"
+                      aria-describedby="hintStage1AdcontrolUrl"
+                    />
+                    <small id="hintStage1AdcontrolUrl" class="field-hint">Tự cài cùng plugin điều khiển từ xa nếu cần cài mới.</small>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <span class="stage1-picker-heading">Cấu hình mật khẩu AnyDesk (<code>anydesk_config</code> trên máy tính)</span>
+                  <input type="file" id="inpStage1ConfigFolder" webkitdirectory directory multiple class="visually-hidden" data-action="stage1-config-folder-change" />
+                  <input type="file" id="inpStage1ConfigFiles" accept=".conf,.xml" multiple class="visually-hidden" data-action="stage1-config-files-change" />
+                  <div class="chip-actions-wrap">
+                    <button type="button" class="btn btn-outline btn-sm" data-action="stage1-pick-folder">
+                      Chọn thư mục anydesk_config
+                    </button>
+                    <button type="button" class="btn btn-outline btn-sm" data-action="stage1-pick-files">
+                      Chọn lẻ file .conf / .xml
+                    </button>
+                    <button type="button" id="btnStage1ClearConfig" class="btn btn-outline btn-sm" data-action="stage1-clear-config" hidden>
+                      Xóa file đã nạp
+                    </button>
+                  </div>
+                  <div id="lblStage1ConfigStatus" class="stage1-config-status" role="status" aria-live="polite">
+                    Chưa nạp thư mục anydesk_config (bỏ qua bước ghi mật khẩu nếu để trống).
+                  </div>
+                </div>
+
+                <div class="stage1-wizard-actions">
+                  <button type="button" class="btn btn-cyan btn-sm" data-action="stage1-generate-json">
+                    Tạo JSON kịch bản GĐ1 vào trình soạn
+                  </button>
+                  <div id="stage1WizardFeedback" class="field-hint" role="status" aria-live="polite"></div>
+                </div>
+              </div>
+            </details>
+
             <div class="form-row">
               <label for="txtBuilderName">Tên Kịch Bản (Mã định danh không dấu, ví dụ: deploy_xa_xuyen_moc)</label>
               <input type="text" id="txtBuilderName" class="input-control mono" placeholder="VD: deploy_custom_ics" />
@@ -821,6 +896,7 @@
                 <button type="button" class="btn btn-purple btn-sm" onclick="addBuilderStep('extract_ics_mac')">+ Đọc Mã ICS</button>
                 <button type="button" class="btn btn-purple btn-sm" onclick="addBuilderStep('report_field')">+ Báo Cáo Trường</button>
                 <button type="button" class="btn btn-purple btn-sm" onclick="addBuilderStep('download_apk')">+ Tải APK từ URL</button>
+                <button type="button" class="btn btn-cyan btn-sm" onclick="addBuilderStep('grant_anydesk_perms')">+ Cấp quyền AnyDesk</button>
               </div>
             </div>
 
@@ -1662,10 +1738,10 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 9: HOST MÁY IN XƯỞNG & CLOUDFLARE TUNNEL                       -->
+  <!-- MODAL 9: HOST MÁY IN XƯỞNG (BLUETOOTH TRỰC TIẾP & CLOUD)             -->
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="modalPrinterHost" role="dialog" aria-modal="true" aria-labelledby="modalPrinterHostTitle">
-    <div class="modal-box">
+    <div class="modal-box modal-box-md">
       <div class="modal-header">
         <div class="modal-header-left">
           <span class="modal-icon is-emerald" aria-hidden="true">
@@ -1675,30 +1751,119 @@
               <rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="2"/>
             </svg>
           </span>
-          <h2 class="modal-title" id="modalPrinterHostTitle">Host Máy In Xưởng (Cloudflare Tunnel)</h2>
+          <h2 class="modal-title" id="modalPrinterHostTitle">Host Máy In Xưởng (Bluetooth Trực Tiếp &amp; Cloud)</h2>
         </div>
         <button type="button" class="modal-close-btn" onclick="closeModal('modalPrinterHost')" aria-label="Đóng">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
       </div>
-      <form onsubmit="savePrinterHostUrl(event)">
-        <div class="modal-highlight-bar is-emerald">
-          <span>Trạng thái máy cục bộ:</span>
-          <strong id="lblModalPrinterLocalStatus" class="mono">Đang kiểm tra...</strong>
+
+      <!-- 1. Trạng thái Host Cloud Realtime -->
+      <div id="barCloudPrintHostStatus" class="modal-highlight-bar is-emerald" aria-live="polite">
+        <span>Trạng thái Host trên Cloud:</span>
+        <strong id="lblCloudPrintHostSummary" class="mono">Đang kiểm tra...</strong>
+      </div>
+
+      <div id="boxBrowserHostCompatWarning" class="inline-status-banner is-warning" hidden>
+        <div id="lblBrowserHostCompatText"></div>
+      </div>
+
+      <!-- 2. Bật Host Trực Tiếp Trên Trình Duyệt (Không cần CHAY_WEB_QUAN_LY.bat) -->
+      <section class="printer-host-card" aria-labelledby="secBrowserHostHeading">
+        <div class="printer-host-card-head">
+          <h3 id="secBrowserHostHeading" class="printer-host-section-title">Host Trực Tiếp Trên Trình Duyệt (Không Cần .bat)</h3>
+          <span id="badgeBrowserHostState" class="badge badge-offline">Đang tắt</span>
         </div>
-        <div class="form-row">
-          <label for="txtModalPrinterHostUrl">Link Máy In Đang Chia Sẻ Lên Cloud (HTTPS / Localhost)</label>
-          <input type="text" id="txtModalPrinterHostUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com" autocomplete="off" />
-          <small class="field-hint">
-            Khi bật tool máy in trên PC xưởng, nhấn "Đồng Bộ Máy Này" hoặc dán link Cloudflare Tunnel rồi lưu để mọi người đều in tem được từ xa.
-          </small>
+        <p class="printer-host-desc">
+          Chọn máy in <strong>AiYin D11S</strong> đang kết nối Bluetooth với máy này (cổng <code>COM</code> hoặc <code>BLE</code>) để nhận lệnh in từ mọi máy khác qua Supabase Cloud.
+        </p>
+
+        <div class="printer-host-grid">
+          <div class="form-row">
+            <label for="txtBrowserHostName">Tên hiển thị máy Host</label>
+            <input type="text" id="txtBrowserHostName" class="input-control" placeholder="VD: Máy kho tầng 1 (Chrome)" maxlength="50" autocomplete="off" />
+          </div>
+          <div class="form-row">
+            <label for="selBrowserPrintDensity">Độ đậm nhiệt đầu in</label>
+            <select id="selBrowserPrintDensity" class="input-control">
+              <option value="2">2 — Nhạt</option>
+              <option value="3" selected>3 — Chuẩn (Khuyên dùng)</option>
+              <option value="4">4 — Đậm</option>
+              <option value="5">5 — Rất đậm</option>
+            </select>
+          </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-outline" onclick="syncPrinterHostFromLocal()">Đồng Bộ Máy Này (localhost:8080)</button>
-          <button type="button" class="btn btn-outline" onclick="closeModal('modalPrinterHost')">Đóng</button>
-          <button type="submit" id="btnSubmitPrinterHost" class="btn btn-primary">Lưu &amp; Đồng Bộ Lên Cloud</button>
+
+        <div id="panelBrowserHostInactive">
+          <div class="printer-host-actions">
+            <button type="button" id="btnStartSerialHost" class="btn btn-primary" onclick="startBrowserPrintHost('serial')">
+              Kết Nối Bluetooth COM &amp; Bật Host
+            </button>
+            <button type="button" id="btnStartBleHost" class="btn btn-cyan" onclick="startBrowserPrintHost('ble')">
+              Kết Nối Bluetooth BLE &amp; Bật Host
+            </button>
+          </div>
+          <div class="printer-host-subnote">
+            <span>Windows: chọn cổng <code>Standard Serial over Bluetooth (COMxx)</code> của D11.</span>
+            <label class="printer-host-checkbox" for="chkBleShowAllDevices">
+              <input type="checkbox" id="chkBleShowAllDevices" />
+              <span>Hiện tất cả thiết bị BLE (nếu không thấy tên D11)</span>
+            </label>
+          </div>
         </div>
-      </form>
+
+        <div id="panelBrowserHostActive" class="printer-host-active-box" hidden>
+          <div id="lblBrowserHostDetails" class="printer-host-active-meta mono">Đang kết nối...</div>
+          <div class="printer-host-active-note">
+            Giữ tab trình duyệt này mở (có thể thu nhỏ xuống nền) để tự động nhận và in tem từ mọi máy tính / điện thoại khác.
+          </div>
+          <div class="printer-host-actions">
+            <button type="button" id="btnTestBrowserPrint" class="btn btn-success" onclick="testBrowserPrintLabel()">
+              In Thử 1 Tem Mẫu
+            </button>
+            <button type="button" id="btnStopBrowserHost" class="btn btn-danger" onclick="stopBrowserPrintHost()">
+              Tắt Host Máy In
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Hàng Đợi Lệnh In Gần Đây -->
+      <section class="printer-host-card" aria-labelledby="secPrintQueueHeading">
+        <div class="printer-host-card-head">
+          <h3 id="secPrintQueueHeading" class="printer-host-section-title">Lệnh In Qua Cloud Gần Đây</h3>
+          <button type="button" class="btn btn-outline btn-sm" onclick="refreshCloudPrintHostStatus(true)">Làm mới</button>
+        </div>
+        <div id="listPrintQueueRecent" class="printer-queue-list">
+          <div class="printer-queue-empty">Đang tải danh sách lệnh in...</div>
+        </div>
+      </section>
+
+      <!-- 4. Dự Phòng: Cắm Cáp USB Qua CHAY_WEB_QUAN_LY.bat / Cloudflare Tunnel -->
+      <details id="detailsUsbPrinterHost" class="printer-fallback-details">
+        <summary>Host máy in bằng cáp USB (CHAY_WEB_QUAN_LY.bat / Cloudflare Tunnel)</summary>
+        <form onsubmit="savePrinterHostUrl(event)" class="printer-fallback-body">
+          <div class="modal-highlight-bar is-emerald">
+            <span>Trạng thái máy cục bộ:</span>
+            <strong id="lblModalPrinterLocalStatus" class="mono">Đang kiểm tra...</strong>
+          </div>
+          <div class="form-row">
+            <label for="txtModalPrinterHostUrl">Link Máy In Đang Chia Sẻ Lên Cloud (HTTPS / Localhost)</label>
+            <input type="text" id="txtModalPrinterHostUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com" autocomplete="off" />
+            <small class="field-hint">
+              Chỉ dùng khi bạn cắm máy in bằng cáp USB qua Windows Driver và chạy file <code>CHAY_WEB_QUAN_LY.bat</code>.
+            </small>
+          </div>
+          <div class="printer-host-actions">
+            <button type="button" class="btn btn-outline" onclick="syncPrinterHostFromLocal()">Đồng Bộ Máy Này (localhost:8080)</button>
+            <button type="submit" id="btnSubmitPrinterHost" class="btn btn-primary">Lưu &amp; Đồng Bộ Lên Cloud</button>
+          </div>
+        </form>
+      </details>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalPrinterHost')">Đóng</button>
+      </div>
     </div>
   </div>
 
@@ -1707,6 +1872,7 @@
   <p class="visually-hidden">Thông báo trình đọc màn hình</p>
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
+  <script src="d11_printer.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
