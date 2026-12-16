@@ -147,6 +147,8 @@ let state = {
     printedCount: 0,
     busy: false,
     pollTimer: null,
+    worker: null,
+    workerUrl: "",
     wakeLock: null,
     onlineHosts: [],
     recentJobs: [],
@@ -2112,12 +2114,6 @@ async function refreshAllData() {
         state.qaLogs = qaRes.logs.concat(otherMonthsLogs);
         if (state.qaLogsLoadedMonths) state.qaLogsLoadedMonths.add(curQaMonth);
         state.qaLogsAllLoaded = false;
-  if (state.browserPrintHost) {
-    state.browserPrintHost.onlineHosts = [];
-    state.browserPrintHost.recentJobs = [];
-    state.browserPrintHost.printedCount = 0;
-    state.browserPrintHost.localUsbRunning = false;
-  }
       } else {
         state.qaLogs = qaRes.logs;
         state.qaLogsAllLoaded = true;
@@ -4514,24 +4510,76 @@ async function printDeviceLabel(anydeskId, iotId) {
   }
   targetServer = targetServer.replace(/\/+$/, "");
 
-  try {
-    const resp = await fetch(`${targetServer}/api/print_label`, {
+  const sendToRemotePrintServer = async (srvUrl) => {
+    const resp = await fetch(`${srvUrl}/api/print_label`, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: printPayload
     });
-    const result = await resp.json();
+    if (resp.ok === false) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const errJson = await resp.json();
+        if (errJson && errJson.message) errMsg = errJson.message;
+      } catch (_) {}
+      const httpErr = new Error(errMsg);
+      httpErr.status = resp.status;
+      throw httpErr;
+    }
+    return resp.json();
+  };
+
+  try {
+    const result = await sendToRemotePrintServer(targetServer);
     if (result.status === "ok") {
       showToast(`🖨️ In tem thành công cho Box ${adClean}!`);
       return true;
-    } else {
-      showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
-      return false;
     }
+    showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
+    return false;
   } catch (err) {
+    const canRetryCloud = !err.status || err.status >= 500;
+    if (canRetryCloud) {
+      const freshUrl = await fetchLatestCloudPrintServerUrl();
+      if (freshUrl && freshUrl !== targetServer) {
+        state.printServerUrl = freshUrl;
+        localStorage.setItem("sgl_print_server_url", freshUrl);
+        const inp = document.getElementById("txtPrintServerUrl");
+        if (inp) inp.value = freshUrl;
+        try {
+          const retryRes = await sendToRemotePrintServer(freshUrl);
+          if (retryRes.status === "ok") {
+            showToast(`🖨️ In tem thành công cho Box ${adClean} (Đã tự cập nhật link máy in mới)!`);
+            return true;
+          }
+          showToast(`❌ Lỗi máy in: ${retryRes.message || "Không thể in"}`, true);
+          return false;
+        } catch (retryErr) {
+          showToast(`❌ Không thể kết nối tới Máy in (${freshUrl}): ${retryErr.message}`, true);
+          return false;
+        }
+      }
+    }
     showToast(`❌ Không thể kết nối tới Máy in (${targetServer}): ${err.message}`, true);
     return false;
   }
+}
+
+async function fetchLatestCloudPrintServerUrl() {
+  try {
+    const res = await apiPost({ action: "get_templates" }, { timeoutMs: 10000 });
+    if (res && res.status === "ok" && Array.isArray(res.templates)) {
+      const tpl = res.templates.find(t => t.template_name === "sgl_printer_config");
+      if (tpl && tpl.steps_json) {
+        const parsed = JSON.parse(tpl.steps_json);
+        const cloudUrl = parsed && parsed[0] && parsed[0].params && parsed[0].params.url;
+        if (cloudUrl && /^https?:\/\//i.test(String(cloudUrl).trim())) {
+          return String(cloudUrl).trim().replace(/\/+$/, "");
+        }
+      }
+    }
+  } catch (e) {}
+  return "";
 }
 
 async function printSelectedDevices() {
@@ -4658,19 +4706,23 @@ function saveSettings() {
 
   const printUrlInput = document.getElementById("txtPrintServerUrl");
   if (printUrlInput && hasPermission("devices.print_host")) {
-    state.printServerUrl = printUrlInput.value.trim().replace(/\/+$/, "");
-    if (state.printServerUrl) {
-      localStorage.setItem("sgl_print_server_url", state.printServerUrl);
-      apiPost({
-        action: "save_template",
-        template_name: "sgl_printer_config",
-        steps_json: JSON.stringify([{ action: "printer_server", params: { url: state.printServerUrl } }]),
-        description: "Cấu hình máy in nhãn nhiệt AiYin D11S từ xa (Cloudflare Tunnel)"
-      }).then(res => {
-        if (res && res.status === "ok") {
-          showToast("☁️ Đã đồng bộ máy in lên Cloud cho tất cả người dùng!");
-        }
-      }).catch(err => console.warn("Lỗi đồng bộ printer template:", err));
+    const nextPrintUrl = printUrlInput.value.trim().replace(/\/+$/, "");
+    const prevPrintUrl = (state.printServerUrl || "").trim().replace(/\/+$/, "");
+    state.printServerUrl = nextPrintUrl;
+    if (nextPrintUrl) {
+      localStorage.setItem("sgl_print_server_url", nextPrintUrl);
+      if (nextPrintUrl !== prevPrintUrl) {
+        apiPost({
+          action: "save_template",
+          template_name: "sgl_printer_config",
+          steps_json: JSON.stringify([{ action: "printer_server", params: { url: nextPrintUrl } }]),
+          description: "Cấu hình máy in nhãn nhiệt AiYin D11S từ xa (Cloudflare Tunnel)"
+        }).then(res => {
+          if (res && res.status === "ok") {
+            showToast("☁️ Đã đồng bộ máy in lên Cloud cho tất cả người dùng!");
+          }
+        }).catch(err => console.warn("Lỗi đồng bộ printer template:", err));
+      }
     } else {
       localStorage.removeItem("sgl_print_server_url");
     }
@@ -5066,6 +5118,54 @@ async function refreshCloudPrintHostStatus(includeRecentJobs = true) {
   return null;
 }
 
+function stopPrintHostWorkerTicker() {
+  const hs = state.browserPrintHost;
+  if (!hs) return;
+  if (hs.worker) {
+    try {
+      hs.worker.postMessage("stop");
+      hs.worker.terminate();
+    } catch (e) {}
+    hs.worker = null;
+  }
+  if (hs.workerUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+    try {
+      URL.revokeObjectURL(hs.workerUrl);
+    } catch (e) {}
+    hs.workerUrl = "";
+  }
+}
+
+function startPrintHostWorkerTicker() {
+  stopPrintHostWorkerTicker();
+  const hs = state.browserPrintHost;
+  if (!hs || !hs.active) return;
+  if (typeof Worker === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    return;
+  }
+  try {
+    const workerCode = "let t=null;self.onmessage=e=>{if(e.data==='start'){if(t)clearInterval(t);t=setInterval(()=>self.postMessage('tick'),2500);}else if(e.data==='stop'){if(t){clearInterval(t);t=null;}}};";
+    const blob = new Blob([workerCode], { type: "application/javascript" });
+    const url = URL.createObjectURL(blob);
+    const worker = new Worker(url);
+    worker.onmessage = () => {
+      if (!state.browserPrintHost || !state.browserPrintHost.active) {
+        stopPrintHostWorkerTicker();
+        return;
+      }
+      pollBrowserPrintHostTick();
+    };
+    worker.onerror = () => {
+      stopPrintHostWorkerTicker();
+    };
+    hs.worker = worker;
+    hs.workerUrl = url;
+    worker.postMessage("start");
+  } catch (e) {
+    stopPrintHostWorkerTicker();
+  }
+}
+
 async function pollBrowserPrintHostTick() {
   const hs = state.browserPrintHost;
   if (!hs || !hs.active) return;
@@ -5085,12 +5185,15 @@ async function pollBrowserPrintHostTick() {
   }
 
   if (hs.busy) {
-    hs.pollTimer = setTimeout(() => pollBrowserPrintHostTick(), 1200);
+    if (!hs.worker) {
+      hs.pollTimer = setTimeout(() => pollBrowserPrintHostTick(), 1200);
+    }
     return;
   }
 
   hs.busy = true;
   let nextDelayMs = 2500;
+  let hasMorePending = false;
   try {
     const hbRes = await apiPost({
       action: "print_host_heartbeat",
@@ -5123,7 +5226,7 @@ async function pollBrowserPrintHostTick() {
           }, { timeoutMs: 12000 }).catch(() => {});
           showToast(`🖨️ Đã in tem cho ${job.requested_by || "Web"}: AnyDesk ${job.anydesk_id}`);
           if (Number(hbRes.pending_count || 0) > 0) {
-            nextDelayMs = 350;
+            hasMorePending = true;
           }
         } catch (printErr) {
           const msg = (printErr && printErr.message) ? printErr.message : String(printErr);
@@ -5160,7 +5263,9 @@ async function pollBrowserPrintHostTick() {
   } finally {
     hs.busy = false;
     if (hs.active) {
-      hs.pollTimer = setTimeout(() => pollBrowserPrintHostTick(), nextDelayMs);
+      if (hasMorePending || !hs.worker) {
+        hs.pollTimer = setTimeout(() => pollBrowserPrintHostTick(), hasMorePending ? 350 : nextDelayMs);
+      }
     }
   }
 }
@@ -5222,6 +5327,7 @@ async function startBrowserPrintHost(mode = "serial") {
   showToast(`🖨️ Máy này đã bật Host máy in (${hs.printerLabel})!`);
 
   if (isUsingSupabaseBackend()) {
+    startPrintHostWorkerTicker();
     pollBrowserPrintHostTick();
   }
   return true;
@@ -5236,6 +5342,7 @@ async function stopBrowserPrintHost(silent = false, reason = "") {
 
   hs.active = false;
   hs.busy = false;
+  stopPrintHostWorkerTicker();
   if (hs.pollTimer) {
     clearTimeout(hs.pollTimer);
     hs.pollTimer = null;
