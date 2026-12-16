@@ -492,12 +492,15 @@ async function testFrontendPrintRoutingAndHost() {
   assert.ok(rpcCalls.some(c => String(c.url) === "/api/print_label"));
   assert.ok(!rpcCalls.some(c => c.payload.action === "enqueue_print_job"), "Mở trên localhost phải ưu tiên USB cục bộ trước hàng đợi Cloud");
 
-  // 7. Trạng thái hiển thị khi có Host USB qua Cloudflare Tunnel
+  // 7. Trạng thái hiển thị khi có Host USB qua Cloudflare Tunnel & openPrinterHostModal / closeModal
   sandbox.state.browserPrintHost.onlineHosts = [];
   sandbox.state.browserPrintHost.localUsbRunning = false;
   sandbox.state.printServerUrl = "https://usb-demo.trycloudflare.com";
-  sandbox.renderBrowserPrintHostUI();
+  sandbox.openPrinterHostModal();
+  assert.equal(sandbox.document.getElementById("modalPrinterHost").classList.contains("open"), true);
   assert.ok(sandbox.document.getElementById("lblCloudPrintHostSummary").textContent.includes("Host USB"));
+  sandbox.closeModal("modalPrinterHost");
+  assert.equal(sandbox.document.getElementById("modalPrinterHost").classList.contains("open"), false);
 
   console.log("✅ Frontend Browser Print Host, USB coexistence & logout cleanup tests passed");
 }

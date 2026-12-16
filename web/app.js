@@ -3058,6 +3058,11 @@ function quickAssignSingle(mac) {
   openAssignProjectModal();
 }
 
+function openModal(modalId) {
+  const el = document.getElementById(modalId);
+  if (el) el.classList.add("open");
+}
+
 function closeModal(modalId) {
   if (modalId === "modalAddDevice" && state.isAddingDevice) {
     return; // Không cho đóng modal khi đang gửi dữ liệu lưu lên Sheet
@@ -5137,7 +5142,7 @@ async function pollBrowserPrintHostTick() {
         }
         renderBrowserPrintHostUI();
         const modalEl = document.getElementById("modalPrinterHost");
-        if (modalEl && modalEl.classList && modalEl.classList.contains("active")) {
+        if (modalEl && modalEl.classList && modalEl.classList.contains("open")) {
           refreshCloudPrintHostStatus(true);
         }
       } else {
