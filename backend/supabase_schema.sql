@@ -142,6 +142,48 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON public.audit_logs (created_at DESC);
 DROP INDEX IF EXISTS public.idx_audit_logs_actor;
 
+-- BẢNG HOST MÁY IN TRÌNH DUYỆT & HÀNG ĐỢI LỆNH IN (BLUETOOTH COM / BLE)
+CREATE TABLE IF NOT EXISTS public.print_hosts (
+  host_id         TEXT PRIMARY KEY,
+  host_name       TEXT NOT NULL DEFAULT '',
+  transport       TEXT NOT NULL DEFAULT 'serial' CHECK (transport IN ('serial', 'ble', 'local')),
+  printer_label   TEXT NOT NULL DEFAULT 'AiYin D11S',
+  owner_username  TEXT NOT NULL DEFAULT '',
+  is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+  last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_print_hosts_active_seen
+  ON public.print_hosts (last_seen_at DESC)
+  WHERE is_active = TRUE;
+
+CREATE TABLE IF NOT EXISTS public.print_jobs (
+  job_id          TEXT PRIMARY KEY,
+  anydesk_id      TEXT NOT NULL,
+  iot_id          TEXT NOT NULL DEFAULT '',
+  label_type      TEXT NOT NULL DEFAULT 'box_15x40' CHECK (label_type IN ('box_15x40', 'anydesk_only')),
+  status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'printing', 'done', 'failed', 'cancelled')),
+  requested_by    TEXT NOT NULL DEFAULT '',
+  claimed_by_host TEXT NOT NULL DEFAULT '',
+  claimed_by_user TEXT NOT NULL DEFAULT '',
+  error_message   TEXT NOT NULL DEFAULT '',
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  claimed_at      TIMESTAMPTZ,
+  completed_at    TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_print_jobs_pending_created
+  ON public.print_jobs (created_at ASC)
+  WHERE status = 'pending';
+
+CREATE INDEX IF NOT EXISTS idx_print_jobs_status_claimed
+  ON public.print_jobs (claimed_at ASC)
+  WHERE status = 'printing';
+
+CREATE INDEX IF NOT EXISTS idx_print_jobs_created_desc
+  ON public.print_jobs (created_at DESC);
+
 INSERT INTO public.app_users (username, full_name, password_hash, role, is_active, created_by)
 VALUES ('admin', 'Quản trị viên', '', 'super_admin', TRUE, 'system')
 ON CONFLICT (username) DO NOTHING;
@@ -156,6 +198,8 @@ ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_users    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.print_hosts  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.print_jobs   ENABLE ROW LEVEL SECURITY;
 
 -- 3. CÁC HÀM TIỆN ÍCH CHUẨN HÓA & XÁC THỰC ADMIN (SHA-256 + PEPPER)
 CREATE OR REPLACE FUNCTION public.sgl_norm_ad(val TEXT)
@@ -828,6 +872,42 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.sgl_cleanup_stale_print_jobs()
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  UPDATE public.print_jobs
+  SET status = 'failed',
+      error_message = 'Hết thời gian chờ Host máy in (quá 10 phút)',
+      completed_at = now()
+  WHERE status = 'pending'
+    AND created_at < now() - interval '10 minutes';
+
+  UPDATE public.print_jobs
+  SET status = 'failed',
+      error_message = 'Host máy in mất kết nối khi đang in',
+      completed_at = now()
+  WHERE status = 'printing'
+    AND claimed_at < now() - interval '45 seconds';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_get_online_print_hosts()
+RETURNS JSONB LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT coalesce(jsonb_agg(
+    jsonb_build_object(
+      'host_id', h.host_id,
+      'host_name', h.host_name,
+      'transport', h.transport,
+      'printer_label', h.printer_label,
+      'owner_username', h.owner_username,
+      'last_seen_at', to_char(h.last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+    ) ORDER BY h.last_seen_at DESC
+  ), '[]'::JSONB)
+  FROM public.print_hosts h
+  WHERE h.is_active = TRUE
+    AND h.last_seen_at >= now() - interval '25 seconds';
+$$;
+
 -- 6. ENTRY POINT CHÍNH: POST /rest/v1/rpc/sgl_webhook (TƯƠNG THÍCH 100% VỚI WEB, RBAC & ANDROID AGENT)
 CREATE OR REPLACE FUNCTION public.sgl_webhook(payload JSONB DEFAULT '{}'::JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
@@ -906,6 +986,21 @@ DECLARE
   v_hb_items JSONB;
   v_ret_days INTEGER;
   v_batch_lim INTEGER;
+  v_host_id TEXT;
+  v_host_name TEXT;
+  v_transport TEXT;
+  v_printer_label TEXT;
+  v_job_id TEXT;
+  v_job public.print_jobs%ROWTYPE;
+  v_job_ids JSONB := '[]'::JSONB;
+  v_pending_cnt INTEGER := 0;
+  v_hosts_json JSONB := '[]'::JSONB;
+  v_jobs_json JSONB := '[]'::JSONB;
+  v_label_type TEXT;
+  v_req_host BOOLEAN := TRUE;
+  v_claim_next BOOLEAN := TRUE;
+  v_success BOOLEAN := FALSE;
+  v_err_msg TEXT := '';
 BEGIN
   IF v_action = '' THEN
     RETURN jsonb_build_object(
@@ -2296,6 +2391,281 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok');
   END IF;
 
+  -- BROWSER PRINT HOST: HEARTBEAT & ATOMIC CLAIM JOB
+  IF v_action = 'print_host_heartbeat' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print_host') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền làm Host máy in (devices.print_host).');
+    END IF;
+    v_host_id := trim(coalesce(payload->>'host_id', ''));
+    IF v_host_id = '' THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu host_id');
+    END IF;
+    v_transport := lower(trim(coalesce(payload->>'transport', 'serial')));
+    IF v_transport NOT IN ('serial', 'ble', 'local') THEN
+      v_transport := 'serial';
+    END IF;
+    v_host_name := coalesce(nullif(trim(coalesce(payload->>'host_name', '')), ''), nullif(v_actor_user, ''), 'Host xưởng');
+    v_printer_label := coalesce(nullif(trim(coalesce(payload->>'printer_label', '')), ''), 'AiYin D11S');
+
+    INSERT INTO public.print_hosts (host_id, host_name, transport, printer_label, owner_username, is_active, last_seen_at)
+    VALUES (v_host_id, v_host_name, v_transport, v_printer_label, v_actor_user, TRUE, now())
+    ON CONFLICT (host_id) DO UPDATE
+      SET host_name = EXCLUDED.host_name,
+          transport = EXCLUDED.transport,
+          printer_label = EXCLUDED.printer_label,
+          owner_username = EXCLUDED.owner_username,
+          is_active = TRUE,
+          last_seen_at = now();
+
+    PERFORM public.sgl_cleanup_stale_print_jobs();
+
+    v_claim_next := CASE WHEN lower(trim(coalesce(payload->>'claim_next', 'true'))) IN ('false', '0', 'no') THEN FALSE ELSE TRUE END;
+    v_job := NULL;
+    IF v_claim_next THEN
+      UPDATE public.print_jobs
+      SET status = 'printing',
+          claimed_by_host = v_host_id,
+          claimed_by_user = v_actor_user,
+          claimed_at = now()
+      WHERE job_id = (
+        SELECT job_id FROM public.print_jobs
+        WHERE status = 'pending'
+        ORDER BY created_at ASC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING * INTO v_job;
+    END IF;
+
+    SELECT count(*) INTO v_pending_cnt FROM public.print_jobs WHERE status = 'pending';
+    v_hosts_json := public.sgl_get_online_print_hosts();
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'server_time', v_now_iso,
+      'pending_count', v_pending_cnt,
+      'online_hosts', v_hosts_json,
+      'job', CASE WHEN coalesce(v_job.job_id, '') <> '' THEN jsonb_build_object(
+        'job_id', v_job.job_id,
+        'anydesk_id', v_job.anydesk_id,
+        'iot_id', v_job.iot_id,
+        'label_type', v_job.label_type,
+        'status', v_job.status,
+        'requested_by', v_job.requested_by,
+        'created_at', to_char(v_job.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      ) ELSE NULL END
+    );
+  END IF;
+
+  -- BROWSER PRINT HOST: OFFLINE
+  IF v_action = 'print_host_offline' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print_host') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền tắt Host máy in (devices.print_host).');
+    END IF;
+    v_host_id := trim(coalesce(payload->>'host_id', ''));
+    IF v_host_id <> '' THEN
+      UPDATE public.print_hosts
+      SET is_active = FALSE,
+          last_seen_at = now()
+      WHERE host_id = v_host_id
+        AND (owner_username = v_actor_user OR public.sgl_actor_has_perm(v_actor, 'settings.manage'));
+    END IF;
+    RETURN jsonb_build_object('status', 'ok');
+  END IF;
+
+  -- BROWSER PRINT HOST: STATUS & RECENT JOBS
+  IF v_action = 'get_print_host_status' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print')
+       AND NOT public.sgl_actor_has_perm(v_actor, 'devices.print_host')
+       AND NOT public.sgl_actor_has_perm(v_actor, 'devices.view') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem trạng thái Host máy in.');
+    END IF;
+    PERFORM public.sgl_cleanup_stale_print_jobs();
+    v_hosts_json := public.sgl_get_online_print_hosts();
+    SELECT count(*) INTO v_pending_cnt FROM public.print_jobs WHERE status IN ('pending', 'printing');
+
+    IF lower(trim(coalesce(payload->>'include_recent_jobs', 'false'))) IN ('true', '1', 'yes') THEN
+      SELECT coalesce(jsonb_agg(sub.obj ORDER BY sub.created_at DESC), '[]'::JSONB) INTO v_jobs_json
+      FROM (
+        SELECT j.created_at, jsonb_build_object(
+          'job_id', j.job_id,
+          'anydesk_id', j.anydesk_id,
+          'iot_id', j.iot_id,
+          'label_type', j.label_type,
+          'status', j.status,
+          'requested_by', j.requested_by,
+          'claimed_by_host', j.claimed_by_host,
+          'claimed_by_user', j.claimed_by_user,
+          'error_message', j.error_message,
+          'created_at', to_char(j.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+          'completed_at', CASE WHEN j.completed_at IS NOT NULL THEN to_char(j.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE '' END
+        ) AS obj
+        FROM public.print_jobs j
+        ORDER BY j.created_at DESC
+        LIMIT 15
+      ) sub;
+    END IF;
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'has_online_host', (jsonb_array_length(v_hosts_json) > 0),
+      'online_hosts', v_hosts_json,
+      'pending_count', v_pending_cnt,
+      'recent_jobs', v_jobs_json,
+      'server_time', v_now_iso
+    );
+  END IF;
+
+  -- BROWSER PRINT HOST: ENQUEUE PRINT JOB(S)
+  IF v_action = 'enqueue_print_job' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền gửi lệnh in tem (devices.print).');
+    END IF;
+    PERFORM public.sgl_cleanup_stale_print_jobs();
+    v_hosts_json := public.sgl_get_online_print_hosts();
+    v_req_host := CASE WHEN lower(trim(coalesce(payload->>'require_online_host', 'true'))) IN ('false', '0', 'no') THEN FALSE ELSE TRUE END;
+    IF v_req_host AND jsonb_array_length(v_hosts_json) = 0 THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'NO_PRINT_HOST', 'message', 'Hiện chưa có Host máy in trình duyệt nào đang online.');
+    END IF;
+
+    v_macs := payload->'items';
+    IF jsonb_typeof(v_macs) = 'string' THEN
+      BEGIN
+        v_macs := (v_macs#>>'{}')::JSONB;
+      EXCEPTION WHEN OTHERS THEN
+        v_macs := NULL;
+      END;
+    END IF;
+    IF v_macs IS NULL OR jsonb_typeof(v_macs) <> 'array' THEN
+      v_macs := jsonb_build_array(jsonb_build_object(
+        'anydesk_id', coalesce(payload->>'anydesk_id', ''),
+        'iot_id', coalesce(payload->>'iot_id', ''),
+        'label_type', coalesce(payload->>'label_type', 'box_15x40')
+      ));
+    END IF;
+    IF jsonb_array_length(v_macs) = 0 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Danh sách tem cần in trống.');
+    END IF;
+    IF jsonb_array_length(v_macs) > 100 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Chỉ hỗ trợ tối đa 100 tem mỗi lần gửi.');
+    END IF;
+
+    v_job_ids := '[]'::JSONB;
+    FOR v_item IN SELECT jsonb_array_elements(v_macs) LOOP
+      v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
+      IF v_ad = '' OR lower(v_ad) IN ('chưacó', 'chuaco', 'unknown', 'null', 'undefined') THEN
+        CONTINUE;
+      END IF;
+      v_iot := trim(coalesce(v_item->>'iot_id', ''));
+      v_label_type := lower(trim(coalesce(v_item->>'label_type', 'box_15x40')));
+      IF v_label_type NOT IN ('box_15x40', 'anydesk_only') THEN
+        v_label_type := 'box_15x40';
+      END IF;
+      v_job_id := 'PRT_' || floor(extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || encode(extensions.gen_random_bytes(3), 'hex');
+      INSERT INTO public.print_jobs (job_id, anydesk_id, iot_id, label_type, status, requested_by)
+      VALUES (v_job_id, v_ad, v_iot, v_label_type, 'pending', v_actor_user);
+      v_job_ids := v_job_ids || to_jsonb(v_job_id);
+    END LOOP;
+
+    IF jsonb_array_length(v_job_ids) = 0 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không có mã AnyDesk hợp lệ để in tem.');
+    END IF;
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'job_id', v_job_ids->>0,
+      'job_ids', v_job_ids,
+      'count', jsonb_array_length(v_job_ids),
+      'online_hosts', v_hosts_json
+    );
+  END IF;
+
+  -- BROWSER PRINT HOST: COMPLETE JOB
+  IF v_action = 'complete_print_job' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print_host') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xác nhận lệnh in (devices.print_host).');
+    END IF;
+    v_job_id := trim(coalesce(payload->>'job_id', ''));
+    v_host_id := trim(coalesce(payload->>'host_id', ''));
+    IF v_job_id = '' THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu job_id');
+    END IF;
+    v_success := lower(trim(coalesce(payload->>'success', 'false'))) IN ('true', '1', 'yes');
+    v_err_msg := left(trim(coalesce(payload->>'error_message', '')), 500);
+
+    UPDATE public.print_jobs
+    SET status = CASE WHEN v_success THEN 'done' ELSE 'failed' END,
+        error_message = CASE WHEN v_success THEN '' ELSE v_err_msg END,
+        completed_at = now()
+    WHERE job_id = v_job_id
+      AND (claimed_by_host = v_host_id OR claimed_by_host = '' OR public.sgl_actor_has_perm(v_actor, 'settings.manage'));
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy hoặc không có quyền cập nhật lệnh in: ' || v_job_id);
+    END IF;
+
+    IF v_host_id <> '' THEN
+      UPDATE public.print_hosts
+      SET last_seen_at = now(), is_active = TRUE
+      WHERE host_id = v_host_id AND owner_username = v_actor_user;
+    END IF;
+
+    RETURN jsonb_build_object('status', 'ok', 'job_id', v_job_id);
+  END IF;
+
+  -- BROWSER PRINT HOST: CHECK JOB STATUS
+  IF v_action = 'get_print_job_status' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print')
+       AND NOT public.sgl_actor_has_perm(v_actor, 'devices.print_host') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền xem trạng thái lệnh in.');
+    END IF;
+    PERFORM public.sgl_cleanup_stale_print_jobs();
+    v_job_id := trim(coalesce(payload->>'job_id', ''));
+    v_macs := payload->'job_ids';
+    IF jsonb_typeof(v_macs) = 'string' THEN
+      BEGIN
+        v_macs := (v_macs#>>'{}')::JSONB;
+      EXCEPTION WHEN OTHERS THEN
+        v_macs := NULL;
+      END;
+    END IF;
+    IF v_macs IS NULL OR jsonb_typeof(v_macs) <> 'array' THEN
+      IF v_job_id <> '' THEN
+        v_macs := jsonb_build_array(v_job_id);
+      ELSE
+        v_macs := '[]'::JSONB;
+      END IF;
+    END IF;
+    IF jsonb_array_length(v_macs) = 0 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu job_id hoặc job_ids.');
+    END IF;
+
+    SELECT coalesce(jsonb_agg(sub.obj ORDER BY sub.created_at ASC), '[]'::JSONB) INTO v_jobs_json
+    FROM (
+      SELECT j.created_at, jsonb_build_object(
+        'job_id', j.job_id,
+        'anydesk_id', j.anydesk_id,
+        'iot_id', j.iot_id,
+        'label_type', j.label_type,
+        'status', j.status,
+        'requested_by', j.requested_by,
+        'claimed_by_host', j.claimed_by_host,
+        'claimed_by_user', j.claimed_by_user,
+        'error_message', j.error_message,
+        'created_at', to_char(j.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'completed_at', CASE WHEN j.completed_at IS NOT NULL THEN to_char(j.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE '' END
+      ) AS obj
+      FROM public.print_jobs j
+      WHERE j.job_id IN (SELECT jsonb_array_elements_text(v_macs))
+      LIMIT 100
+    ) sub;
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'job', CASE WHEN jsonb_array_length(v_jobs_json) > 0 THEN v_jobs_json->0 ELSE NULL END,
+      'jobs', v_jobs_json
+    );
+  END IF;
+
   -- BATCH IMPORT DEVICES
   IF v_action = 'batch_import_devices' THEN
     IF NOT public.sgl_actor_has_perm(v_actor, 'devices.import') THEN
@@ -2359,6 +2729,21 @@ BEGIN
     )
     DELETE FROM public.heartbeats h USING doomed d WHERE h.id = d.id;
     GET DIAGNOSTICS v_cnt = ROW_COUNT;
+
+    WITH doomed_jobs AS (
+      SELECT job_id FROM public.print_jobs
+      WHERE status IN ('done', 'failed', 'cancelled')
+        AND created_at < now() - make_interval(days => v_ret_days)
+      ORDER BY created_at ASC
+      LIMIT v_batch_lim
+    )
+    DELETE FROM public.print_jobs p USING doomed_jobs dj WHERE p.job_id = dj.job_id;
+
+    UPDATE public.print_hosts
+    SET is_active = FALSE
+    WHERE is_active = TRUE
+      AND last_seen_at < now() - interval '1 day';
+
     RETURN jsonb_build_object('status', 'ok', 'deleted', v_cnt, 'retention_days', v_ret_days);
   END IF;
 
@@ -2396,6 +2781,35 @@ BEGIN
 END;
 $$;
 
+INSERT INTO public.templates(template_name, steps_json, description, created_by, created_at)
+VALUES (
+  'reinstall_stage1_anydesk',
+  '[
+  {
+    "action": "shell_cmd",
+    "params": {
+      "cmd": "appops set com.anydesk.anydeskandroid PROJECT_MEDIA allow ; appops set com.anydesk.anydeskandroid SYSTEM_ALERT_WINDOW allow ; settings put secure enabled_accessibility_services com.anydesk.adcontrol.aosp/com.anydesk.adcontrol.AccService:com.anydesk.adcontrol.ad1/com.anydesk.adcontrol.AccService ; settings put secure accessibility_enabled 1 ; dumpsys deviceidle whitelist +com.anydesk.anydeskandroid >/dev/null 2>&1 ; cmd appops set com.anydesk.anydeskandroid RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; cmd appops set com.anydesk.anydeskandroid RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; true"
+    }
+  },
+  {
+    "action": "shell_cmd",
+    "params": {
+      "cmd": "has_id=\"\" ; for base in /data_mirror/data_de/null/0/com.anydesk.anydeskandroid /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid /data/user_de/0/com.anydesk.anydeskandroid /data/user/0/com.anydesk.anydeskandroid /data/data/com.anydesk.anydeskandroid; do   for f in \"$base/files/.anydesk/system.conf\" \"$base/files/.anydesk/service.conf\"; do     if [ -f \"$f\" ] && grep -q ''ad.anynet.id='' \"$f\" 2>/dev/null; then has_id=\"1\"; fi;   done; done ; if [ -z \"$has_id\" ]; then   monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 ;   i=0; while [ $i -lt 10 ]; do sleep 1;     for base in /data_mirror/data_de/null/0/com.anydesk.anydeskandroid /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid /data/user_de/0/com.anydesk.anydeskandroid /data/user/0/com.anydesk.anydeskandroid /data/data/com.anydesk.anydeskandroid; do       if [ -f \"$base/files/.anydesk/system.conf\" ] && grep -q ''ad.anynet.id='' \"$base/files/.anydesk/system.conf\" 2>/dev/null; then i=10; fi;     done; i=$((i+1));   done; fi"
+    }
+  },
+  {
+    "action": "shell_cmd",
+    "params": {
+      "cmd": "monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 ; sleep 2"
+    }
+  }
+]',
+  'GĐ1: Cài lại AnyDesk + Mật khẩu + Cấp quyền (giữ nguyên mọi app & dự án)',
+  'admin',
+  to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+)
+ON CONFLICT (template_name) DO NOTHING;
+
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
@@ -2420,6 +2834,8 @@ REVOKE ALL ON FUNCTION public.sgl_actor_has_perm(JSONB, TEXT) FROM PUBLIC, anon,
 REVOKE ALL ON FUNCTION public.sgl_write_audit(JSONB, TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_record_qa_event(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_upsert_device(TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_cleanup_stale_print_jobs() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_get_online_print_hosts() FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.sgl_webhook(JSONB) TO anon, authenticated, service_role;
 

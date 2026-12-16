@@ -115,6 +115,7 @@ let state = {
   qaLogsLoadingMonths: new Set(),
   qaLogsAllLoaded: false,
   templates: [],
+  stage1AnydeskConfigFiles: { serviceConf: "", systemConf: "", userConf: "", sharedPrefs: {} },
   tasks: [],
   selectedMacs: new Set(),
   filteredDevices: [],
@@ -135,12 +136,28 @@ let state = {
   currentUser: null,
   usersList: [],
   auditLogs: [],
-  roleDefinitions: null
+  roleDefinitions: null,
+  browserPrintHost: {
+    active: false,
+    hostId: "",
+    hostName: localStorage.getItem("sgl_printer_host_name") || "",
+    transport: "",
+    printerLabel: "",
+    density: parseInt(localStorage.getItem("sgl_printer_density") || "3", 10) || 3,
+    printedCount: 0,
+    busy: false,
+    pollTimer: null,
+    wakeLock: null,
+    onlineHosts: [],
+    recentJobs: [],
+    localUsbRunning: false
+  }
 };
 
 let searchDebounceTimer = null;
 let deltaIntervalId = null;
 let visibilityListenerBound = false;
+let printHostUnloadBound = false;
 
 function isUsingSupabaseBackend() {
   const u = String(state.webhookUrl || "");
@@ -284,6 +301,311 @@ try {
   updateThemeButtons(getCurrentTheme());
 } catch (e) {}
 
+const STAGE1_ANYDESK_PERMS_CMD =
+  "appops set com.anydesk.anydeskandroid PROJECT_MEDIA allow ; " +
+  "appops set com.anydesk.anydeskandroid SYSTEM_ALERT_WINDOW allow ; " +
+  "settings put secure enabled_accessibility_services com.anydesk.adcontrol.aosp/com.anydesk.adcontrol.AccService:com.anydesk.adcontrol.ad1/com.anydesk.adcontrol.AccService ; " +
+  "settings put secure accessibility_enabled 1 ; " +
+  "dumpsys deviceidle whitelist +com.anydesk.anydeskandroid >/dev/null 2>&1 ; " +
+  "cmd appops set com.anydesk.anydeskandroid RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
+  "cmd appops set com.anydesk.anydeskandroid RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; true";
+
+const STAGE1_ANYDESK_INIT_CMD =
+  'has_id="" ; ' +
+  'for base in /data_mirror/data_de/null/0/com.anydesk.anydeskandroid /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid /data/user_de/0/com.anydesk.anydeskandroid /data/user/0/com.anydesk.anydeskandroid /data/data/com.anydesk.anydeskandroid; do ' +
+  '  for f in "$base/files/.anydesk/system.conf" "$base/files/.anydesk/service.conf"; do ' +
+  '    if [ -f "$f" ] && grep -q \'ad.anynet.id=\' "$f" 2>/dev/null; then has_id="1"; fi; ' +
+  '  done; ' +
+  'done ; ' +
+  'if [ -z "$has_id" ]; then ' +
+  '  monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 ; ' +
+  '  i=0; while [ $i -lt 10 ]; do sleep 1; ' +
+  '    for base in /data_mirror/data_de/null/0/com.anydesk.anydeskandroid /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid /data/user_de/0/com.anydesk.anydeskandroid /data/user/0/com.anydesk.anydeskandroid /data/data/com.anydesk.anydeskandroid; do ' +
+  '      if [ -f "$base/files/.anydesk/system.conf" ] && grep -q \'ad.anynet.id=\' "$base/files/.anydesk/system.conf" 2>/dev/null; then i=10; fi; ' +
+  '    done; i=$((i+1)); ' +
+  '  done; ' +
+  'fi';
+
+function normalizeApkDownloadUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (e) {
+    return "";
+  }
+  const proto = (parsed.protocol || "").toLowerCase();
+  if (proto !== "https:" && proto !== "http:") {
+    return "";
+  }
+  const host = (parsed.hostname || "").toLowerCase();
+  if (host === "drive.google.com" || host === "drive.usercontent.google.com") {
+    const match = trimmed.match(/(?:\/file\/d\/|[?&]id=)([a-zA-Z0-9_-]{20,})/);
+    if (match && match[1]) {
+      return `https://drive.usercontent.google.com/download?id=${match[1]}&export=download&confirm=t`;
+    }
+  }
+  return trimmed;
+}
+
+function stripAnydeskIdentityLines(rawText) {
+  const normalized = String(rawText || "").replace(/\r\n?/g, "\n");
+  const kept = normalized
+    .split("\n")
+    .filter(line => !/^\s*ad\.anynet\.(id|cert|pkey|alias|register)\b/i.test(line));
+  const joined = kept.join("\n").trim();
+  return joined ? `${joined}\n` : "";
+}
+
+function utf8EncodeBytes(str) {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(str);
+  }
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes.push(code);
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(++i);
+      const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f)
+      );
+    } else {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
+  }
+  return bytes;
+}
+
+function encodeUtf8ToBase64(text) {
+  const str = String(text || "");
+  if (typeof TextEncoder !== "undefined" && typeof btoa === "function") {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin);
+  }
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(str, "utf8").toString("base64");
+  }
+  const bytes = utf8EncodeBytes(str);
+  if (typeof btoa === "function") {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin);
+  }
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += alphabet[(n >> 18) & 63];
+    out += alphabet[(n >> 12) & 63];
+    out += has1 ? alphabet[(n >> 6) & 63] : "=";
+    out += has2 ? alphabet[n & 63] : "=";
+  }
+  return out;
+}
+
+function buildAnydeskConfigRestoreShellCmd(configFiles) {
+  const cfg = configFiles && typeof configFiles === "object" ? configFiles : {};
+  const confEntries = [
+    ["service.conf", stripAnydeskIdentityLines(cfg.serviceConf || cfg["service.conf"] || "")],
+    ["system.conf", stripAnydeskIdentityLines(cfg.systemConf || cfg["system.conf"] || "")],
+    ["user.conf", stripAnydeskIdentityLines(cfg.userConf || cfg["user.conf"] || "")]
+  ].filter(([, content]) => content.length > 0);
+
+  const sharedPrefsMap = cfg.sharedPrefs && typeof cfg.sharedPrefs === "object" ? cfg.sharedPrefs : {};
+  const xmlEntries = Object.entries(sharedPrefsMap)
+    .map(([fileName, content]) => [
+      String(fileName || "").split(/[\\/]/).pop(),
+      String(content || "").replace(/\r\n?/g, "\n")
+    ])
+    .filter(([baseName, content]) => (
+      /^[a-zA-Z0-9._-]+\.xml$/.test(baseName) &&
+      !baseName.includes("..") &&
+      content.trim().length > 0
+    ));
+
+  if (confEntries.length === 0 && xmlEntries.length === 0) {
+    return "";
+  }
+
+  const lines = [
+    "am force-stop com.anydesk.anydeskandroid 2>/dev/null || true",
+    "sleep 1",
+    "T=/data/local/tmp/sgl_ad_tpl",
+    'mkdir -p "$T/shared_prefs"',
+    'dec_b64() { if command -v base64 >/dev/null 2>&1; then printf \'%s\\n\' "$1" | base64 -d; elif command -v toybox >/dev/null 2>&1; then printf \'%s\\n\' "$1" | toybox base64 -d; else printf \'%s\\n\' "$1" | busybox base64 -d; fi; }'
+  ];
+
+  for (const [confName, content] of confEntries) {
+    lines.push(`dec_b64 '${encodeUtf8ToBase64(content)}' > "$T/${confName}"`);
+  }
+
+  for (const [xmlName, content] of xmlEntries) {
+    lines.push(`dec_b64 '${encodeUtf8ToBase64(content)}' > "$T/shared_prefs/${xmlName}"`);
+  }
+
+  let loopCmd =
+    "for base in /data_mirror/data_de/null/0/com.anydesk.anydeskandroid /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid /data/user_de/0/com.anydesk.anydeskandroid /data/user/0/com.anydesk.anydeskandroid /data/data/com.anydesk.anydeskandroid; do " +
+    '  target="$base/files/.anydesk"; ' +
+    '  OWNER=$(stat -c "%u:%g" "$base" 2>/dev/null); ';
+
+  if (confEntries.length > 0) {
+    loopCmd +=
+      '  if [ -d "$target" ]; then ' +
+      "    for f in service.conf system.conf user.conf; do " +
+      '      if [ -s "$T/$f" ]; then ' +
+      '        rm -f "$target/$f.new"; ' +
+      '        if [ -f "$target/$f" ]; then ' +
+      '          grep -E \'^ad\\.anynet\\.(id|cert|pkey|alias|register)\' "$target/$f" > "$target/$f.new" 2>/dev/null || true; ' +
+      "        fi; " +
+      '        cat "$T/$f" >> "$target/$f.new"; ' +
+      '        mv "$target/$f.new" "$target/$f"; ' +
+      "      fi; " +
+      "    done; " +
+      '    if [ -n "$OWNER" ]; then chown -R $OWNER "$base/files" 2>/dev/null; fi; ' +
+      '    chmod 600 "$target"/*.conf 2>/dev/null; ' +
+      "  fi; ";
+  }
+
+  if (xmlEntries.length > 0) {
+    loopCmd +=
+      '  if [ -d "$base" ]; then ' +
+      '    mkdir -p "$base/shared_prefs" 2>/dev/null; ' +
+      '    cp -f "$T/shared_prefs/"*.xml "$base/shared_prefs/" 2>/dev/null || true; ' +
+      '    if [ -n "$OWNER" ]; then chown -R $OWNER "$base/shared_prefs" 2>/dev/null; fi; ' +
+      '    chmod 660 "$base/shared_prefs/"*.xml 2>/dev/null; ' +
+      "  fi; ";
+  }
+
+  loopCmd += "done";
+  lines.push(loopCmd);
+  lines.push('rm -f "$T/shared_prefs/"* "$T/"* 2>/dev/null ; rmdir "$T/shared_prefs" "$T" 2>/dev/null || true ; sync');
+
+  return lines.join(" ; ");
+}
+
+function buildStage1AnydeskSteps(options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const anydeskUrl = normalizeApkDownloadUrl(opts.anydeskUrl || "");
+  const adcontrolUrl = normalizeApkDownloadUrl(opts.adcontrolUrl || "");
+  const steps = [];
+  const cleanupFiles = [];
+
+  if (anydeskUrl) {
+    steps.push({
+      action: "shell_cmd",
+      params: {
+        cmd: "am force-stop com.anydesk.anydeskandroid 2>/dev/null || true"
+      }
+    });
+    steps.push({
+      action: "download_apk",
+      params: {
+        url: anydeskUrl,
+        save_as: "02_anydesk.apk"
+      }
+    });
+    steps.push({
+      action: "install_apk",
+      params: {
+        file: "02_anydesk.apk"
+      }
+    });
+    cleanupFiles.push("/sdcard/SGL_Tasks/02_anydesk.apk");
+  }
+
+  if (adcontrolUrl) {
+    steps.push({
+      action: "download_apk",
+      params: {
+        url: adcontrolUrl,
+        save_as: "03_adcontrol-aosp.apk"
+      }
+    });
+    steps.push({
+      action: "install_apk",
+      params: {
+        file: "03_adcontrol-aosp.apk"
+      }
+    });
+    cleanupFiles.push("/sdcard/SGL_Tasks/03_adcontrol-aosp.apk");
+  }
+
+  steps.push({
+    action: "shell_cmd",
+    params: {
+      cmd: STAGE1_ANYDESK_PERMS_CMD
+    }
+  });
+
+  steps.push({
+    action: "shell_cmd",
+    params: {
+      cmd: STAGE1_ANYDESK_INIT_CMD
+    }
+  });
+
+  const restoreCmd = buildAnydeskConfigRestoreShellCmd(opts.configFiles);
+  if (restoreCmd) {
+    steps.push({
+      action: "shell_cmd",
+      params: {
+        cmd: restoreCmd
+      }
+    });
+  }
+
+  const cleanupPrefix = cleanupFiles.length > 0
+    ? `rm -f ${cleanupFiles.join(" ")} 2>/dev/null ; `
+    : "";
+
+  steps.push({
+    action: "shell_cmd",
+    params: {
+      cmd: `${cleanupPrefix}monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 ; sleep 2`
+    }
+  });
+
+  return steps;
+}
+
+function mergeTemplatesWithDefaults(cloudTemplates) {
+  const cloudList = Array.isArray(cloudTemplates) ? cloudTemplates : [];
+  const merged = cloudList.map(t => ({ ...t, _isBuiltInOnly: false }));
+  const existingNames = new Set(
+    merged
+      .map(t => String((t && t.template_name) || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  for (const defTpl of DEFAULT_TEMPLATES) {
+    const key = String(defTpl.template_name || "").trim().toLowerCase();
+    if (key && !existingNames.has(key)) {
+      merged.push({ ...defTpl, _isBuiltInOnly: true });
+      existingNames.add(key);
+    }
+  }
+  return merged;
+}
+
 const DEFAULT_TEMPLATES = [
   {
     template_name: "deploy_radio_36",
@@ -394,6 +716,11 @@ const DEFAULT_TEMPLATES = [
         }
       }
     ], null, 2)
+  },
+  {
+    template_name: "reinstall_stage1_anydesk",
+    description: "GĐ1: Cài lại AnyDesk + Mật khẩu + Cấp quyền (giữ nguyên mọi app & dự án)",
+    steps_json: JSON.stringify(buildStage1AnydeskSteps(), null, 2)
   }
 ];
 
@@ -1079,6 +1406,9 @@ function togglePasswordVisibility() {
 }
 
 function handleLogout(customMsg) {
+  if (state.browserPrintHost && state.browserPrintHost.active) {
+    stopBrowserPrintHost(true);
+  }
   const prevSess = getStoredAuthSession();
   if (prevSess && prevSess.mode === "supabase_rbac" && prevSess.token && isUsingSupabaseBackend()) {
     try {
@@ -1117,6 +1447,12 @@ function handleLogout(customMsg) {
     state.qaLogsLoadingMonths.clear();
   }
   state.qaLogsAllLoaded = false;
+  if (state.browserPrintHost) {
+    state.browserPrintHost.onlineHosts = [];
+    state.browserPrintHost.recentJobs = [];
+    state.browserPrintHost.printedCount = 0;
+    state.browserPrintHost.localUsbRunning = false;
+  }
   for (const tbId of ["deviceTableBody", "tasksTableBody", "usersTableBody", "auditLogsTableBody"]) {
     const tbEl = document.getElementById(tbId);
     if (tbEl) tbEl.innerHTML = "";
@@ -1234,6 +1570,18 @@ function initDelegatedHandlers() {
       case "delete-user":
         deleteUserAccount(Number(target.getAttribute("data-user-id")), target.getAttribute("data-username") || "");
         break;
+      case "stage1-pick-folder":
+        document.getElementById("inpStage1ConfigFolder")?.click();
+        break;
+      case "stage1-pick-files":
+        document.getElementById("inpStage1ConfigFiles")?.click();
+        break;
+      case "stage1-clear-config":
+        clearStage1AnydeskConfigFiles();
+        break;
+      case "stage1-generate-json":
+        applyStage1AnydeskWizard();
+        break;
       default:
         break;
     }
@@ -1242,8 +1590,19 @@ function initDelegatedHandlers() {
   document.addEventListener("change", (evt) => {
     const target = evt && evt.target;
     if (!target || typeof target.getAttribute !== "function") return;
-    if (target.getAttribute("data-action") === "toggle-select") {
+    const action = target.getAttribute("data-action");
+    if (action === "toggle-select") {
       toggleSelectDevice(target.getAttribute("data-mac") || "", !!target.checked, target);
+    } else if (action === "stage1-config-folder-change" || action === "stage1-config-files-change") {
+      handleStage1AnydeskFilesSelected(target.files);
+    }
+  });
+
+  document.addEventListener("input", (evt) => {
+    const target = evt && evt.target;
+    if (!target || typeof target.getAttribute !== "function") return;
+    if (target.getAttribute("data-clear-invalid") === "true" && target.hasAttribute("aria-invalid")) {
+      target.removeAttribute("aria-invalid");
     }
   });
 }
@@ -1753,6 +2112,12 @@ async function refreshAllData() {
         state.qaLogs = qaRes.logs.concat(otherMonthsLogs);
         if (state.qaLogsLoadedMonths) state.qaLogsLoadedMonths.add(curQaMonth);
         state.qaLogsAllLoaded = false;
+  if (state.browserPrintHost) {
+    state.browserPrintHost.onlineHosts = [];
+    state.browserPrintHost.recentJobs = [];
+    state.browserPrintHost.printedCount = 0;
+    state.browserPrintHost.localUsbRunning = false;
+  }
       } else {
         state.qaLogs = qaRes.logs;
         state.qaLogsAllLoaded = true;
@@ -1773,7 +2138,7 @@ async function refreshAllData() {
     }
 
     if (tplRes && Array.isArray(tplRes.templates) && tplRes.templates.length > 0) {
-      state.templates = tplRes.templates;
+      state.templates = mergeTemplatesWithDefaults(tplRes.templates);
       // Tự động đồng bộ cấu hình máy in từ Cloud nếu client chưa có hoặc nếu Cloud có URL mới
       const printerTpl = tplRes.templates.find(t => t.template_name === "sgl_printer_config");
       if (printerTpl) {
@@ -1792,7 +2157,7 @@ async function refreshAllData() {
         } catch (e) {}
       }
     } else {
-      state.templates = DEFAULT_TEMPLATES;
+      state.templates = DEFAULT_TEMPLATES.map(t => ({ ...t, _isBuiltInOnly: true }));
     }
 
     updateProjectFiltersAndPills();
@@ -3480,12 +3845,15 @@ function renderTemplatesUI() {
   const listEl = document.getElementById("templateListContainer");
   if (listEl) {
     listEl.innerHTML = state.templates.map(t => `
-      <div style="padding:12px; background:var(--bg-input); border:1px solid var(--border-subtle); border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
-        <div>
-          <div class="mono" style="color:var(--accent-cyan); font-weight:700;">${escapeHtml(t.template_name)}</div>
-          <div style="font-size:12px; color:var(--text-secondary);">${escapeHtml(t.description || "")}</div>
+      <div class="template-card-item">
+        <div class="template-card-meta">
+          <div class="template-card-head">
+            <span class="mono template-card-name">${escapeHtml(t.template_name)}</span>
+            ${t._isBuiltInOnly ? '<span class="badge badge-soft">Mẫu sẵn · Chưa lưu Cloud</span>' : ""}
+          </div>
+          <div class="template-card-desc">${escapeHtml(t.description || "")}</div>
         </div>
-        <button class="btn btn-outline btn-sm" data-action="load-template" data-template="${escapeHtml(t.template_name)}">
+        <button type="button" class="btn btn-outline btn-sm" data-action="load-template" data-template="${escapeHtml(t.template_name)}">
           ✏️ Sửa
         </button>
       </div>
@@ -3616,6 +3984,10 @@ function loadTemplateIntoBuilder(tplName) {
   } catch (e) {
     document.getElementById("txtBuilderJson").value = tpl.steps_json || "[]";
   }
+  const wizardEl = document.getElementById("stage1AnydeskWizard");
+  if (wizardEl && tplName === "reinstall_stage1_anydesk") {
+    wizardEl.open = true;
+  }
   showToast(`Đã nạp kịch bản '${tplName}' vào trình chỉnh sửa.`);
 }
 
@@ -3636,7 +4008,8 @@ function addBuilderStep(actionType) {
     start_app: { action: "start_app", params: { package: "com.app.ics_content_management" } },
     extract_ics_mac: { action: "extract_ics_mac", params: { package: "com.app.ics_content_management" } },
     report_field: { action: "report_field", params: { field: "software", value: "VNPT ICS" } },
-    download_apk: { action: "download_apk", params: { url: "https://example.com/app.apk", save_as: "app.apk" } }
+    download_apk: { action: "download_apk", params: { url: "https://example.com/app.apk", save_as: "app.apk" } },
+    grant_anydesk_perms: { action: "shell_cmd", params: { cmd: STAGE1_ANYDESK_PERMS_CMD } }
   };
 
   if (samples[actionType]) {
@@ -3679,6 +4052,186 @@ async function saveCustomTemplate() {
   } catch (err) {
     showToast(`❌ Lỗi kết nối: ${err.message}`, true);
   }
+}
+
+function readLocalFileAsText(file) {
+  if (file && typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      reject(new Error("Trình duyệt không hỗ trợ đọc file cục bộ."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("Lỗi đọc file."));
+    reader.readAsText(file);
+  });
+}
+
+function renderStage1ConfigStatus() {
+  const statusEl = document.getElementById("lblStage1ConfigStatus");
+  const clearBtn = document.getElementById("btnStage1ClearConfig");
+  const cfg = state.stage1AnydeskConfigFiles || { serviceConf: "", systemConf: "", userConf: "", sharedPrefs: {} };
+  const loadedNames = [];
+  if (cfg.serviceConf) loadedNames.push("service.conf");
+  if (cfg.systemConf) loadedNames.push("system.conf");
+  if (cfg.userConf) loadedNames.push("user.conf");
+  const xmlNames = Object.keys(cfg.sharedPrefs || {});
+  xmlNames.forEach(n => loadedNames.push(`shared_prefs/${n}`));
+
+  if (statusEl) {
+    if (loadedNames.length > 0) {
+      statusEl.textContent = `✔ Đã nạp ${loadedNames.length} file cấu hình (${loadedNames.join(", ")}) — đã tự lọc bỏ ID/cert thiết bị cũ.`;
+      statusEl.classList.add("is-loaded");
+    } else {
+      statusEl.textContent = "Chưa nạp thư mục anydesk_config (bỏ qua bước ghi mật khẩu nếu để trống).";
+      statusEl.classList.remove("is-loaded");
+    }
+  }
+  if (clearBtn) {
+    clearBtn.hidden = loadedNames.length === 0;
+  }
+}
+
+async function handleStage1AnydeskFilesSelected(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+
+  const nextCfg = {
+    serviceConf: state.stage1AnydeskConfigFiles?.serviceConf || "",
+    systemConf: state.stage1AnydeskConfigFiles?.systemConf || "",
+    userConf: state.stage1AnydeskConfigFiles?.userConf || "",
+    sharedPrefs: { ...(state.stage1AnydeskConfigFiles?.sharedPrefs || {}) }
+  };
+
+  let loadedCount = 0;
+  let skippedLarge = 0;
+  for (const file of files) {
+    if (!file) continue;
+    const rawName = String(file.name || "").trim();
+    const lowerName = rawName.toLowerCase();
+    const isConf = lowerName === "service.conf" || lowerName === "system.conf" || lowerName === "user.conf";
+    const isSafeXml = /^[a-zA-Z0-9._-]+\.xml$/.test(rawName) && !rawName.includes("..");
+    if (!isConf && !isSafeXml) continue;
+    if (typeof file.size === "number" && file.size > 65536) {
+      skippedLarge++;
+      continue;
+    }
+
+    try {
+      const content = await readLocalFileAsText(file);
+      if (lowerName === "service.conf") {
+        const cleaned = stripAnydeskIdentityLines(content);
+        if (cleaned) { nextCfg.serviceConf = cleaned; loadedCount++; }
+      } else if (lowerName === "system.conf") {
+        const cleaned = stripAnydeskIdentityLines(content);
+        if (cleaned) { nextCfg.systemConf = cleaned; loadedCount++; }
+      } else if (lowerName === "user.conf") {
+        const cleaned = stripAnydeskIdentityLines(content);
+        if (cleaned) { nextCfg.userConf = cleaned; loadedCount++; }
+      } else if (isSafeXml && content.trim()) {
+        nextCfg.sharedPrefs[rawName] = content.replace(/\r\n?/g, "\n");
+        loadedCount++;
+      }
+    } catch (e) {}
+  }
+
+  state.stage1AnydeskConfigFiles = nextCfg;
+  renderStage1ConfigStatus();
+  if (loadedCount > 0) {
+    showToast(`✔ Đã nạp ${loadedCount} file cấu hình AnyDesk (đã tự bỏ ID/cert thiết bị cũ).`);
+  } else if (skippedLarge > 0) {
+    showToast("⚠️ File cấu hình vượt quá 64 KB đã bị bỏ qua.", true);
+  } else {
+    showToast("⚠️ Không tìm thấy file service.conf, system.conf, user.conf hoặc .xml hợp lệ.", true);
+  }
+}
+
+function clearStage1AnydeskConfigFiles() {
+  state.stage1AnydeskConfigFiles = { serviceConf: "", systemConf: "", userConf: "", sharedPrefs: {} };
+  const folderInp = document.getElementById("inpStage1ConfigFolder");
+  const filesInp = document.getElementById("inpStage1ConfigFiles");
+  if (folderInp) folderInp.value = "";
+  if (filesInp) filesInp.value = "";
+  renderStage1ConfigStatus();
+  const feedbackEl = document.getElementById("stage1WizardFeedback");
+  if (feedbackEl) {
+    feedbackEl.textContent = "Đã xóa cấu hình anydesk_config đã nạp.";
+    feedbackEl.classList.remove("is-error");
+  }
+}
+
+function applyStage1AnydeskWizard() {
+  const anydeskInp = document.getElementById("txtStage1AnydeskUrl");
+  const adcontrolInp = document.getElementById("txtStage1AdcontrolUrl");
+  const feedbackEl = document.getElementById("stage1WizardFeedback");
+
+  const rawAnydeskUrl = (anydeskInp ? anydeskInp.value : "").trim();
+  const rawAdcontrolUrl = (adcontrolInp ? adcontrolInp.value : "").trim();
+
+  if (anydeskInp) anydeskInp.removeAttribute("aria-invalid");
+  if (adcontrolInp) adcontrolInp.removeAttribute("aria-invalid");
+
+  const anydeskUrl = rawAnydeskUrl ? normalizeApkDownloadUrl(rawAnydeskUrl) : "";
+  if (rawAnydeskUrl && !anydeskUrl) {
+    if (anydeskInp) {
+      anydeskInp.setAttribute("aria-invalid", "true");
+      anydeskInp.focus();
+    }
+    if (feedbackEl) {
+      feedbackEl.textContent = "❌ Link 02_anydesk.apk không hợp lệ (cần http:// hoặc https://).";
+      feedbackEl.classList.add("is-error");
+    }
+    showToast("❌ Link 02_anydesk.apk không hợp lệ!", true);
+    return;
+  }
+
+  const adcontrolUrl = rawAdcontrolUrl ? normalizeApkDownloadUrl(rawAdcontrolUrl) : "";
+  if (rawAdcontrolUrl && !adcontrolUrl) {
+    if (adcontrolInp) {
+      adcontrolInp.setAttribute("aria-invalid", "true");
+      adcontrolInp.focus();
+    }
+    if (feedbackEl) {
+      feedbackEl.textContent = "❌ Link 03_adcontrol-aosp.apk không hợp lệ (cần http:// hoặc https://).";
+      feedbackEl.classList.add("is-error");
+    }
+    showToast("❌ Link 03_adcontrol-aosp.apk không hợp lệ!", true);
+    return;
+  }
+
+  const cfg = state.stage1AnydeskConfigFiles || { serviceConf: "", systemConf: "", userConf: "", sharedPrefs: {} };
+  const steps = buildStage1AnydeskSteps({
+    anydeskUrl,
+    adcontrolUrl,
+    configFiles: cfg
+  });
+
+  const parts = [];
+  if (anydeskUrl || adcontrolUrl) {
+    const apks = [];
+    if (anydeskUrl) apks.push("AnyDesk");
+    if (adcontrolUrl) apks.push("ADControl");
+    parts.push(`Cài lại ${apks.join(" + ")}`);
+  }
+  const hasConfig = Boolean(cfg.serviceConf || cfg.systemConf || cfg.userConf || Object.keys(cfg.sharedPrefs || {}).length > 0);
+  if (hasConfig) parts.push("Nạp mật khẩu");
+  parts.push("Cấp quyền");
+
+  const nameEl = document.getElementById("txtBuilderName");
+  const descEl = document.getElementById("txtBuilderDesc");
+  const jsonEl = document.getElementById("txtBuilderJson");
+  if (nameEl) nameEl.value = "reinstall_stage1_anydesk";
+  if (descEl) descEl.value = `GĐ1: ${parts.join(" + ")} (giữ nguyên mọi app & dự án)`;
+  if (jsonEl) jsonEl.value = JSON.stringify(steps, null, 2);
+
+  if (feedbackEl) {
+    feedbackEl.textContent = `✔ Đã tạo JSON gồm ${steps.length} bước. Bấm "Lưu kịch bản lên Cloud" để lưu về Supabase.`;
+    feedbackEl.classList.remove("is-error");
+  }
+  showToast("✔ Đã tạo JSON kịch bản GĐ1 — hãy bấm 'Lưu kịch bản lên Cloud'!");
 }
 
 // ============================================================================
@@ -3745,8 +4298,34 @@ function exportCurrentViewCsv() {
 }
 
 // ============================================================================
-// REMOTE THERMAL PRINT (AIYIN D11S VIA CLOUDFLARE TUNNEL / LOCALHOST)
+// REMOTE THERMAL PRINT (BROWSER BLUETOOTH HOST / SUPABASE QUEUE / FALLBACK)
 // ============================================================================
+async function waitForPrintJobs(jobIds, timeoutMs = 20000, pollIntervalMs = 700) {
+  const ids = Array.isArray(jobIds) ? jobIds.filter(Boolean) : [];
+  if (ids.length === 0) return { allFinished: true, jobs: [] };
+
+  const deadline = Date.now() + timeoutMs;
+  let lastJobs = [];
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, pollIntervalMs));
+    try {
+      const res = await apiPost({ action: "get_print_job_status", job_ids: ids }, { timeoutMs: 10000 });
+      if (res && res.status === "ok" && Array.isArray(res.jobs)) {
+        lastJobs = res.jobs;
+        const stillPending = lastJobs.some(j => j.status === "pending" || j.status === "printing");
+        if (lastJobs.length >= ids.length && !stillPending) {
+          return { allFinished: true, jobs: lastJobs };
+        }
+      }
+    } catch (err) {
+      if (err && /UNAUTHORIZED/i.test(String(err.message || ""))) {
+        throw err;
+      }
+    }
+  }
+  return { allFinished: false, jobs: lastJobs };
+}
+
 async function printDeviceLabel(anydeskId, iotId) {
   if (!requirePermission("devices.print")) return false;
   const adClean = String(anydeskId || "").trim();
@@ -3791,10 +4370,29 @@ async function printDeviceLabel(anydeskId, iotId) {
     }
   }
 
-  // Xác định địa chỉ máy in (Print Server):
-  // 1. Nếu đang mở trực tiếp từ localhost/127.0.0.1 -> in thẳng qua chính server cục bộ (bỏ qua Cloudflare Tunnel cũ/chết).
-  // 2. Nếu đang mở từ GitHub Pages -> thử in thẳng qua máy xưởng cục bộ (127.0.0.1:8080) trước (siêu nhanh, không phụ thuộc Cloudflare 429);
-  //    nếu không có server cục bộ (đang đứng ở máy tính/điện thoại khác) -> mới dùng Cloudflare Tunnel từ xa (state.printServerUrl).
+  // ƯU TIÊN 1: Chính tab trình duyệt này đang làm Host máy in Bluetooth trực tiếp
+  const hs = state.browserPrintHost;
+  if (hs && hs.active && typeof SglD11Printer !== "undefined" && SglD11Printer.isConnected()) {
+    showToast(`⏳ Đang in trực tiếp qua Bluetooth: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+    try {
+      await SglD11Printer.printLabel(adClean, finalIot, {
+        labelType: "box_15x40",
+        density: hs.density || 3
+      });
+      hs.printedCount += 1;
+      renderBrowserPrintHostUI();
+      showToast(`🖨️ In tem thành công cho Box ${adClean} (Bluetooth trực tiếp)!`);
+      return true;
+    } catch (err) {
+      const msg = (err && err.message) ? err.message : String(err);
+      showToast(`❌ Lỗi máy in Bluetooth: ${msg}`, true);
+      if (!SglD11Printer.isConnected()) {
+        stopBrowserPrintHost(true, `Máy in Bluetooth mất kết nối (${msg})`);
+      }
+      return false;
+    }
+  }
+
   const isLocalPage = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
   const sess = getStoredAuthSession();
   const printPayload = JSON.stringify({
@@ -3804,9 +4402,9 @@ async function printDeviceLabel(anydeskId, iotId) {
     legacy_token: sess?.legacyToken || ""
   });
 
-  showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
-
+  // ƯU TIÊN 1.5: Đang mở trực tiếp từ localhost (CHAY_WEB_QUAN_LY.bat) -> giữ luồng USB cục bộ chuẩn
   if (isLocalPage) {
+    showToast(`⏳ Đang gửi lệnh in tem qua máy in USB cục bộ: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
     try {
       const resp = await fetch("/api/print_label", {
         method: "POST",
@@ -3818,13 +4416,64 @@ async function printDeviceLabel(anydeskId, iotId) {
         showToast(`🖨️ In tem thành công cho Box ${adClean}!`);
         return true;
       }
-      showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`);
+      showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
       return false;
     } catch (err) {
-      showToast(`❌ Không thể kết nối máy in cục bộ: ${err.message}`);
+      showToast(`❌ Không thể kết nối máy in cục bộ: ${err.message}`, true);
       return false;
     }
   }
+
+  // ƯU TIÊN 2: Đẩy lệnh qua Supabase Print Queue tới Browser Host đang online
+  if (isUsingSupabaseBackend()) {
+    try {
+      const qRes = await apiPost({
+        action: "enqueue_print_job",
+        anydesk_id: adClean,
+        iot_id: finalIot,
+        label_type: "box_15x40",
+        require_online_host: true
+      });
+      if (qRes && qRes.code === "FORBIDDEN") {
+        return false;
+      }
+      if (qRes && qRes.status === "ok" && qRes.job_id) {
+        const hostObj = Array.isArray(qRes.online_hosts) && qRes.online_hosts[0];
+        const hostLabel = (hostObj && (hostObj.host_name || hostObj.owner_username)) || "Host xưởng";
+        showToast(`⏳ Đã gửi lệnh in lên Host (${hostLabel}) — đang chờ máy in...`);
+        const waitRes = await waitForPrintJobs([qRes.job_id], 20000);
+        const job = Array.isArray(waitRes.jobs) ? waitRes.jobs[0] : null;
+        if (job && job.status === "done") {
+          showToast(`🖨️ In tem thành công cho Box ${adClean} (Host: ${job.claimed_by_user || hostLabel})!`);
+          return true;
+        }
+        if (job && job.status === "failed") {
+          showToast(`❌ Lỗi máy in từ Host: ${job.error_message || "Không thể in"}`, true);
+          return false;
+        }
+        showToast("⚠️ Host máy in chưa phản hồi sau 20 giây. Vui lòng kiểm tra tab Host máy in.", true);
+        return false;
+      }
+      const isUnsupported = qRes && qRes.status === "error" && /chưa hỗ trợ/i.test(String(qRes.message || ""));
+      if (qRes && qRes.code && qRes.code !== "NO_PRINT_HOST") {
+        showToast(`❌ ${(qRes && qRes.message) || "Không thể gửi lệnh in"}`, true);
+        return false;
+      }
+      if (qRes && qRes.status === "error" && !qRes.code && !isUnsupported) {
+        showToast(`❌ ${qRes.message || "Không thể gửi lệnh in"}`, true);
+        return false;
+      }
+      // Nếu code === 'NO_PRINT_HOST' hoặc RPC chưa hỗ trợ -> rơi xuống fallback USB localhost:8080 / Cloudflare Tunnel
+    } catch (err) {
+      if (err && /UNAUTHORIZED/i.test(String(err.message || ""))) {
+        throw err;
+      }
+      // Lỗi mạng tạm thời -> cho phép thử fallback local nếu đang chạy tại xưởng
+    }
+  }
+
+  // ƯU TIÊN 3 (FALLBACK USB): Máy in USB qua web_server.py (127.0.0.1:8080 hoặc Cloudflare Tunnel)
+  showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
 
   // Đang ở GitHub Pages: ưu tiên thử 127.0.0.1:8080 trước (timeout kết nối ngắn)
   try {
@@ -3843,7 +4492,7 @@ async function printDeviceLabel(anydeskId, iotId) {
         showToast(`🖨️ In tem thành công cho Box ${adClean} (Máy in cục bộ)!`);
         return true;
       }
-      showToast(`❌ Lỗi máy in: ${localResult.message || "Không thể in"}`);
+      showToast(`❌ Lỗi máy in: ${localResult.message || "Không thể in"}`, true);
       return false;
     }
   } catch (localErr) {
@@ -3852,17 +4501,11 @@ async function printDeviceLabel(anydeskId, iotId) {
 
   let targetServer = (state.printServerUrl || "").trim();
   if (!targetServer) {
-    const inputUrl = prompt(
-      "Chưa cấu hình Link Máy In Cục Bộ (Cloudflare Tunnel HTTPS)!\nVui lòng dán link Cloudflare do máy tính xưởng cung cấp (VD: https://xxxx.trycloudflare.com):",
-      ""
-    );
-    if (!inputUrl || !inputUrl.trim()) return false;
-    targetServer = inputUrl.trim().replace(/\/+$/, "");
-    state.printServerUrl = targetServer;
-    localStorage.setItem("sgl_print_server_url", targetServer);
-    if (document.getElementById("txtPrintServerUrl")) {
-      document.getElementById("txtPrintServerUrl").value = targetServer;
+    showToast("⚠️ Chưa có Host máy in nào đang online! Hãy mở 'Host Máy In Xưởng' để kết nối máy in Bluetooth hoặc dán link Cloudflare Tunnel.", true);
+    if (hasPermission("devices.print_host")) {
+      openPrinterHostModal();
     }
+    return false;
   }
   targetServer = targetServer.replace(/\/+$/, "");
 
@@ -3877,11 +4520,11 @@ async function printDeviceLabel(anydeskId, iotId) {
       showToast(`🖨️ In tem thành công cho Box ${adClean}!`);
       return true;
     } else {
-      showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`);
+      showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
       return false;
     }
   } catch (err) {
-    showToast(`❌ Không thể kết nối tới Máy in (${targetServer}): ${err.message}`);
+    showToast(`❌ Không thể kết nối tới Máy in (${targetServer}): ${err.message}`, true);
     return false;
   }
 }
@@ -3900,6 +4543,73 @@ async function printSelectedDevices() {
     return;
   }
 
+  const hs = state.browserPrintHost;
+  const isLocalBrowserHost = !!(hs && hs.active && typeof SglD11Printer !== "undefined" && SglD11Printer.isConnected());
+  const isLocalPage = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const validItems = selectedList.filter(d => {
+    const ad = String(d.anydesk_id || "").trim();
+    return ad && ad !== "Chưa có";
+  });
+
+  if (!isLocalBrowserHost && !isLocalPage && isUsingSupabaseBackend() && validItems.length > 0) {
+    try {
+      const batchItems = validItems.slice(0, 100).map(d => ({
+        anydesk_id: String(d.anydesk_id || "").trim(),
+        iot_id: String(d.iot_id || d.iot || "").trim(),
+        label_type: "box_15x40"
+      }));
+      const qRes = await apiPost({
+        action: "enqueue_print_job",
+        items: batchItems,
+        require_online_host: true
+      });
+      if (qRes && qRes.code === "FORBIDDEN") return;
+      if (qRes && qRes.status === "ok" && Array.isArray(qRes.job_ids) && qRes.job_ids.length > 0) {
+        const hostObj = Array.isArray(qRes.online_hosts) && qRes.online_hosts[0];
+        const hostLabel = (hostObj && (hostObj.host_name || hostObj.owner_username)) || "Host xưởng";
+        showToast(`⏳ Đã gửi ${qRes.job_ids.length} lệnh in lên Host (${hostLabel}) — đang xử lý...`);
+
+        const waitRes = await waitForPrintJobs(qRes.job_ids, Math.max(25000, qRes.job_ids.length * 4500));
+        const doneAds = new Set();
+        let failCount = 0;
+        (waitRes.jobs || []).forEach(job => {
+          if (job.status === "done") doneAds.add(normalizeAnydeskKey(job.anydesk_id));
+          else if (job.status === "failed") failCount++;
+        });
+
+        let doneCount = 0;
+        validItems.forEach(d => {
+          if (doneAds.has(normalizeAnydeskKey(d.anydesk_id))) {
+            doneCount++;
+            if (d.mac) state.selectedMacs.delete(d.mac);
+          }
+        });
+
+        const chkAll = document.getElementById("chkSelectAll");
+        if (chkAll && state.selectedMacs.size === 0) chkAll.checked = false;
+        updateSelectedCounter();
+        renderDeviceTable();
+
+        if (waitRes.allFinished) {
+          showToast(
+            failCount > 0
+              ? `⚠️ Đã in xong ${doneCount} / ${validItems.length} box (${failCount} lỗi).`
+              : `✅ Đã in thành công ${doneCount} / ${validItems.length} box qua Host (${hostLabel})!`,
+            failCount > 0 && doneCount === 0
+          );
+        } else {
+          showToast(`⏳ Đã in được ${doneCount} / ${validItems.length} box — các lệnh còn lại đang chờ Host.`);
+        }
+        return;
+      }
+      // Nếu NO_PRINT_HOST -> rơi xuống vòng lặp từng box (localhost:8080 / Cloudflare Tunnel)
+    } catch (err) {
+      if (err && /UNAUTHORIZED/i.test(String(err.message || ""))) {
+        throw err;
+      }
+    }
+  }
+
   let count = 0;
   for (const dev of selectedList) {
     const ad = dev.anydesk_id || "";
@@ -3911,7 +4621,7 @@ async function printSelectedDevices() {
         if (dev.mac) state.selectedMacs.delete(dev.mac);
       }
       // Delay nhỏ giữa các lệnh in
-      await new Promise(r => setTimeout(r, 600));
+      await new Promise(r => setTimeout(r, isLocalBrowserHost ? 300 : 600));
     }
   }
   const chkAll = document.getElementById("chkSelectAll");
@@ -4120,17 +4830,503 @@ async function refreshPrinterHostLocalStatus() {
       statusEl.textContent = tUrl
         ? `Đang chạy Tunnel: ${tUrl}`
         : "Đang chạy máy in cục bộ (chưa có Cloudflare Tunnel)";
+      if (state.browserPrintHost) {
+        state.browserPrintHost.localUsbRunning = true;
+      }
+      const usbDetails = document.getElementById("detailsUsbPrinterHost");
+      if (usbDetails) usbDetails.open = true;
+      renderBrowserPrintHostUI();
       return;
     } catch (e) {}
   }
+  if (state.browserPrintHost) {
+    state.browserPrintHost.localUsbRunning = false;
+  }
   statusEl.textContent = "Không phát hiện server máy in cục bộ trên máy này";
+  renderBrowserPrintHostUI();
+}
+
+function detectShortPlatform() {
+  const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
+  if (/Android/i.test(ua)) return "Android";
+  if (/Windows/i.test(ua)) return "Windows";
+  if (/Mac OS|Macintosh/i.test(ua)) return "macOS";
+  if (/Linux/i.test(ua)) return "Linux";
+  return "Web";
+}
+
+function getDefaultBrowserHostName() {
+  const hs = state.browserPrintHost;
+  if (hs && hs.hostName) return hs.hostName;
+  const userPart = (state.currentUser && (state.currentUser.full_name || state.currentUser.username)) || "Xưởng";
+  return `${userPart} (${detectShortPlatform()})`;
+}
+
+async function requestPrintHostWakeLock() {
+  const hs = state.browserPrintHost;
+  if (!hs || !hs.active) return;
+  try {
+    if (typeof navigator !== "undefined" && navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+      if (hs.wakeLock) return;
+      hs.wakeLock = await navigator.wakeLock.request("screen");
+      if (hs.wakeLock && typeof hs.wakeLock.addEventListener === "function") {
+        hs.wakeLock.addEventListener("release", () => {
+          hs.wakeLock = null;
+        });
+      }
+    }
+  } catch (e) {}
+}
+
+async function releasePrintHostWakeLock() {
+  const hs = state.browserPrintHost;
+  if (!hs || !hs.wakeLock) return;
+  try {
+    await hs.wakeLock.release();
+  } catch (e) {}
+  hs.wakeLock = null;
+}
+
+function bindPrintHostLifecycleEvents() {
+  if (printHostUnloadBound) return;
+  printHostUnloadBound = true;
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", () => {
+      const hs = state.browserPrintHost;
+      if (!hs || !hs.active || !hs.hostId || !isUsingSupabaseBackend()) return;
+      const sess = getStoredAuthSession();
+      if (!sess || (!sess.token && !sess.legacyToken)) return;
+      try {
+        fetch(state.webhookUrl, {
+          method: "POST",
+          keepalive: true,
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": state.supabaseKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY
+          },
+          body: JSON.stringify({
+            payload: {
+              action: "print_host_offline",
+              host_id: hs.hostId,
+              auth_token: sess.token || "",
+              legacy_token: sess.legacyToken || ""
+            }
+          })
+        }).catch(() => {});
+      } catch (e) {}
+    });
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.browserPrintHost && state.browserPrintHost.active) {
+        requestPrintHostWakeLock();
+        pollBrowserPrintHostTick(true);
+      }
+    });
+  }
+}
+
+function getPrintJobStatusMeta(status) {
+  const s = String(status || "").toLowerCase();
+  if (s === "done") return { cls: "badge-online", text: "Đã in" };
+  if (s === "printing") return { cls: "badge-busy", text: "Đang in" };
+  if (s === "pending") return { cls: "badge-slow", text: "Chờ Host" };
+  if (s === "cancelled") return { cls: "badge-offline", text: "Đã hủy" };
+  return { cls: "badge-offline", text: "Lỗi" };
+}
+
+function renderBrowserPrintHostUI() {
+  const hs = state.browserPrintHost;
+  if (!hs) return;
+
+  const sidePill = document.getElementById("badgeSidebarPrintHost");
+  if (sidePill) sidePill.hidden = !hs.active;
+
+  const sideBtn = document.getElementById("btnSidebarPrinterHost");
+  if (sideBtn && sideBtn.classList) {
+    sideBtn.classList.toggle("is-hosting", !!hs.active);
+  }
+
+  const stateBadge = document.getElementById("badgeBrowserHostState");
+  if (stateBadge) {
+    stateBadge.textContent = hs.active ? "Đang bật (LIVE)" : "Đang tắt";
+    stateBadge.className = hs.active ? "badge badge-online" : "badge badge-offline";
+  }
+
+  const panelInactive = document.getElementById("panelBrowserHostInactive");
+  const panelActive = document.getElementById("panelBrowserHostActive");
+  if (panelInactive) panelInactive.hidden = !!hs.active;
+  if (panelActive) panelActive.hidden = !hs.active;
+
+  const detailsEl = document.getElementById("lblBrowserHostDetails");
+  if (detailsEl && hs.active) {
+    const modeLabel = hs.transport === "ble" ? "Bluetooth BLE" : "Bluetooth COM";
+    detailsEl.textContent = `Máy in: ${hs.printerLabel || "AiYin D11S"} • Kết nối: ${modeLabel} • Đã in phiên này: ${hs.printedCount} tem`;
+  }
+
+  const hasPrinterMod = typeof SglD11Printer !== "undefined";
+  const serialOk = hasPrinterMod && SglD11Printer.isSerialSupported();
+  const bleOk = hasPrinterMod && SglD11Printer.isBleSupported();
+
+  const btnSerial = document.getElementById("btnStartSerialHost");
+  const btnBle = document.getElementById("btnStartBleHost");
+  if (btnSerial) btnSerial.disabled = !serialOk;
+  if (btnBle) btnBle.disabled = !bleOk;
+
+  const compatBox = document.getElementById("boxBrowserHostCompatWarning");
+  const compatTxt = document.getElementById("lblBrowserHostCompatText");
+  if (compatBox && compatTxt) {
+    if (hasPrinterMod && !serialOk && !bleOk) {
+      compatTxt.textContent = "Trình duyệt hiện tại không hỗ trợ Web Serial hoặc Web Bluetooth. Hãy mở trang Web bằng Chrome hoặc Microsoft Edge qua HTTPS (hoặc localhost).";
+      compatBox.hidden = false;
+    } else {
+      compatBox.hidden = true;
+    }
+  }
+
+  const summaryEl = document.getElementById("lblCloudPrintHostSummary");
+  if (summaryEl) {
+    const hasUsbTunnel = !!(state.printServerUrl && state.printServerUrl.trim());
+    const hasUsbFallback = !!(hs.localUsbRunning || hasUsbTunnel);
+    if (hs.active) {
+      summaryEl.textContent = `🟢 Máy này đang làm HOST Bluetooth (${hs.hostName || getDefaultBrowserHostName()})`;
+    } else if (!isUsingSupabaseBackend()) {
+      summaryEl.textContent = hasUsbFallback
+        ? "🟢 Host USB / Google Sheet Bridge đang sẵn sàng"
+        : "ℹ️ Đang dùng Google Sheet Bridge (hỗ trợ in Bluetooth trực tiếp hoặc Cloudflare Tunnel USB)";
+    } else if (Array.isArray(hs.onlineHosts) && hs.onlineHosts.length > 0) {
+      const names = hs.onlineHosts
+        .map(h => `${h.host_name || h.owner_username || "Host"} (${h.transport === "ble" ? "BLE" : h.transport === "local" ? "USB/PC" : "COM"})`)
+        .join(", ");
+      summaryEl.textContent = `🟢 Host đang online: ${names}${hasUsbFallback ? " • Có dự phòng USB" : ""}`;
+    } else if (hs.localUsbRunning) {
+      summaryEl.textContent = "🟢 Host USB cục bộ (localhost:8080) đang hoạt động";
+    } else if (hasUsbTunnel) {
+      summaryEl.textContent = "🟢 Host USB từ xa (Cloudflare Tunnel) đang sẵn sàng";
+    } else {
+      summaryEl.textContent = "⚪ Chưa có Host máy in nào đang bật (Bluetooth hoặc USB)";
+    }
+  }
+
+  const queueList = document.getElementById("listPrintQueueRecent");
+  if (queueList) {
+    if (!isUsingSupabaseBackend()) {
+      queueList.innerHTML = `<div class="printer-queue-empty">Hàng đợi lệnh in Cloud chỉ hoạt động khi kết nối Supabase Backend.</div>`;
+    } else if (!Array.isArray(hs.recentJobs) || hs.recentJobs.length === 0) {
+      queueList.innerHTML = `<div class="printer-queue-empty">Chưa có lệnh in qua Cloud nào gần đây.</div>`;
+    } else {
+      queueList.innerHTML = hs.recentJobs.map(job => {
+        const meta = getPrintJobStatusMeta(job.status);
+        const adText = escapeHtml(job.anydesk_id || "---");
+        const iotText = escapeHtml(job.iot_id || "---");
+        const reqText = escapeHtml(job.requested_by || "Web");
+        const hostUser = job.claimed_by_user ? ` • Host: ${escapeHtml(job.claimed_by_user)}` : "";
+        const errText = job.error_message ? ` • Lỗi: ${escapeHtml(job.error_message)}` : "";
+        return `
+          <div class="printer-queue-item">
+            <div class="printer-queue-item-meta">
+              <div class="printer-queue-item-title mono">AnyDesk ${adText} <span style="font-weight:400;">(IoT: ${iotText})</span></div>
+              <div class="printer-queue-item-sub">Gửi bởi: ${reqText}${hostUser}${errText}</div>
+            </div>
+            <span class="badge ${meta.cls}">${meta.text}</span>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+}
+
+async function refreshCloudPrintHostStatus(includeRecentJobs = true) {
+  if (!isUsingSupabaseBackend() || !getStoredAuthSession()) {
+    renderBrowserPrintHostUI();
+    return null;
+  }
+  try {
+    const res = await apiPost({
+      action: "get_print_host_status",
+      include_recent_jobs: !!includeRecentJobs
+    }, { timeoutMs: 10000 });
+    if (res && res.status === "ok") {
+      state.browserPrintHost.onlineHosts = Array.isArray(res.online_hosts) ? res.online_hosts : [];
+      if (includeRecentJobs) {
+        state.browserPrintHost.recentJobs = Array.isArray(res.recent_jobs) ? res.recent_jobs : [];
+      }
+      renderBrowserPrintHostUI();
+      return res;
+    }
+  } catch (e) {}
+  renderBrowserPrintHostUI();
+  return null;
+}
+
+async function pollBrowserPrintHostTick() {
+  const hs = state.browserPrintHost;
+  if (!hs || !hs.active) return;
+
+  if (hs.pollTimer) {
+    clearTimeout(hs.pollTimer);
+    hs.pollTimer = null;
+  }
+
+  if (!isUsingSupabaseBackend() || !getStoredAuthSession()) {
+    return;
+  }
+
+  if (typeof SglD11Printer !== "undefined" && !SglD11Printer.isConnected()) {
+    await stopBrowserPrintHost(true, "Kết nối Bluetooth tới máy in đã bị ngắt.");
+    return;
+  }
+
+  if (hs.busy) {
+    hs.pollTimer = setTimeout(() => pollBrowserPrintHostTick(), 1200);
+    return;
+  }
+
+  hs.busy = true;
+  let nextDelayMs = 2500;
+  try {
+    const hbRes = await apiPost({
+      action: "print_host_heartbeat",
+      host_id: hs.hostId,
+      host_name: hs.hostName,
+      transport: hs.transport,
+      printer_label: hs.printerLabel,
+      claim_next: true
+    }, { timeoutMs: 12000 });
+
+    if (!hs.active) return;
+
+    if (hbRes && hbRes.status === "ok") {
+      if (Array.isArray(hbRes.online_hosts)) {
+        hs.onlineHosts = hbRes.online_hosts;
+      }
+      const job = hbRes.job;
+      if (job && job.job_id) {
+        try {
+          await SglD11Printer.printLabel(job.anydesk_id, job.iot_id || "", {
+            labelType: job.label_type || "box_15x40",
+            density: hs.density || 3
+          });
+          hs.printedCount += 1;
+          await apiPost({
+            action: "complete_print_job",
+            job_id: job.job_id,
+            host_id: hs.hostId,
+            success: true
+          }, { timeoutMs: 12000 }).catch(() => {});
+          showToast(`🖨️ Đã in tem cho ${job.requested_by || "Web"}: AnyDesk ${job.anydesk_id}`);
+          if (Number(hbRes.pending_count || 0) > 0) {
+            nextDelayMs = 350;
+          }
+        } catch (printErr) {
+          const msg = (printErr && printErr.message) ? printErr.message : String(printErr);
+          await apiPost({
+            action: "complete_print_job",
+            job_id: job.job_id,
+            host_id: hs.hostId,
+            success: false,
+            error_message: msg
+          }, { timeoutMs: 12000 }).catch(() => {});
+          showToast(`❌ Lỗi in lệnh ${job.anydesk_id}: ${msg}`, true);
+          if (typeof SglD11Printer !== "undefined" && !SglD11Printer.isConnected()) {
+            await stopBrowserPrintHost(true, `Máy in Bluetooth vừa mất kết nối (${msg})`);
+            return;
+          }
+        }
+        renderBrowserPrintHostUI();
+        const modalEl = document.getElementById("modalPrinterHost");
+        if (modalEl && modalEl.classList && modalEl.classList.contains("active")) {
+          refreshCloudPrintHostStatus(true);
+        }
+      } else {
+        renderBrowserPrintHostUI();
+      }
+    } else if (hbRes && hbRes.code === "FORBIDDEN") {
+      await stopBrowserPrintHost(true, hbRes.message || "Tài khoản không còn quyền Host máy in.");
+      return;
+    }
+  } catch (err) {
+    if (err && /UNAUTHORIZED/i.test(String(err.message || ""))) {
+      return;
+    }
+    nextDelayMs = 4000;
+  } finally {
+    hs.busy = false;
+    if (hs.active) {
+      hs.pollTimer = setTimeout(() => pollBrowserPrintHostTick(), nextDelayMs);
+    }
+  }
+}
+
+async function startBrowserPrintHost(mode = "serial") {
+  if (!requirePermission("devices.print_host")) return false;
+  if (typeof SglD11Printer === "undefined") {
+    showToast("❌ Không tìm thấy module máy in SglD11Printer.", true);
+    return false;
+  }
+
+  // Đọc input đồng bộ TRƯỚC khi mở hộp thoại trình duyệt để giữ nguyên user gesture
+  const hostInput = document.getElementById("txtBrowserHostName");
+  const densityEl = document.getElementById("selBrowserPrintDensity");
+  const chkAllEl = document.getElementById("chkBleShowAllDevices");
+  const chosenHostName = String((hostInput && hostInput.value) || "").trim() || getDefaultBrowserHostName();
+  const chosenDensity = Math.max(1, Math.min(5, parseInt((densityEl && densityEl.value) || "3", 10) || 3));
+  const acceptAllDevices = !!(chkAllEl && chkAllEl.checked);
+
+  localStorage.setItem("sgl_printer_host_name", chosenHostName);
+  localStorage.setItem("sgl_printer_density", String(chosenDensity));
+
+  const btnSerial = document.getElementById("btnStartSerialHost");
+  const btnBle = document.getElementById("btnStartBleHost");
+  if (btnSerial) btnSerial.disabled = true;
+  if (btnBle) btnBle.disabled = true;
+
+  let connInfo = null;
+  try {
+    const onUnexpectedDisconnect = (reason) => {
+      stopBrowserPrintHost(true, reason || "Máy in Bluetooth đã ngắt kết nối.");
+    };
+    connInfo = mode === "ble"
+      ? await SglD11Printer.connectBle(onUnexpectedDisconnect, { acceptAllDevices })
+      : await SglD11Printer.connectSerial(onUnexpectedDisconnect);
+  } catch (err) {
+    renderBrowserPrintHostUI();
+    if (err && err.name === "NotFoundError") {
+      showToast("ℹ️ Bạn đã hủy chọn thiết bị máy in Bluetooth.");
+    } else {
+      showToast(`❌ Không thể kết nối máy in: ${(err && err.message) || err}`, true);
+    }
+    return false;
+  }
+
+  const hs = state.browserPrintHost;
+  hs.active = true;
+  hs.hostId = `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  hs.hostName = chosenHostName;
+  hs.transport = (connInfo && connInfo.transport) || mode;
+  hs.printerLabel = (connInfo && connInfo.printerLabel) || "AiYin D11S";
+  hs.density = chosenDensity;
+  hs.printedCount = 0;
+  hs.busy = false;
+
+  bindPrintHostLifecycleEvents();
+  requestPrintHostWakeLock();
+  renderBrowserPrintHostUI();
+  showToast(`🖨️ Máy này đã bật Host máy in (${hs.printerLabel})!`);
+
+  if (isUsingSupabaseBackend()) {
+    pollBrowserPrintHostTick();
+  }
+  return true;
+}
+
+async function stopBrowserPrintHost(silent = false, reason = "") {
+  const hs = state.browserPrintHost;
+  if (!hs) return;
+
+  const prevHostId = hs.hostId;
+  const wasActive = hs.active;
+
+  hs.active = false;
+  hs.busy = false;
+  if (hs.pollTimer) {
+    clearTimeout(hs.pollTimer);
+    hs.pollTimer = null;
+  }
+
+  // Gửi báo offline ngay lập tức trước khi chờ giải phóng tài nguyên (tránh mất session nếu đang logout)
+  if (wasActive && prevHostId && isUsingSupabaseBackend()) {
+    const sess = getStoredAuthSession();
+    if (sess && (sess.token || sess.legacyToken)) {
+      try {
+        fetch(state.webhookUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": state.supabaseKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY
+          },
+          body: JSON.stringify({
+            payload: {
+              action: "print_host_offline",
+              host_id: prevHostId,
+              auth_token: sess.token || "",
+              legacy_token: sess.legacyToken || ""
+            }
+          })
+        }).catch(() => {});
+      } catch (e) {}
+    }
+  }
+
+  hs.hostId = "";
+  hs.transport = "";
+  hs.printerLabel = "";
+  renderBrowserPrintHostUI();
+
+  await releasePrintHostWakeLock();
+  if (typeof SglD11Printer !== "undefined") {
+    try {
+      await SglD11Printer.disconnect();
+    } catch (e) {}
+  }
+
+  if (reason) {
+    showToast(`⚠️ Đã tắt Host máy in: ${reason}`, true);
+  } else if (!silent && wasActive) {
+    showToast("🛑 Đã tắt Host máy in trình duyệt.");
+  }
+  if (!silent && isUsingSupabaseBackend() && getStoredAuthSession()) {
+    refreshCloudPrintHostStatus(true);
+  }
+}
+
+async function testBrowserPrintLabel() {
+  if (!requirePermission("devices.print_host")) return false;
+  const hs = state.browserPrintHost;
+  if (!hs || !hs.active || typeof SglD11Printer === "undefined" || !SglD11Printer.isConnected()) {
+    showToast("⚠️ Vui lòng kết nối máy in Bluetooth trước khi in thử.", true);
+    return false;
+  }
+  const densityEl = document.getElementById("selBrowserPrintDensity");
+  const chosenDensity = Math.max(1, Math.min(5, parseInt((densityEl && densityEl.value) || hs.density || "3", 10) || 3));
+  hs.density = chosenDensity;
+  localStorage.setItem("sgl_printer_density", String(chosenDensity));
+
+  try {
+    await SglD11Printer.printLabel("123456789", "TEST", { labelType: "box_15x40", density: chosenDensity });
+    hs.printedCount += 1;
+    renderBrowserPrintHostUI();
+    showToast("🖨️ Đã bắn lệnh in thử 1 tem mẫu sang AiYin D11S!");
+    return true;
+  } catch (err) {
+    const msg = (err && err.message) ? err.message : String(err);
+    showToast(`❌ Lỗi in thử: ${msg}`, true);
+    if (!SglD11Printer.isConnected()) {
+      stopBrowserPrintHost(true, `Máy in Bluetooth mất kết nối (${msg})`);
+    }
+    return false;
+  }
 }
 
 function openPrinterHostModal() {
   if (!requirePermission("devices.print_host")) return;
   const input = document.getElementById("txtModalPrinterHostUrl");
   if (input) input.value = state.printServerUrl || "";
+
+  const hostNameInput = document.getElementById("txtBrowserHostName");
+  if (hostNameInput && !hostNameInput.value) {
+    hostNameInput.value = getDefaultBrowserHostName();
+  }
+  const densityEl = document.getElementById("selBrowserPrintDensity");
+  if (densityEl && state.browserPrintHost) {
+    densityEl.value = String(state.browserPrintHost.density || 3);
+  }
+
   openModal("modalPrinterHost");
+  renderBrowserPrintHostUI();
+  refreshCloudPrintHostStatus(true);
   refreshPrinterHostLocalStatus();
 }
 
