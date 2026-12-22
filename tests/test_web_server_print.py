@@ -288,5 +288,76 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         self.assertEqual(rpc_requests[1].get("job_id"), "PRT_PY_1")
         self.assertTrue(rpc_requests[1].get("success"))
 
+    def test_save_local_admin_tokens_preserves_service_token(self):
+        import tempfile
+        import web_server as ws
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = os.path.join(td, ".sgl_local_token")
+            with patch.object(ws, "BASE_DIR", td), patch.object(ws, "TOKEN_FILE", tok_path):
+                # 1. Saving a service token clears legacy_token
+                self.assertTrue(
+                    ws.save_local_admin_tokens("sgl_svc_machine_123", legacy_token="old_leg")
+                )
+                saved = ws.load_local_admin_tokens()
+                self.assertEqual(saved.get("auth_token"), "sgl_svc_machine_123")
+                self.assertEqual(saved.get("legacy_token"), "")
+
+                # 2. A browser session token must NOT overwrite an existing service token
+                self.assertTrue(
+                    ws.save_local_admin_tokens("sgl_sess_browser_7d", legacy_token="old_leg")
+                )
+                saved_after_sess = ws.load_local_admin_tokens()
+                self.assertEqual(saved_after_sess.get("auth_token"), "sgl_svc_machine_123")
+                self.assertEqual(saved_after_sess.get("legacy_token"), "")
+
+                # 3. force_replace=True allows rotating to a new service token
+                self.assertTrue(
+                    ws.save_local_admin_tokens("sgl_svc_machine_456", force_replace=True)
+                )
+                saved_rotated = ws.load_local_admin_tokens()
+                self.assertEqual(saved_rotated.get("auth_token"), "sgl_svc_machine_456")
+                self.assertEqual(saved_rotated.get("legacy_token"), "")
+
+    def test_verify_remote_print_auth_service_token_scopes(self):
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        _REMOTE_AUTH_CACHE.clear()
+        try:
+            def _fake_urlopen(req, timeout=10):
+                body = json.loads(req.data.decode("utf-8"))
+                tok = body.get("payload", {}).get("auth_token")
+                if tok == "sgl_svc_print_ok":
+                    return _FakeResp({
+                        "status": "ok",
+                        "user": {"role": "service", "permissions": ["devices.print_host", "devices.print", "devices.view"]},
+                    })
+                if tok == "sgl_svc_cron_only":
+                    return _FakeResp({
+                        "status": "ok",
+                        "user": {"role": "service", "permissions": ["settings.manage", "qa.view", "devices.view"]},
+                    })
+                return _FakeResp({"status": "error", "message": "UNAUTHORIZED"})
+
+            with patch("web_server.urllib.request.urlopen", side_effect=_fake_urlopen):
+                ok_print, _ = verify_remote_print_auth("sgl_svc_print_ok")
+                self.assertTrue(ok_print)
+
+                ok_cron, _ = verify_remote_print_auth("sgl_svc_cron_only")
+                self.assertFalse(ok_cron)
+        finally:
+            _REMOTE_AUTH_CACHE.clear()
+
 if __name__ == "__main__":
     unittest.main()

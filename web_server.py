@@ -131,20 +131,59 @@ def load_local_admin_tokens() -> dict:
             return {}
 
 
-def save_local_admin_tokens(auth_token: str, legacy_token: str = "", webhook_url: str = "") -> bool:
-    """Lưu token Admin cục bộ (ghi nguyên tử, không đẩy lên Git) để các lần bật sau tự đồng bộ Tunnel."""
-    if not auth_token and not legacy_token:
+def save_local_admin_tokens(
+    auth_token: str,
+    legacy_token: str = "",
+    webhook_url: str = "",
+    force_replace: bool = False,
+) -> bool:
+    """Lưu token cục bộ (ghi nguyên tử, không đẩy lên Git) để tự đồng bộ Tunnel & nhận lệnh in USB.
+
+    Nếu máy xưởng đang giữ Service Token dài hạn (`sgl_svc_...`), phiên trình duyệt 7 ngày (`sgl_sess_...`)
+    sẽ không ghi đè nó trừ khi `force_replace=True`.
+    """
+    new_auth = str(auth_token or "").strip()
+    new_legacy = str(legacy_token or "").strip()
+    if not new_auth and not new_legacy:
         return False
     clean_wh = str(webhook_url or "").strip()
     safe_wh = clean_wh if is_valid_gas_webhook_url(clean_wh) else WEBHOOK_URL
-    payload = {
-        "auth_token": str(auth_token or "").strip(),
-        "legacy_token": str(legacy_token or "").strip(),
-        "webhook_url": safe_wh,
-    }
     tmp_path = None
     with _STATE_LOCK:
         try:
+            existing = {}
+            if os.path.isfile(TOKEN_FILE):
+                try:
+                    with open(TOKEN_FILE, "r", encoding="utf-8") as ef:
+                        loaded = json.load(ef)
+                        if isinstance(loaded, dict):
+                            existing = loaded
+                except Exception:
+                    existing = {}
+
+            existing_auth = str(existing.get("auth_token") or "").strip()
+            if (
+                existing_auth.startswith("sgl_svc_")
+                and not new_auth.startswith("sgl_svc_")
+                and not force_replace
+            ):
+                final_auth = existing_auth
+                final_legacy = ""
+                final_wh = safe_wh if is_valid_gas_webhook_url(clean_wh) else (existing.get("webhook_url") or WEBHOOK_URL)
+            elif new_auth.startswith("sgl_svc_"):
+                final_auth = new_auth
+                final_legacy = ""
+                final_wh = safe_wh
+            else:
+                final_auth = new_auth
+                final_legacy = new_legacy
+                final_wh = safe_wh
+
+            payload = {
+                "auth_token": final_auth,
+                "legacy_token": final_legacy,
+                "webhook_url": final_wh,
+            }
             fd, tmp_path = tempfile.mkstemp(prefix=".sgl_tok_", suffix=".tmp", dir=BASE_DIR)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -198,8 +237,8 @@ def notify_supabase_print_host_offline(host_id: str) -> None:
     if not clean_id:
         return
     tokens = load_local_admin_tokens()
-    auth_token = tokens.get("auth_token", "")
-    legacy_token = tokens.get("legacy_token", "")
+    auth_token = str(tokens.get("auth_token", "") or "").strip()
+    legacy_token = "" if auth_token.startswith("sgl_svc_") else str(tokens.get("legacy_token", "") or "").strip()
     if not auth_token and not legacy_token:
         return
     try:
@@ -219,8 +258,8 @@ def run_supabase_print_queue_once(host_id: str, host_name: str) -> tuple:
     Trả về (ok: bool, state_str: str, next_delay_sec: float).
     """
     tokens = load_local_admin_tokens()
-    auth_token = tokens.get("auth_token", "")
-    legacy_token = tokens.get("legacy_token", "")
+    auth_token = str(tokens.get("auth_token", "") or "").strip()
+    legacy_token = "" if auth_token.startswith("sgl_svc_") else str(tokens.get("legacy_token", "") or "").strip()
     if not auth_token and not legacy_token:
         return False, "missing_token", 10.0
 
@@ -319,8 +358,8 @@ def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
         return False, "Link Tunnel không hợp lệ"
 
     tokens = load_local_admin_tokens()
-    auth_token = tokens.get("auth_token", "")
-    legacy_token = tokens.get("legacy_token", "")
+    auth_token = str(tokens.get("auth_token", "") or "").strip()
+    legacy_token = "" if auth_token.startswith("sgl_svc_") else str(tokens.get("legacy_token", "") or "").strip()
     webhook_url = tokens.get("webhook_url") or WEBHOOK_URL
 
     if not auth_token and not legacy_token:
@@ -439,11 +478,13 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             with _STATE_LOCK:
                 tunnel_url = ACTIVE_TUNNEL_URL
                 cloud_synced = TUNNEL_CLOUD_SYNCED
+            has_svc = str(load_local_admin_tokens().get("auth_token", "") or "").startswith("sgl_svc_")
             self._send_json_resp({
                 "status": "ok",
                 "tunnel_url": tunnel_url,
                 "local_url": f"http://localhost:{PORT}",
                 "cloud_synced": cloud_synced,
+                "has_service_token": has_svc,
             })
             return
         super().do_GET()
@@ -469,6 +510,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                     auth_token=data.get("auth_token", ""),
                     legacy_token=data.get("legacy_token", ""),
                     webhook_url=data.get("webhook_url", ""),
+                    force_replace=bool(data.get("force_replace", False)),
                 )
                 synced = False
                 if ok:
@@ -481,10 +523,12 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 with _STATE_LOCK:
                     tunnel_url = ACTIVE_TUNNEL_URL
                     cloud_synced = TUNNEL_CLOUD_SYNCED
+                stored_auth = str(load_local_admin_tokens().get("auth_token", "") or "")
                 resp = {
                     "status": "ok" if ok else "error",
                     "tunnel_url": tunnel_url,
                     "cloud_synced": cloud_synced or synced,
+                    "token_mode": "service" if stored_auth.startswith("sgl_svc_") else "session",
                 }
             except Exception as e:
                 resp = {"status": "error", "message": str(e)}

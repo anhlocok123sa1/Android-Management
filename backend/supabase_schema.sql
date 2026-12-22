@@ -195,6 +195,24 @@ CREATE TABLE IF NOT EXISTS public.login_rate_limits (
 CREATE INDEX IF NOT EXISTS idx_login_rate_limits_last_fail
   ON public.login_rate_limits (last_fail_at ASC);
 
+CREATE TABLE IF NOT EXISTS public.api_tokens (
+  id            BIGSERIAL PRIMARY KEY,
+  token_hash    TEXT UNIQUE NOT NULL,
+  token_prefix  TEXT NOT NULL DEFAULT '',
+  name          TEXT NOT NULL,
+  scope         TEXT NOT NULL CHECK (scope IN ('cron_sync', 'print_host', 'full_service')),
+  permissions   JSONB NOT NULL DEFAULT '[]'::JSONB,
+  created_by    TEXT NOT NULL DEFAULT '',
+  last_used_at  TIMESTAMPTZ,
+  expires_at    TIMESTAMPTZ,
+  revoked_at    TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_tokens_active
+  ON public.api_tokens (created_at DESC)
+  WHERE revoked_at IS NULL;
+
 INSERT INTO public.app_users (username, full_name, password_hash, role, is_active, created_by)
 VALUES ('admin', 'Quản trị viên', '', 'super_admin', TRUE, 'system')
 ON CONFLICT (username) DO NOTHING;
@@ -212,6 +230,7 @@ ALTER TABLE public.audit_logs   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.print_hosts  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.print_jobs   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.login_rate_limits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.api_tokens        ENABLE ROW LEVEL SECURITY;
 
 -- 3. CÁC HÀM TIỆN ÍCH CHUẨN HÓA & XÁC THỰC ADMIN (SHA-256 + PEPPER)
 CREATE OR REPLACE FUNCTION public.sgl_norm_ad(val TEXT)
@@ -285,6 +304,7 @@ DECLARE
   c_expected TEXT := '9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee5597153184a5284b32a4';
   v_tok TEXT := trim(coalesce(payload->>'auth_token', ''));
   v_leg TEXT := trim(coalesce(payload->>'legacy_token', ''));
+  v_legacy_disabled TEXT := '';
   v_v2_hash TEXT := '';
   v_tok_hash TEXT := '';
   v_leg_hash TEXT := '';
@@ -292,6 +312,12 @@ BEGIN
   IF current_user = 'service_role' THEN
     RETURN TRUE;
   END IF;
+
+  SELECT coalesce(value, '') INTO v_legacy_disabled FROM public.app_settings WHERE key = 'LEGACY_AUTH_DISABLED';
+  IF lower(trim(v_legacy_disabled)) IN ('true', '1', 'yes') THEN
+    RETURN FALSE;
+  END IF;
+
   IF v_tok = '' AND v_leg = '' THEN
     RETURN FALSE;
   END IF;
@@ -300,8 +326,8 @@ BEGIN
   IF v_tok <> '' THEN v_tok_hash := public.sgl_sha256_hex(v_tok || ':' || c_pepper); END IF;
   IF v_leg <> '' THEN v_leg_hash := public.sgl_sha256_hex(v_leg || ':' || c_pepper); END IF;
 
-  IF v_v2_hash <> '' AND v_tok_hash = v_v2_hash THEN
-    RETURN TRUE;
+  IF v_v2_hash <> '' THEN
+    RETURN (v_tok_hash <> '' AND v_tok_hash = v_v2_hash);
   END IF;
   IF v_tok_hash = c_expected OR v_leg_hash = c_expected THEN
     RETURN TRUE;
@@ -349,6 +375,16 @@ RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
       'devices.view',
       'qa.view'
     ]
+    ELSE ARRAY[]::TEXT[]
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_service_scope_permissions(p_scope TEXT)
+RETURNS TEXT[] LANGUAGE SQL IMMUTABLE AS $$
+  SELECT CASE lower(trim(coalesce(p_scope, '')))
+    WHEN 'cron_sync' THEN ARRAY['settings.manage', 'qa.view', 'devices.view']
+    WHEN 'print_host' THEN ARRAY['devices.print_host', 'devices.print', 'devices.view']
+    WHEN 'full_service' THEN public.sgl_all_permissions()
     ELSE ARRAY[]::TEXT[]
   END;
 $$;
@@ -428,6 +464,7 @@ DECLARE
   v_rec RECORD;
   v_perms TEXT[];
   v_admin public.app_users%ROWTYPE;
+  v_svc public.api_tokens%ROWTYPE;
 BEGIN
   IF current_user = 'service_role' THEN
     v_perms := public.sgl_all_permissions();
@@ -482,6 +519,50 @@ BEGIN
         'revoked_permissions', coalesce(v_rec.revoked_permissions, '[]'::JSONB),
         'allowed_projects', coalesce(v_rec.allowed_projects, '[]'::JSONB),
         'is_legacy', FALSE
+      );
+    END IF;
+    RETURN jsonb_build_object('authenticated', FALSE);
+  END IF;
+
+  IF v_tok LIKE 'sgl_svc_%' THEN
+    v_sess_hash := public.sgl_sha256_hex(v_tok || ':SGL_API_TOKEN_PEPPER_2026');
+    SELECT * INTO v_svc
+    FROM public.api_tokens
+    WHERE token_hash = v_sess_hash
+      AND revoked_at IS NULL
+      AND (expires_at IS NULL OR expires_at > now())
+    LIMIT 1;
+
+    IF FOUND THEN
+      IF v_svc.last_used_at IS NULL OR (now() - v_svc.last_used_at) > interval '5 minutes' THEN
+        UPDATE public.api_tokens SET last_used_at = now() WHERE id = v_svc.id;
+      END IF;
+      SELECT coalesce(array_agg(p ORDER BY p), ARRAY[]::TEXT[]) INTO v_perms
+      FROM (
+        SELECT DISTINCT elem AS p
+        FROM jsonb_array_elements_text(
+          CASE
+            WHEN jsonb_typeof(v_svc.permissions) = 'array' AND jsonb_array_length(v_svc.permissions) > 0
+            THEN v_svc.permissions
+            ELSE to_jsonb(public.sgl_service_scope_permissions(v_svc.scope))
+          END
+        ) elem
+        WHERE elem = ANY(public.sgl_all_permissions())
+      ) sub;
+
+      RETURN jsonb_build_object(
+        'authenticated', TRUE,
+        'user_id', -v_svc.id,
+        'username', 'svc:' || v_svc.name,
+        'full_name', 'Service Token (' || v_svc.scope || ')',
+        'role', 'service',
+        'service_scope', v_svc.scope,
+        'permissions', to_jsonb(v_perms),
+        'extra_permissions', '[]'::JSONB,
+        'revoked_permissions', '[]'::JSONB,
+        'allowed_projects', '[]'::JSONB,
+        'is_legacy', FALSE,
+        'is_service', TRUE
       );
     END IF;
     RETURN jsonb_build_object('authenticated', FALSE);
@@ -1083,6 +1164,15 @@ DECLARE
   v_rate_key TEXT := '';
   v_retry_sec INTEGER := 0;
   v_num_txt TEXT := '';
+  v_tok_name TEXT := '';
+  v_tok_scope TEXT := '';
+  v_exp_days INTEGER := 0;
+  v_legacy_disabled BOOLEAN := FALSE;
+  v_admin_bcrypt BOOLEAN := FALSE;
+  v_has_v2 BOOLEAN := FALSE;
+  v_cron_cnt INTEGER := 0;
+  v_print_cnt INTEGER := 0;
+  v_svc_row public.api_tokens%ROWTYPE;
 BEGIN
   IF v_action = '' THEN
     RETURN jsonb_build_object(
@@ -1141,7 +1231,8 @@ BEGIN
     v_pw_ok := FALSE;
     IF coalesce(v_u.password_hash, '') LIKE '$2%' THEN
       v_pw_ok := (extensions.crypt(v_password, v_u.password_hash) = v_u.password_hash);
-    ELSIF v_username = 'admin' AND coalesce(v_u.password_hash, '') = '' THEN
+    ELSIF v_username = 'admin' AND coalesce(v_u.password_hash, '') = ''
+      AND NOT EXISTS(SELECT 1 FROM public.app_settings WHERE key = 'LEGACY_AUTH_DISABLED' AND lower(trim(value)) IN ('true', '1', 'yes')) THEN
       v_leg_tok := public.sgl_sha256_hex(v_username || ':' || v_password || ':SGL_BROADCAST_AUTH_2026');
       v_leg_hash := public.sgl_sha256_hex(v_leg_tok || ':SGL_SERVER_PEPPER_2026');
       IF v_leg_hash = '9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee5597153184a5284b32a4' THEN
@@ -1225,18 +1316,13 @@ BEGIN
     );
   END IF;
 
-  -- LEGACY BIND V2 AUTH (GIU TUONG THICH NGUOC)
+  -- LEGACY BIND V2 AUTH (DA VO HIEU HOA VI LY DO BAO MAT)
   IF v_action = 'bind_v2_auth' THEN
-    IF trim(coalesce(payload->>'auth_token', '')) = '' OR trim(coalesce(payload->>'legacy_token', '')) = '' THEN
-      RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu thông tin khóa V2.');
-    END IF;
-    IF public.sgl_sha256_hex(trim(payload->>'legacy_token') || ':SGL_SERVER_PEPPER_2026') <> '9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee5597153184a5284b32a4' THEN
-      RETURN jsonb_build_object('status', 'error', 'code', 'UNAUTHORIZED', 'message', 'Không thể xác thực chữ ký gốc.');
-    END IF;
-    INSERT INTO public.app_settings(key, value, updated_at)
-    VALUES ('ADMIN_V2_SERVER_HASH', public.sgl_sha256_hex(trim(payload->>'auth_token') || ':SGL_SERVER_PEPPER_2026'), now())
-    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
-    RETURN jsonb_build_object('status', 'ok', 'v2_bound', true);
+    RETURN jsonb_build_object(
+      'status', 'error',
+      'code', 'DEPRECATED',
+      'message', 'Cơ chế bind_v2_auth cũ đã bị vô hiệu hóa vì lý do bảo mật. Vui lòng tạo Service Token (sgl_svc_...) trong mục Quản lý Tài khoản.'
+    );
   END IF;
 
   -- HEARTBEAT (ANDROID BOX AGENT — KHONG CAN DANG NHAP USER, CHAY TRUOC RESOLVE_ACTOR)
@@ -1518,7 +1604,8 @@ BEGIN
         'permissions', v_actor->'permissions',
         'extra_permissions', v_actor->'extra_permissions',
         'revoked_permissions', v_actor->'revoked_permissions',
-        'allowed_projects', v_allowed_projs
+        'allowed_projects', v_allowed_projs,
+        'is_service', coalesce((v_actor->>'is_service')::BOOLEAN, FALSE)
       )
     );
   END IF;
@@ -1542,7 +1629,8 @@ BEGIN
     v_pw_ok := FALSE;
     IF coalesce(v_u.password_hash, '') LIKE '$2%' THEN
       v_pw_ok := (extensions.crypt(v_old_password, v_u.password_hash) = v_u.password_hash);
-    ELSIF v_u.username = 'admin' AND coalesce(v_u.password_hash, '') = '' THEN
+    ELSIF v_u.username = 'admin' AND coalesce(v_u.password_hash, '') = ''
+      AND NOT EXISTS(SELECT 1 FROM public.app_settings WHERE key = 'LEGACY_AUTH_DISABLED' AND lower(trim(value)) IN ('true', '1', 'yes')) THEN
       v_leg_tok := public.sgl_sha256_hex('admin:' || v_old_password || ':SGL_BROADCAST_AUTH_2026');
       v_leg_hash := public.sgl_sha256_hex(v_leg_tok || ':SGL_SERVER_PEPPER_2026');
       v_pw_ok := (v_leg_hash = '9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee5597153184a5284b32a4');
@@ -1842,6 +1930,191 @@ BEGIN
       LIMIT 200
     ) sub;
     RETURN jsonb_build_object('status', 'ok', 'logs', v_res);
+  END IF;
+
+  -- SERVICE / MACHINE API TOKENS & LEGACY AUTH CUTOVER (YEU CAU users.manage)
+  IF v_action = 'list_api_tokens' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền quản lý Service Token.');
+    END IF;
+
+    SELECT coalesce(jsonb_agg(sub.obj ORDER BY sub.is_revoked ASC, sub.created_at DESC), '[]'::JSONB) INTO v_res
+    FROM (
+      SELECT
+        (t.revoked_at IS NOT NULL) AS is_revoked,
+        t.created_at,
+        jsonb_build_object(
+          'id', t.id,
+          'name', t.name,
+          'token_prefix', t.token_prefix,
+          'scope', t.scope,
+          'permissions', t.permissions,
+          'created_by', t.created_by,
+          'last_used_at', CASE WHEN t.last_used_at IS NOT NULL THEN to_char(t.last_used_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ELSE '' END,
+          'expires_at', CASE WHEN t.expires_at IS NOT NULL THEN to_char(t.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ELSE '' END,
+          'revoked_at', CASE WHEN t.revoked_at IS NOT NULL THEN to_char(t.revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ELSE '' END,
+          'is_active', (t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())),
+          'created_at', to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+        ) AS obj
+      FROM public.api_tokens t
+    ) sub;
+
+    SELECT EXISTS(
+      SELECT 1 FROM public.app_settings
+      WHERE key = 'LEGACY_AUTH_DISABLED' AND lower(trim(value)) IN ('true', '1', 'yes')
+    ) INTO v_legacy_disabled;
+    SELECT EXISTS(
+      SELECT 1 FROM public.app_users
+      WHERE username = 'admin' AND coalesce(password_hash, '') LIKE '$2%'
+    ) INTO v_admin_bcrypt;
+    SELECT EXISTS(
+      SELECT 1 FROM public.app_settings
+      WHERE key = 'ADMIN_V2_SERVER_HASH' AND trim(coalesce(value, '')) <> ''
+    ) INTO v_has_v2;
+    SELECT count(*) INTO v_cron_cnt
+    FROM public.api_tokens
+    WHERE revoked_at IS NULL
+      AND (expires_at IS NULL OR expires_at > now())
+      AND scope IN ('cron_sync', 'full_service');
+    SELECT count(*) INTO v_print_cnt
+    FROM public.api_tokens
+    WHERE revoked_at IS NULL
+      AND (expires_at IS NULL OR expires_at > now())
+      AND scope IN ('print_host', 'full_service');
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'tokens', v_res,
+      'security_status', jsonb_build_object(
+        'legacy_auth_disabled', v_legacy_disabled,
+        'admin_has_bcrypt', v_admin_bcrypt,
+        'has_v2_hash', v_has_v2,
+        'active_cron_tokens', v_cron_cnt,
+        'active_print_tokens', v_print_cnt
+      )
+    );
+  END IF;
+
+  IF v_action = 'create_api_token' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền tạo Service Token.');
+    END IF;
+    v_tok_name := trim(coalesce(payload->>'name', ''));
+    v_tok_scope := lower(trim(coalesce(payload->>'scope', '')));
+    IF length(v_tok_name) < 2 OR length(v_tok_name) > 64 THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Tên Service Token phải từ 2–64 ký tự.');
+    END IF;
+    IF v_tok_scope NOT IN ('cron_sync', 'print_host', 'full_service') THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Phạm vi token không hợp lệ (chỉ hỗ trợ cron_sync, print_host, full_service).');
+    END IF;
+
+    BEGIN
+      v_exp_days := coalesce(NULLIF(trim(coalesce(payload->>'expires_days', '')), '')::INTEGER, 0);
+    EXCEPTION WHEN OTHERS THEN
+      v_exp_days := 0;
+    END;
+    IF v_exp_days > 0 THEN
+      v_exp_days := GREATEST(1, LEAST(3650, v_exp_days));
+      v_expires_at := now() + make_interval(days => v_exp_days);
+    ELSE
+      v_expires_at := NULL;
+    END IF;
+
+    v_raw_tok := 'sgl_svc_' || encode(extensions.gen_random_bytes(32), 'hex');
+    v_sess_hash := public.sgl_sha256_hex(v_raw_tok || ':SGL_API_TOKEN_PEPPER_2026');
+    v_new_perms := public.sgl_service_scope_permissions(v_tok_scope);
+
+    INSERT INTO public.api_tokens(token_hash, token_prefix, name, scope, permissions, created_by, expires_at)
+    VALUES (v_sess_hash, left(v_raw_tok, 16) || '...', v_tok_name, v_tok_scope, to_jsonb(v_new_perms), v_actor_user, v_expires_at)
+    RETURNING * INTO v_svc_row;
+
+    PERFORM public.sgl_write_audit(v_actor, 'create_api_token', v_tok_name, jsonb_build_object(
+      'scope', v_tok_scope,
+      'token_id', v_svc_row.id,
+      'expires_days', v_exp_days
+    ));
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'token', v_raw_tok,
+      'token_info', jsonb_build_object(
+        'id', v_svc_row.id,
+        'name', v_svc_row.name,
+        'token_prefix', v_svc_row.token_prefix,
+        'scope', v_svc_row.scope,
+        'permissions', v_svc_row.permissions,
+        'created_by', v_svc_row.created_by,
+        'expires_at', CASE WHEN v_svc_row.expires_at IS NOT NULL THEN to_char(v_svc_row.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ELSE '' END,
+        'is_active', TRUE,
+        'created_at', to_char(v_svc_row.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+      )
+    );
+  END IF;
+
+  IF v_action = 'revoke_api_token' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền thu hồi Service Token.');
+    END IF;
+    BEGIN
+      v_target_uid := NULLIF(trim(coalesce(payload->>'token_id', '')), '')::BIGINT;
+    EXCEPTION WHEN OTHERS THEN
+      v_target_uid := NULL;
+    END;
+    IF v_target_uid IS NULL THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu token_id hợp lệ.');
+    END IF;
+
+    UPDATE public.api_tokens
+    SET revoked_at = now()
+    WHERE id = v_target_uid
+      AND revoked_at IS NULL
+    RETURNING * INTO v_svc_row;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy token hoặc token đã bị thu hồi.');
+    END IF;
+
+    PERFORM public.sgl_write_audit(v_actor, 'revoke_api_token', v_svc_row.name, jsonb_build_object(
+      'token_id', v_svc_row.id,
+      'scope', v_svc_row.scope
+    ));
+    RETURN jsonb_build_object('status', 'ok', 'revoked_token_id', v_svc_row.id, 'message', 'Đã thu hồi Service Token "' || v_svc_row.name || '".');
+  END IF;
+
+  IF v_action = 'set_legacy_auth_disabled' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền thay đổi chính sách xác thực Legacy Auth.');
+    END IF;
+    v_legacy_disabled := CASE WHEN lower(trim(coalesce(payload->>'disabled', 'true'))) IN ('false', '0', 'no') THEN FALSE ELSE TRUE END;
+
+    IF v_legacy_disabled THEN
+      SELECT EXISTS(
+        SELECT 1 FROM public.app_users
+        WHERE username = 'admin' AND coalesce(password_hash, '') LIKE '$2%'
+      ) INTO v_admin_bcrypt;
+      IF NOT v_admin_bcrypt THEN
+        RETURN jsonb_build_object(
+          'status', 'error',
+          'message', 'Chưa thể tắt Legacy Auth: Tài khoản admin chưa chuyển sang mật khẩu bcrypt. Hãy đăng nhập hoặc đổi mật khẩu admin trước.'
+        );
+      END IF;
+    END IF;
+
+    INSERT INTO public.app_settings(key, value, updated_at)
+    VALUES ('LEGACY_AUTH_DISABLED', CASE WHEN v_legacy_disabled THEN 'true' ELSE 'false' END, now())
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+
+    IF v_legacy_disabled THEN
+      DELETE FROM public.app_settings WHERE key = 'ADMIN_V2_SERVER_HASH';
+    END IF;
+
+    PERFORM public.sgl_write_audit(v_actor, 'set_legacy_auth_disabled', 'LEGACY_AUTH_DISABLED', jsonb_build_object(
+      'disabled', v_legacy_disabled
+    ));
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'legacy_auth_disabled', v_legacy_disabled,
+      'message', CASE WHEN v_legacy_disabled THEN 'Đã tắt vĩnh viễn Legacy Auth và xóa khóa V2 cũ.' ELSE 'Đã bật lại chế độ tương thích Legacy Auth.' END
+    );
   END IF;
 
   -- READ: GET_DEVICES
@@ -2981,6 +3254,7 @@ REVOKE ALL ON FUNCTION public.sgl_cleanup_stale_print_jobs() FROM PUBLIC, anon, 
 REVOKE ALL ON FUNCTION public.sgl_get_online_print_hosts() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_check_login_rate_limit(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_record_login_failure(TEXT, BOOLEAN) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_service_scope_permissions(TEXT) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.sgl_webhook(JSONB) TO anon, authenticated, service_role;
 

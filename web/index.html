@@ -1105,6 +1105,9 @@
             <button type="button" class="qa-subtab" id="btnUsersSubtabAudit" role="tab" aria-selected="false" onclick="switchUsersSubtab('audit')">
               Nhật ký Thao tác (Audit Log)
             </button>
+            <button type="button" class="qa-subtab" id="btnUsersSubtabTokens" role="tab" aria-selected="false" onclick="switchUsersSubtab('tokens')">
+              Service Token &amp; Bảo mật
+            </button>
           </div>
           <div class="rbac-topbar-actions">
             <button type="button" class="btn btn-outline btn-sm" onclick="refreshUsersAndAuditTab()">
@@ -1203,6 +1206,10 @@
                 <option value="update_user">update_user (Cập nhật phân quyền)</option>
                 <option value="reset_user_password">reset_user_password (Đặt lại MK)</option>
                 <option value="delete_user">delete_user (Xóa tài khoản)</option>
+                <option value="create_api_token">create_api_token (Tạo Service Token)</option>
+                <option value="revoke_api_token">revoke_api_token (Thu hồi Service Token)</option>
+                <option value="set_legacy_auth_disabled">set_legacy_auth_disabled (Khóa/Mở Legacy Auth)</option>
+                <option value="login_rate_limited">login_rate_limited (Khóa do sai MK)</option>
               </select>
             </div>
           </div>
@@ -1223,6 +1230,97 @@
                   <tr>
                     <td colspan="5" style="text-align:center; padding:28px; color:var(--text-secondary);">
                       Chưa tải nhật ký thao tác.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtab 4: Service Token & Chính sách Legacy Auth -->
+        <div id="usersPanelTokens" hidden>
+          <div class="panel-card" style="margin-bottom:16px;">
+            <div class="panel-header">
+              <div class="panel-title">Trạng thái Legacy Auth &amp; Chuyển đổi An toàn</div>
+              <span id="lblLegacyAuthStatus" class="badge badge-slow">Đang kiểm tra...</span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between;">
+              <div style="display:flex; flex-wrap:wrap; gap:12px 20px; font-size:13px; color:var(--text-secondary);">
+                <span>Admin bcrypt: <strong id="lblAdminBcryptStatus">—</strong></span>
+                <span>Cron token active: <strong id="lblActiveCronTokens">0</strong></span>
+                <span>Print Host token active: <strong id="lblActivePrintTokens">0</strong></span>
+              </div>
+              <button type="button" id="btnToggleLegacyAuth" class="btn btn-outline btn-sm" onclick="toggleLegacyAuthPolicy()">
+                🔒 Tắt vĩnh viễn Legacy Auth
+              </button>
+            </div>
+            <p style="margin:10px 0 0; font-size:12px; color:var(--text-secondary);">
+              Khuyến nghị: Tạo 1 token <code>cron_sync</code> nạp vào GitHub Secret <code>SGL_AUTH_TOKEN</code> và 1 token <code>print_host</code> đồng bộ xuống PC xưởng trước khi bấm tắt Legacy Auth.
+            </p>
+          </div>
+
+          <div class="panel-card" style="margin-bottom:16px;">
+            <div class="panel-header">
+              <div class="panel-title">Tạo Service Token mới (<code>sgl_svc_...</code>)</div>
+              <span class="badge badge-soft">Chỉ hiển thị 1 lần duy nhất</span>
+            </div>
+            <form onsubmit="handleCreateApiToken(event)" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end;">
+              <div style="flex:1; min-width:200px;">
+                <label for="txtNewApiTokenName" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">Tên gợi nhớ</label>
+                <input type="text" id="txtNewApiTokenName" class="input-control" placeholder="VD: GitHub Cron 2026 / PC Xuong 01" maxlength="64" required />
+              </div>
+              <div style="min-width:220px;">
+                <label for="selNewApiTokenScope" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">Phạm vi quyền (Scope)</label>
+                <select id="selNewApiTokenScope" class="select-control">
+                  <option value="cron_sync">cron_sync (Đồng bộ Cron &amp; QA)</option>
+                  <option value="print_host">print_host (PC Xưởng &amp; In tem)</option>
+                  <option value="full_service">full_service (Toàn quyền hệ thống)</option>
+                </select>
+              </div>
+              <div style="min-width:150px;">
+                <label for="selNewApiTokenExpiry" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">Thời hạn</label>
+                <select id="selNewApiTokenExpiry" class="select-control">
+                  <option value="0">Không hết hạn</option>
+                  <option value="90">90 ngày</option>
+                  <option value="365">365 ngày</option>
+                </select>
+              </div>
+              <button type="submit" id="btnCreateApiToken" class="btn btn-primary btn-sm">
+                + Tạo Token
+              </button>
+            </form>
+
+            <div id="apiTokenRevealBox" hidden style="margin-top:14px; padding:12px; border:1px solid var(--accent-amber, #f59e0b); border-radius:8px; background:rgba(245, 158, 11, 0.08);">
+              <div style="font-size:12px; font-weight:600; color:var(--accent-amber, #f59e0b); margin-bottom:6px;">
+                ⚠️ Sao chép ngay — token này sẽ không hiển thị lại sau khi bạn đóng hộp hoặc tải lại trang:
+              </div>
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                <input type="text" id="txtRevealedApiToken" class="input-control mono" readonly style="flex:1; min-width:240px;" />
+                <button type="button" class="btn btn-primary btn-sm" onclick="copyRevealedApiToken()">Sao chép</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="syncRevealedTokenToLocalHost()">Gửi sang PC xưởng (localhost)</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="closeRevealedApiToken()">Đã lưu, đóng</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-container">
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Danh sách Service Token">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tên &amp; Tiền tố</th>
+                    <th>Phạm vi (Scope)</th>
+                    <th>Quyền</th>
+                    <th>Lần dùng cuối / Hết hạn</th>
+                    <th>Trạng thái</th>
+                    <th style="text-align:right;">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="apiTokensTableBody">
+                  <tr>
+                    <td colspan="6" style="text-align:center; padding:28px; color:var(--text-secondary);">
+                      Chưa tải danh sách Service Token.
                     </td>
                   </tr>
                 </tbody>

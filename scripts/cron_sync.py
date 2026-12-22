@@ -136,9 +136,10 @@ def main() -> int:
     auth_token, legacy_token = load_tokens(args.use_local_token)
     if not auth_token and not legacy_token:
         print(
-            "[ERROR] Thieu GitHub Secret SGL_AUTH_TOKEN (hoac SGL_LEGACY_TOKEN).\n"
-            "Vao GitHub Repo -> Settings -> Secrets and variables -> Actions -> New repository secret\n"
-            "va tao secret ten SGL_AUTH_TOKEN (gia tri lay trong file .sgl_local_token cua may xuong).",
+            "[ERROR] Thieu GitHub Secret SGL_AUTH_TOKEN.\n"
+            "Vao Web Quan ly -> Tab Tai khoan & Quyen -> Service Token & Bao mat\n"
+            "de tao Service Token (scope: cron_sync, dang sgl_svc_...), sau do cap nhat vao\n"
+            "GitHub Repo -> Settings -> Secrets and variables -> Actions -> SGL_AUTH_TOKEN.",
             file=sys.stderr,
         )
         return 1
@@ -147,10 +148,13 @@ def main() -> int:
     supabase_key = os.environ.get("SGL_SUPABASE_PUBLISHABLE_KEY", "").strip() or DEFAULT_SUPABASE_APIKEY
     gas_url = os.environ.get("SGL_GAS_WEBHOOK_URL", "").strip() or DEFAULT_GAS_WEBHOOK_URL
 
-    auth_fields = {
-        "auth_token": auth_token,
-        "legacy_token": legacy_token,
-    }
+    if auth_token.startswith("sgl_svc_"):
+        auth_fields = {"auth_token": auth_token}
+    else:
+        auth_fields = {
+            "auth_token": auth_token,
+            "legacy_token": legacy_token,
+        }
 
     t0 = time.time()
     print(f"=== SGL CRON SYNC START (mode={args.mode}) ===")

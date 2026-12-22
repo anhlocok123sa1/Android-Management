@@ -1302,15 +1302,28 @@ function sha256HexServer(inputStr) {
   return hex.toLowerCase();
 }
 
+function isSupabaseBearerToken(token) {
+  var t = String(token || "").trim();
+  return t.indexOf("sgl_sess_") === 0 || t.indexOf("sgl_svc_") === 0;
+}
+
 /**
  * Kiểm tra request có mang auth_token hợp lệ của Quản trị viên hay không.
  * Hỗ trợ nâng cấp tự động lên khóa V2 trong PropertiesService để vô hiệu hóa các hash cũ trên Git.
+ * Khi LEGACY_AUTH_DISABLED = "true", vô hiệu hóa hoàn toàn cả hash cũ lẫn V2.
  */
 function isAdminAuthenticated(params) {
   if (!params) return false;
   var token = params.auth_token ? String(params.auth_token).trim() : "";
   var legacyToken = params.legacy_token ? String(params.legacy_token).trim() : "";
   if (!token && !legacyToken) return false;
+
+  try {
+    var legacyDisabled = String(PropertiesService.getScriptProperties().getProperty("LEGACY_AUTH_DISABLED") || "").trim().toLowerCase();
+    if (legacyDisabled === "true" || legacyDisabled === "1" || legacyDisabled === "yes") {
+      return false;
+    }
+  } catch (e) {}
 
   var cache = CacheService.getScriptCache();
   try {
@@ -1384,16 +1397,17 @@ var GAS_ACTION_PERMISSIONS = {
   "sync_device_to_external_sheet": "devices.import",
   "get_cmsiot_config_status": "settings.manage",
   "save_cmsiot_config": "settings.manage",
-  "get_iot_statuses": "devices.check_iot"
+  "get_iot_statuses": "devices.check_iot",
+  "set_legacy_auth_disabled": "users.manage"
 };
 
 /**
- * Xác thực session_token (sgl_sess_...) qua Supabase RPC và cache 60 giây.
+ * Xác thực session_token (sgl_sess_...) hoặc Service Token (sgl_svc_...) qua Supabase RPC và cache 60 giây.
  */
 function resolveSupabaseActorFromGas(params) {
   if (!params) return null;
   var token = params.session_token ? String(params.session_token).trim() : (params.auth_token ? String(params.auth_token).trim() : "");
-  if (!token || token.indexOf("sgl_sess_") !== 0) return null;
+  if (!isSupabaseBearerToken(token)) return null;
 
   var cache = null;
   var cacheKey = "";
@@ -1450,7 +1464,7 @@ function requireActionAuth(action, params) {
   }
 
   var token = params && (params.session_token ? String(params.session_token).trim() : (params.auth_token ? String(params.auth_token).trim() : ""));
-  if (token && token.indexOf("sgl_sess_") === 0) {
+  if (isSupabaseBearerToken(token)) {
     var actor = resolveSupabaseActorFromGas(params);
     if (!actor) {
       return {
@@ -1501,35 +1515,37 @@ function isGasProjectAllowed(actor, projectName) {
 }
 
 /**
- * Kích hoạt và khóa cứng Token V2 vào PropertiesService ngay khi Admin đăng nhập bằng mật khẩu.
+ * Cơ chế bind_v2_auth cũ đã bị vô hiệu hóa vì lý do bảo mật.
  */
 function handleBindV2Auth(params) {
-  var token = params.auth_token ? String(params.auth_token).trim() : "";
-  var legacyToken = params.legacy_token ? String(params.legacy_token).trim() : "";
-  if (!token || !legacyToken || token === legacyToken) {
-    return errorResponse("Thiếu thông tin khóa V2 hợp lệ để liên kết bảo mật.");
-  }
+  return {
+    status: "error",
+    code: "DEPRECATED",
+    message: "Cơ chế bind_v2_auth cũ đã bị vô hiệu hóa vì lý do bảo mật. Vui lòng dùng Service Token (sgl_svc_...)."
+  };
+}
 
-  var legacyCheck = sha256HexServer(legacyToken + ":" + SERVER_PEPPER);
-  if (legacyCheck !== EXPECTED_SERVER_HASH) {
-    return {
-      status: "error",
-      code: "UNAUTHORIZED",
-      message: "Không thể xác thực chữ ký gốc của Quản trị viên."
-    };
-  }
-
-  var v2ServerHash = sha256HexServer(token + ":" + SERVER_PEPPER);
+/**
+ * Bật/tắt chế độ Legacy Auth trên Google Apps Script để đồng bộ với Supabase.
+ */
+function handleSetLegacyAuthDisabled(params) {
+  var raw = params && params.disabled !== undefined ? String(params.disabled).trim().toLowerCase() : "true";
+  var disabled = !(raw === "false" || raw === "0" || raw === "no");
   try {
-    PropertiesService.getScriptProperties().setProperty("ADMIN_V2_SERVER_HASH", v2ServerHash);
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty("LEGACY_AUTH_DISABLED", disabled ? "true" : "false");
+    if (disabled && typeof props.deleteProperty === "function") {
+      props.deleteProperty("ADMIN_V2_SERVER_HASH");
+    }
   } catch (e) {
-    return errorResponse("Không thể lưu khóa V2 vào PropertiesService: " + e.message);
+    return errorResponse("Không thể cập nhật LEGACY_AUTH_DISABLED trong PropertiesService: " + e.message);
   }
-
   return {
     status: "ok",
-    v2_bound: true,
-    message: "Đã nâng cấp và khóa bảo mật Token V2 trên Server thành công."
+    legacy_auth_disabled: disabled,
+    message: disabled
+      ? "Đã tắt vĩnh viễn Legacy Auth trên Google Apps Script."
+      : "Đã bật lại chế độ tương thích Legacy Auth trên Google Apps Script."
   };
 }
 
@@ -1578,6 +1594,8 @@ function routeAction(action, params) {
     // Auth & Security Actions
     case "bind_v2_auth":
       return handleBindV2Auth(params);
+    case "set_legacy_auth_disabled":
+      return handleSetLegacyAuthDisabled(params);
     case "verify_auth": {
       var gasActor = resolveSupabaseActorFromGas(params);
       if (gasActor) {
