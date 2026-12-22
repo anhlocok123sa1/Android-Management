@@ -2086,7 +2086,14 @@ function handleHeartbeat(params) {
     return errorResponse("Thiếu tham số bắt buộc: mac");
   }
 
-  var cleanMac = rawMac.replace(/[:\-]/g, "").toUpperCase();
+  var cleanMac = rawMac.replace(/[:\-\s]/g, "").toUpperCase();
+  if (!cleanMac || !/^[0-9A-F]{12}$/.test(cleanMac) || isPlaceholderMac(cleanMac)) {
+    return {
+      status: "error",
+      code: "INVALID_MAC",
+      message: "Địa chỉ MAC không hợp lệ (yêu cầu 12 ký tự hex)."
+    };
+  }
   var anydeskId = params.anydesk_id !== undefined ? normalizeAnydeskId(params.anydesk_id) : "";
   var nowIso = new Date().toISOString();
   var nowMs = new Date().getTime();
@@ -2165,10 +2172,17 @@ function handleHeartbeat(params) {
  */
 function handleClaimTask(params) {
   var taskId = params.task_id ? String(params.task_id).trim() : "";
-  var mac = params.mac ? String(params.mac).trim() : "";
+  var mac = (params.mac ? String(params.mac).trim() : "").replace(/[:\-\s]/g, "").toUpperCase();
 
   if (!taskId) {
     return errorResponse("Thiếu tham số bắt buộc: task_id");
+  }
+  if (!mac || !/^[0-9A-F]{12}$/.test(mac) || isPlaceholderMac(mac)) {
+    return {
+      status: "error",
+      code: "INVALID_MAC",
+      message: "Thiếu hoặc sai định dạng mac thiết bị (yêu cầu 12 ký tự hex)."
+    };
   }
 
   var lock = LockService.getScriptLock();
@@ -2187,6 +2201,7 @@ function handleClaimTask(params) {
     var tasksSheet = getSheet("Tasks");
     var headers = getSheetHeaders(tasksSheet);
     var taskIdColIdx = headers.indexOf("task_id");
+    var targetMacColIdx = headers.indexOf("target_mac");
     var statusColIdx = headers.indexOf("status");
     var claimedAtColIdx = headers.indexOf("claimed_at");
 
@@ -2202,17 +2217,28 @@ function handleClaimTask(params) {
     var values = tasksSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
     var targetRowIdx = -1;
     var currentStatus = "";
+    var taskTargetMac = "";
 
     for (var i = 0; i < values.length; i++) {
       if (String(values[i][taskIdColIdx]).trim() === taskId) {
         targetRowIdx = i + 2;
         currentStatus = String(values[i][statusColIdx]).trim().toLowerCase();
+        taskTargetMac = targetMacColIdx !== -1
+          ? String(values[i][targetMacColIdx] || "").trim().replace(/[:\-\s]/g, "").toUpperCase()
+          : "";
         break;
       }
     }
 
     if (targetRowIdx === -1) {
       return errorResponse("Không tìm thấy task: " + taskId);
+    }
+    if (!taskTargetMac || taskTargetMac !== mac) {
+      return {
+        status: "error",
+        code: "FORBIDDEN",
+        message: "Task không thuộc thiết bị này"
+      };
     }
 
     // Set Tasks.status='claimed', Tasks.claimed_at=now() CHỈ KHI status hiện tại='pending'
@@ -2228,15 +2254,13 @@ function handleClaimTask(params) {
     invalidatePendingTasksCache();
 
     // Cập nhật trạng thái thiết bị thành busy và gán task_id
-    if (mac) {
-      var devicesSheet = getSheet("Devices");
-      upsertRow(devicesSheet, "mac", mac, {
-        mac: mac,
-        status: "busy",
-        task_id: taskId,
-        last_seen: nowIso
-      });
-    }
+    var devicesSheet = getSheet("Devices");
+    upsertRow(devicesSheet, "mac", taskTargetMac, {
+      mac: taskTargetMac,
+      status: "busy",
+      task_id: taskId,
+      last_seen: nowIso
+    });
 
     return {
       status: "ok"
@@ -2252,10 +2276,17 @@ function handleClaimTask(params) {
  */
 function handleCompleteTask(params) {
   var taskId = params.task_id ? String(params.task_id).trim() : "";
-  var mac = params.mac ? String(params.mac).trim() : "";
+  var mac = (params.mac ? String(params.mac).trim() : "").replace(/[:\-\s]/g, "").toUpperCase();
 
   if (!taskId) {
     return errorResponse("Thiếu tham số bắt buộc: task_id");
+  }
+  if (!mac || !/^[0-9A-F]{12}$/.test(mac) || isPlaceholderMac(mac)) {
+    return {
+      status: "error",
+      code: "INVALID_MAC",
+      message: "Thiếu hoặc sai định dạng mac thiết bị (yêu cầu 12 ký tự hex)."
+    };
   }
 
   var lock = LockService.getScriptLock();
@@ -2274,6 +2305,7 @@ function handleCompleteTask(params) {
     var tasksSheet = getSheet("Tasks");
     var headers = getSheetHeaders(tasksSheet);
     var taskIdColIdx = headers.indexOf("task_id");
+    var targetMacColIdx = headers.indexOf("target_mac");
     var statusColIdx = headers.indexOf("status");
     var completedAtColIdx = headers.indexOf("completed_at");
     var resultColIdx = headers.indexOf("result");
@@ -2285,16 +2317,36 @@ function handleCompleteTask(params) {
 
     var values = tasksSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
     var targetRowIdx = -1;
+    var currentStatus = "";
+    var taskTargetMac = "";
 
     for (var i = 0; i < values.length; i++) {
       if (String(values[i][taskIdColIdx]).trim() === taskId) {
         targetRowIdx = i + 2;
+        currentStatus = statusColIdx !== -1 ? String(values[i][statusColIdx] || "").trim().toLowerCase() : "";
+        taskTargetMac = targetMacColIdx !== -1
+          ? String(values[i][targetMacColIdx] || "").trim().replace(/[:\-\s]/g, "").toUpperCase()
+          : "";
         break;
       }
     }
 
     if (targetRowIdx === -1) {
       return errorResponse("Không tìm thấy task: " + taskId);
+    }
+    if (!taskTargetMac || taskTargetMac !== mac) {
+      return {
+        status: "error",
+        code: "FORBIDDEN",
+        message: "Task không thuộc thiết bị này"
+      };
+    }
+    if (currentStatus !== "pending" && currentStatus !== "claimed") {
+      return {
+        status: "error",
+        code: "INVALID_STATE",
+        message: "Task đã kết thúc trước đó: " + currentStatus
+      };
     }
 
     var isSuccess = params.success === true || params.success === "true" || params.success === 1 || params.success === "1";
@@ -2307,6 +2359,7 @@ function handleCompleteTask(params) {
     } else if (params.result !== undefined && params.result !== null) {
       resultStr = String(params.result);
     }
+    resultStr = resultStr.slice(0, 16000);
 
     if (statusColIdx !== -1) {
       tasksSheet.getRange(targetRowIdx, statusColIdx + 1).setValue(finalStatus);
@@ -2319,37 +2372,32 @@ function handleCompleteTask(params) {
     }
     invalidatePendingTasksCache();
 
-    // Cập nhật Devices.status, Devices.task_id='', và các trường báo cáo (software, mac_ics, project...)
-    if (mac) {
-      var devicesSheet = getSheet("Devices");
-      var updateDevObj = {
-        mac: mac,
-        status: "online",
-        task_id: "",
-        last_seen: nowIso
-      };
-      if (params.mac_ics) updateDevObj.mac_ics = String(params.mac_ics).trim();
-      if (params.software) updateDevObj.software = String(params.software).trim();
-      if (params.project) updateDevObj.project = String(params.project).trim();
+    // Cập nhật Devices.status, Devices.task_id='', và các trường báo cáo an toàn (không cho phép ghi đè project)
+    var devicesSheet = getSheet("Devices");
+    var updateDevObj = {
+      mac: taskTargetMac,
+      status: "online",
+      task_id: "",
+      last_seen: nowIso
+    };
+    if (params.mac_ics) updateDevObj.mac_ics = String(params.mac_ics).trim().slice(0, 64);
+    if (params.software) updateDevObj.software = String(params.software).trim().slice(0, 64);
 
-      // Trích xuất tự động từ chuỗi kết quả nếu có
-      var mIcs = resultStr.match(/mac_ics=([a-fA-F0-9]+)/i);
-      if (mIcs) updateDevObj.mac_ics = mIcs[1];
-      var mSoft = resultStr.match(/software=([^,\n;]+)/i);
-      if (mSoft) updateDevObj.software = mSoft[1].trim();
-      var mProj = resultStr.match(/project=([^,\n;]+)/i);
-      if (mProj) updateDevObj.project = mProj[1].trim();
+    // Trích xuất tự động từ chuỗi kết quả nếu có
+    var mIcs = resultStr.match(/mac_ics=([a-fA-F0-9]{12,24})/i);
+    if (mIcs) updateDevObj.mac_ics = mIcs[1];
+    var mSoft = resultStr.match(/software=([^,\n;]+)/i);
+    if (mSoft) updateDevObj.software = mSoft[1].trim().slice(0, 64);
 
-      upsertRow(devicesSheet, "mac", mac, updateDevObj);
-      if (updateDevObj.mac_ics || updateDevObj.software || updateDevObj.project) {
-        try {
-          syncProjectSheets({
-            skipIngest: true,
-            targetProjects: updateDevObj.project ? [updateDevObj.project] : null
-          });
-        } catch (syncErr) {
-          Logger.log(syncErr);
-        }
+    upsertRow(devicesSheet, "mac", taskTargetMac, updateDevObj);
+    if (updateDevObj.mac_ics || updateDevObj.software) {
+      try {
+        syncProjectSheets({
+          skipIngest: true,
+          targetProjects: null
+        });
+      } catch (syncErr) {
+        Logger.log(syncErr);
       }
     }
 

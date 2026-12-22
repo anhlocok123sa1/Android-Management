@@ -184,6 +184,17 @@ CREATE INDEX IF NOT EXISTS idx_print_jobs_status_claimed
 CREATE INDEX IF NOT EXISTS idx_print_jobs_created_desc
   ON public.print_jobs (created_at DESC);
 
+CREATE TABLE IF NOT EXISTS public.login_rate_limits (
+  rate_key       TEXT PRIMARY KEY,
+  fail_count     INTEGER NOT NULL DEFAULT 0,
+  first_fail_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_fail_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  locked_until   TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_rate_limits_last_fail
+  ON public.login_rate_limits (last_fail_at ASC);
+
 INSERT INTO public.app_users (username, full_name, password_hash, role, is_active, created_by)
 VALUES ('admin', 'Quản trị viên', '', 'super_admin', TRUE, 'system')
 ON CONFLICT (username) DO NOTHING;
@@ -200,6 +211,7 @@ ALTER TABLE public.app_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.print_hosts  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.print_jobs   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.login_rate_limits ENABLE ROW LEVEL SECURITY;
 
 -- 3. CÁC HÀM TIỆN ÍCH CHUẨN HÓA & XÁC THỰC ADMIN (SHA-256 + PEPPER)
 CREATE OR REPLACE FUNCTION public.sgl_norm_ad(val TEXT)
@@ -543,6 +555,73 @@ BEGIN
   );
 EXCEPTION WHEN OTHERS THEN
   NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_check_login_rate_limit(p_rate_key TEXT)
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_locked_until TIMESTAMPTZ;
+BEGIN
+  IF trim(coalesce(p_rate_key, '')) = '' THEN
+    RETURN 0;
+  END IF;
+  SELECT locked_until INTO v_locked_until
+  FROM public.login_rate_limits
+  WHERE rate_key = p_rate_key
+  LIMIT 1;
+  IF FOUND AND v_locked_until IS NOT NULL AND v_locked_until > now() THEN
+    RETURN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_locked_until - now())))::INTEGER);
+  END IF;
+  RETURN 0;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_record_login_failure(
+  p_rate_key TEXT,
+  p_is_unknown BOOLEAN DEFAULT FALSE
+)
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_locked_until TIMESTAMPTZ;
+BEGIN
+  IF trim(coalesce(p_rate_key, '')) = '' THEN
+    RETURN 0;
+  END IF;
+
+  INSERT INTO public.login_rate_limits (rate_key, fail_count, first_fail_at, last_fail_at, locked_until)
+  VALUES (p_rate_key, 1, now(), now(), NULL)
+  ON CONFLICT (rate_key) DO UPDATE SET
+    fail_count = CASE
+      WHEN public.login_rate_limits.first_fail_at < now() - interval '15 minutes' THEN 1
+      ELSE public.login_rate_limits.fail_count + 1
+    END,
+    first_fail_at = CASE
+      WHEN public.login_rate_limits.first_fail_at < now() - interval '15 minutes' THEN now()
+      ELSE public.login_rate_limits.first_fail_at
+    END,
+    last_fail_at = now(),
+    locked_until = CASE
+      WHEN public.login_rate_limits.first_fail_at < now() - interval '15 minutes' THEN NULL
+      WHEN p_is_unknown THEN
+        CASE
+          WHEN (public.login_rate_limits.fail_count + 1) >= 15 THEN now() + interval '60 seconds'
+          ELSE public.login_rate_limits.locked_until
+        END
+      ELSE
+        CASE
+          WHEN (public.login_rate_limits.fail_count + 1) >= 15 THEN now() + interval '300 seconds'
+          WHEN (public.login_rate_limits.fail_count + 1) >= 10 THEN now() + interval '120 seconds'
+          WHEN (public.login_rate_limits.fail_count + 1) >= 5  THEN now() + interval '60 seconds'
+          ELSE public.login_rate_limits.locked_until
+        END
+    END
+  RETURNING locked_until INTO v_locked_until;
+
+  IF v_locked_until IS NOT NULL AND v_locked_until > now() THEN
+    RETURN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_locked_until - now())))::INTEGER);
+  END IF;
+  RETURN 0;
 END;
 $$;
 
@@ -1001,6 +1080,9 @@ DECLARE
   v_claim_next BOOLEAN := TRUE;
   v_success BOOLEAN := FALSE;
   v_err_msg TEXT := '';
+  v_rate_key TEXT := '';
+  v_retry_sec INTEGER := 0;
+  v_num_txt TEXT := '';
 BEGIN
   IF v_action = '' THEN
     RETURN jsonb_build_object(
@@ -1022,8 +1104,37 @@ BEGIN
       RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_CREDENTIALS', 'message', 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.');
     END IF;
 
+    v_rate_key := 'user:' || v_username;
+    v_retry_sec := public.sgl_check_login_rate_limit(v_rate_key);
+    IF v_retry_sec > 0 THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'code', 'RATE_LIMITED',
+        'retry_after_seconds', v_retry_sec,
+        'message', 'Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ' || v_retry_sec || ' giây.'
+      );
+    END IF;
+
     SELECT * INTO v_u FROM public.app_users WHERE username = v_username LIMIT 1;
     IF NOT FOUND THEN
+      v_retry_sec := public.sgl_check_login_rate_limit('user:__unknown__');
+      IF v_retry_sec > 0 THEN
+        RETURN jsonb_build_object(
+          'status', 'error',
+          'code', 'RATE_LIMITED',
+          'retry_after_seconds', v_retry_sec,
+          'message', 'Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ' || v_retry_sec || ' giây.'
+        );
+      END IF;
+      v_retry_sec := public.sgl_record_login_failure('user:__unknown__', TRUE);
+      IF v_retry_sec > 0 THEN
+        RETURN jsonb_build_object(
+          'status', 'error',
+          'code', 'RATE_LIMITED',
+          'retry_after_seconds', v_retry_sec,
+          'message', 'Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ' || v_retry_sec || ' giây.'
+        );
+      END IF;
       RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_CREDENTIALS', 'message', 'Sai tài khoản hoặc mật khẩu bảo mật.');
     END IF;
 
@@ -1043,12 +1154,29 @@ BEGIN
     END IF;
 
     IF NOT v_pw_ok THEN
+      v_retry_sec := public.sgl_record_login_failure(v_rate_key, FALSE);
+      IF v_retry_sec > 0 THEN
+        PERFORM public.sgl_write_audit(
+          jsonb_build_object('username', v_username, 'role', coalesce(v_u.role, '')),
+          'login_rate_limited',
+          v_username,
+          jsonb_build_object('retry_after_seconds', v_retry_sec)
+        );
+        RETURN jsonb_build_object(
+          'status', 'error',
+          'code', 'RATE_LIMITED',
+          'retry_after_seconds', v_retry_sec,
+          'message', 'Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ' || v_retry_sec || ' giây.'
+        );
+      END IF;
       RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_CREDENTIALS', 'message', 'Sai tài khoản hoặc mật khẩu bảo mật.');
     END IF;
 
     IF NOT v_u.is_active THEN
       RETURN jsonb_build_object('status', 'error', 'code', 'ACCOUNT_DISABLED', 'message', 'Tài khoản đã bị khóa. Vui lòng liên hệ Quản trị viên.');
     END IF;
+
+    DELETE FROM public.login_rate_limits WHERE rate_key = v_rate_key;
 
     v_raw_tok := 'sgl_sess_' || encode(extensions.gen_random_bytes(32), 'hex');
     v_sess_hash := public.sgl_sha256_hex(v_raw_tok || ':SGL_SESSION_PEPPER_2026');
@@ -1114,7 +1242,9 @@ BEGIN
   -- HEARTBEAT (ANDROID BOX AGENT — KHONG CAN DANG NHAP USER, CHAY TRUOC RESOLVE_ACTOR)
   IF v_action = 'heartbeat' THEN
     v_mac := public.sgl_norm_mac(payload->>'mac');
-    IF v_mac = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu tham số bắt buộc: mac'); END IF;
+    IF v_mac = '' OR public.sgl_is_placeholder_mac(v_mac) OR v_mac !~ '^[0-9A-F]{12}$' THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_MAC', 'message', 'Địa chỉ MAC không hợp lệ (yêu cầu 12 ký tự hex).');
+    END IF;
     v_ad := public.sgl_norm_ad(payload->>'anydesk_id');
 
     PERFORM public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
@@ -1122,22 +1252,25 @@ BEGIN
       'anydesk_id', v_ad,
       'status', 'online',
       'last_seen', v_now_iso,
-      'app_version', coalesce(payload->>'app_version', ''),
-      'storage_mb', coalesce(payload->>'storage_mb', ''),
-      'task_id', coalesce(payload->>'current_task', ''),
-      'software', trim(coalesce(payload->>'software', '')),
-      'mac_ics', trim(coalesce(payload->>'mac_ics', ''))
+      'app_version', left(coalesce(payload->>'app_version', ''), 64),
+      'storage_mb', left(coalesce(payload->>'storage_mb', ''), 32),
+      'task_id', left(coalesce(payload->>'current_task', ''), 128),
+      'software', left(trim(coalesce(payload->>'software', '')), 64),
+      'mac_ics', left(trim(coalesce(payload->>'mac_ics', '')), 64)
     ));
 
+    v_num_txt := regexp_replace(coalesce(payload->>'ram_mb', ''), '[^0-9.]', '', 'g');
     INSERT INTO public.heartbeats(mac, "timestamp", ram_mb, storage_mb, current_task, app_version, ip)
     VALUES (
       v_mac,
       v_now_iso,
-      coalesce(nullif(regexp_replace(coalesce(payload->>'ram_mb', ''), '[^0-9.]', '', 'g'), '')::NUMERIC, 0),
-      coalesce(nullif(regexp_replace(coalesce(payload->>'storage_mb', ''), '[^0-9.]', '', 'g'), '')::NUMERIC, 0),
-      coalesce(payload->>'current_task', ''),
-      coalesce(payload->>'app_version', ''),
-      coalesce(payload->>'ip', '')
+      CASE WHEN v_num_txt ~ '^\d+(\.\d+)?$' THEN v_num_txt::NUMERIC ELSE 0 END,
+      CASE WHEN regexp_replace(coalesce(payload->>'storage_mb', ''), '[^0-9.]', '', 'g') ~ '^\d+(\.\d+)?$'
+           THEN regexp_replace(coalesce(payload->>'storage_mb', ''), '[^0-9.]', '', 'g')::NUMERIC
+           ELSE 0 END,
+      left(coalesce(payload->>'current_task', ''), 128),
+      left(coalesce(payload->>'app_version', ''), 64),
+      left(coalesce(payload->>'ip', ''), 64)
     );
 
     SELECT * INTO v_task FROM public.tasks WHERE target_mac = v_mac AND status = 'pending' ORDER BY created_at ASC LIMIT 1;
@@ -1200,23 +1333,22 @@ BEGIN
   IF v_action = 'claim_task' THEN
     v_tid := trim(coalesce(payload->>'task_id', ''));
     v_mac := public.sgl_norm_mac(payload->>'mac');
+    IF v_mac = '' OR public.sgl_is_placeholder_mac(v_mac) OR v_mac !~ '^[0-9A-F]{12}$' THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_MAC', 'message', 'Thiếu hoặc sai định dạng mac thiết bị (yêu cầu 12 ký tự hex).');
+    END IF;
     IF v_tid <> '' THEN
       SELECT * INTO v_task FROM public.tasks WHERE task_id = v_tid LIMIT 1 FOR UPDATE SKIP LOCKED;
-    ELSIF v_mac <> '' THEN
-      SELECT * INTO v_task FROM public.tasks WHERE target_mac = v_mac AND status = 'pending' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED;
     ELSE
-      RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu task_id hoặc mac');
+      SELECT * INTO v_task FROM public.tasks WHERE target_mac = v_mac AND status = 'pending' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED;
     END IF;
     IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy task'); END IF;
-    IF v_mac <> '' AND coalesce(upper(v_task.target_mac), '') <> '' AND upper(v_task.target_mac) <> v_mac THEN
+    IF coalesce(upper(v_task.target_mac), '') = '' OR upper(v_task.target_mac) <> v_mac THEN
       RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Task không thuộc thiết bị này');
     END IF;
     IF lower(v_task.status) <> 'pending' THEN RETURN jsonb_build_object('status', 'already_claimed'); END IF;
 
     UPDATE public.tasks SET status = 'claimed', claimed_at = v_now_iso WHERE task_id = v_task.task_id;
-    IF v_mac <> '' THEN
-      UPDATE public.devices SET status = 'busy', task_id = v_task.task_id, last_seen = v_now_iso, updated_at = now() WHERE mac = v_mac;
-    END IF;
+    UPDATE public.devices SET status = 'busy', task_id = v_task.task_id, last_seen = v_now_iso, updated_at = now() WHERE mac = v_task.target_mac;
     RETURN jsonb_build_object('status', 'ok', 'task_id', v_task.task_id);
   END IF;
 
@@ -1225,27 +1357,35 @@ BEGIN
     v_tid := trim(coalesce(payload->>'task_id', ''));
     v_mac := public.sgl_norm_mac(payload->>'mac');
     IF v_tid = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu task_id'); END IF;
+    IF v_mac = '' OR public.sgl_is_placeholder_mac(v_mac) OR v_mac !~ '^[0-9A-F]{12}$' THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_MAC', 'message', 'Thiếu hoặc sai định dạng mac thiết bị (yêu cầu 12 ký tự hex).');
+    END IF;
 
-    v_result_str := CASE WHEN jsonb_typeof(payload->'result') IN ('object', 'array') THEN (payload->'result')::TEXT ELSE coalesce(payload->>'result', '') END;
+    SELECT * INTO v_task FROM public.tasks WHERE task_id = v_tid LIMIT 1 FOR UPDATE;
+    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy task: ' || v_tid); END IF;
+    IF coalesce(upper(v_task.target_mac), '') = '' OR upper(v_task.target_mac) <> v_mac THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Task không thuộc thiết bị này');
+    END IF;
+    IF lower(coalesce(v_task.status, '')) NOT IN ('pending', 'claimed') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_STATE', 'message', 'Task đã kết thúc trước đó: ' || coalesce(v_task.status, ''));
+    END IF;
+
+    v_result_str := left(CASE WHEN jsonb_typeof(payload->'result') IN ('object', 'array') THEN (payload->'result')::TEXT ELSE coalesce(payload->>'result', '') END, 16000);
     UPDATE public.tasks
     SET status = CASE WHEN lower(coalesce(payload->>'success', 'false')) IN ('true', '1') THEN 'completed' ELSE 'failed' END,
         completed_at = v_now_iso,
         result = v_result_str
-    WHERE task_id = v_tid;
-    IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy task: ' || v_tid); END IF;
+    WHERE task_id = v_task.task_id;
 
-    IF v_mac <> '' THEN
-      v_m := regexp_match(v_result_str, 'mac_ics=([a-fA-F0-9]+)', 'i');
-      UPDATE public.devices
-      SET status = 'online',
-          task_id = '',
-          last_seen = v_now_iso,
-          mac_ics = coalesce(nullif(trim(coalesce(payload->>'mac_ics', '')), ''), CASE WHEN v_m IS NOT NULL THEN v_m[1] ELSE mac_ics END),
-          software = coalesce(nullif(trim(coalesce(payload->>'software', '')), ''), software),
-          project = coalesce(nullif(trim(coalesce(payload->>'project', '')), ''), project),
-          updated_at = now()
-      WHERE mac = v_mac;
-    END IF;
+    v_m := regexp_match(v_result_str, 'mac_ics=([a-fA-F0-9]{12,24})', 'i');
+    UPDATE public.devices
+    SET status = 'online',
+        task_id = '',
+        last_seen = v_now_iso,
+        mac_ics = left(coalesce(nullif(trim(coalesce(payload->>'mac_ics', '')), ''), CASE WHEN v_m IS NOT NULL THEN v_m[1] ELSE mac_ics END), 64),
+        software = left(coalesce(nullif(trim(coalesce(payload->>'software', '')), ''), software), 64),
+        updated_at = now()
+    WHERE mac = v_task.target_mac;
     RETURN jsonb_build_object('status', 'ok');
   END IF;
 
@@ -2744,6 +2884,9 @@ BEGIN
     WHERE is_active = TRUE
       AND last_seen_at < now() - interval '1 day';
 
+    DELETE FROM public.login_rate_limits
+    WHERE last_fail_at < now() - interval '7 days';
+
     RETURN jsonb_build_object('status', 'ok', 'deleted', v_cnt, 'retention_days', v_ret_days);
   END IF;
 
@@ -2836,6 +2979,8 @@ REVOKE ALL ON FUNCTION public.sgl_record_qa_event(TEXT, TEXT, TEXT, TEXT, TEXT, 
 REVOKE ALL ON FUNCTION public.sgl_upsert_device(TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_cleanup_stale_print_jobs() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_get_online_print_hosts() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_check_login_rate_limit(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_record_login_failure(TEXT, BOOLEAN) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.sgl_webhook(JSONB) TO anon, authenticated, service_role;
 
