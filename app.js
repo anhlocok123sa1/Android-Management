@@ -10,8 +10,6 @@ const DEFAULT_GAS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxqawYp
 const DEFAULT_WEBHOOK_URL = DEFAULT_SUPABASE_WEBHOOK;
 const DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1-7ZrYTDnoL68BNB7D9QQWxhDGcGNXW3VVfdedAtejAg/edit";
 const SB_WEBHOOK_STORAGE_KEY = "sgl_sb_webhook_url";
-// Mật khẩu AnyDesk mặc định được mã hóa XOR bằng khóa dẫn xuất SHA-256 từ phiên đăng nhập Admin (không lưu plaintext trong mã nguồn)
-const ENCRYPTED_DEFAULT_AD_PASS = "dfd2a30ec67f7af35d";
 const RECENT_DEVICES_STORAGE_KEY = "sgl_recent_devices_order_v1";
 const RECENT_DEVICES_MAX_ENTRIES = 500;
 const RECENT_DEVICES_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 ngày
@@ -1109,27 +1107,6 @@ function isSessionAuthenticated() {
   return getStoredAuthSession() !== null;
 }
 
-function decryptDefaultAdPassSync(legacyToken) {
-  if (!legacyToken) return "";
-  const check = sha256PureJS(`${legacyToken}:${SERVER_PEPPER}`);
-  if (check !== EXPECTED_SERVER_HASH) return "";
-  const keyStream = sha256PureJS(`${legacyToken}:SGL_ADPASS_STREAM_2026`);
-  let out = "";
-  for (let i = 0; i < ENCRYPTED_DEFAULT_AD_PASS.length; i += 2) {
-    const encByte = parseInt(ENCRYPTED_DEFAULT_AD_PASS.substring(i, i + 2), 16);
-    const keyByte = parseInt(keyStream.substring(i, i + 2), 16);
-    out += String.fromCharCode(encByte ^ keyByte);
-  }
-  return out;
-}
-
-function getDecryptedDefaultAdPass() {
-  if (!hasPermission("devices.anydesk")) return "";
-  const sess = getStoredAuthSession();
-  if (!sess || !sess.legacyToken) return "";
-  return decryptDefaultAdPassSync(sess.legacyToken);
-}
-
 async function syncCurrentUserSession() {
   const sess = getStoredAuthSession();
   if (!sess || sess.mode !== "supabase_rbac" || !isUsingSupabaseBackend()) return;
@@ -1142,6 +1119,10 @@ async function syncCurrentUserSession() {
       if (hasPermission("devices.anydesk")) {
         if (res.default_ad_pass) {
           state.adPass = res.default_ad_pass;
+          const adInput = document.getElementById("txtDefaultAdPass");
+          if (adInput && hasPermission("settings.manage") && !adInput.value) {
+            adInput.value = res.default_ad_pass;
+          }
         }
       } else {
         state.adPass = "";
@@ -1163,11 +1144,7 @@ function unlockApplication() {
   }
 
   state.currentUser = sess.user;
-  if (hasPermission("devices.anydesk")) {
-    if (!state.adPass && sess.legacyToken) {
-      state.adPass = decryptDefaultAdPassSync(sess.legacyToken);
-    }
-  } else {
+  if (!hasPermission("devices.anydesk")) {
     state.adPass = "";
   }
 
@@ -1290,10 +1267,9 @@ async function handleLoginSubmit(event) {
           const serverAdPass = String(res.default_ad_pass || "").trim();
           if (serverAdPass) {
             state.adPass = serverAdPass;
-          } else if (legacyToken) {
-            const decrypted = decryptDefaultAdPassSync(legacyToken);
-            state.adPass = localStorage.getItem("sgl_ad_pass") || decrypted;
-            if (decrypted && u.permissions.includes("settings.manage")) {
+          } else {
+            state.adPass = (localStorage.getItem("sgl_ad_pass") || "").trim();
+            if (state.adPass && u.permissions.includes("settings.manage")) {
               apiSupabaseRpc({
                 action: "save_system_settings",
                 auth_token: res.session_token,
@@ -1314,6 +1290,15 @@ async function handleLoginSubmit(event) {
 
       if (res && res.code === "ACCOUNT_DISABLED") {
         errBox.textContent = `🚫 ${res.message || "Tài khoản đã bị khóa."}`;
+        errBox.style.display = "block";
+        return;
+      }
+
+      if (res && res.code === "RATE_LIMITED") {
+        const retrySec = Math.max(1, parseInt(res.retry_after_seconds || "60", 10) || 60);
+        loginLockUntil = Date.now() + retrySec * 1000;
+        failedLoginAttempts = 0;
+        errBox.textContent = `⏳ ${res.message || `Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ${retrySec} giây.`}`;
         errBox.style.display = "block";
         return;
       }
@@ -1369,7 +1354,7 @@ async function handleLoginSubmit(event) {
     saveStoredAuthSession(tokenObj, remember);
     state.currentUser = tokenObj.user;
 
-    state.adPass = localStorage.getItem("sgl_ad_pass") || decryptDefaultAdPassSync(legacyToken);
+    state.adPass = (localStorage.getItem("sgl_ad_pass") || "").trim();
     document.getElementById("loginPassword").value = "";
 
     apiPost({ action: "bind_v2_auth", auth_token: v2Token, legacy_token: legacyToken }).catch(() => {});
@@ -2988,7 +2973,7 @@ async function connectAnyDesk(adId) {
     return;
   }
 
-  const effectivePass = (state.adPass || getDecryptedDefaultAdPass() || "").trim();
+  const effectivePass = (state.adPass || "").trim();
   if (effectivePass && !state.adPass) {
     state.adPass = effectivePass;
   }
@@ -4691,11 +4676,10 @@ async function printSelectedDevices() {
 // ============================================================================
 function saveSettings() {
   if (!requirePermission("settings.manage")) return;
-  const defaultAdPass = getDecryptedDefaultAdPass();
 
   state.webhookUrl = (document.getElementById("txtWebhookUrl").value || DEFAULT_WEBHOOK_URL).trim();
   state.sheetUrl = (document.getElementById("txtSheetUrl").value || DEFAULT_SHEET_URL).trim();
-  state.adPass = (document.getElementById("txtDefaultAdPass").value || defaultAdPass).trim();
+  state.adPass = (document.getElementById("txtDefaultAdPass").value || "").trim();
 
   if (isUsingSupabaseBackend() && state.adPass) {
     apiPost({
@@ -4730,7 +4714,7 @@ function saveSettings() {
 
   localStorage.setItem(SB_WEBHOOK_STORAGE_KEY, state.webhookUrl);
   localStorage.setItem("sgl_sheet_url", state.sheetUrl);
-  if (state.adPass && state.adPass !== defaultAdPass) {
+  if (state.adPass) {
     localStorage.setItem("sgl_ad_pass", state.adPass);
   } else {
     localStorage.removeItem("sgl_ad_pass");
@@ -4772,7 +4756,7 @@ function resetDefaultSettings() {
 
   state.webhookUrl = DEFAULT_WEBHOOK_URL;
   state.sheetUrl = DEFAULT_SHEET_URL;
-  state.adPass = getDecryptedDefaultAdPass();
+  state.adPass = "";
   state.printServerUrl = "";
 
   document.getElementById("txtWebhookUrl").value = state.webhookUrl;
@@ -4780,6 +4764,9 @@ function resetDefaultSettings() {
   document.getElementById("txtDefaultAdPass").value = state.adPass;
   if (document.getElementById("txtPrintServerUrl")) {
     document.getElementById("txtPrintServerUrl").value = "";
+  }
+  if (isUsingSupabaseBackend()) {
+    syncCurrentUserSession();
   }
   updateTopBackendButton();
 
