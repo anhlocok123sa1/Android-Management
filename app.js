@@ -134,6 +134,8 @@ let state = {
   currentUser: null,
   usersList: [],
   auditLogs: [],
+  apiTokens: [],
+  securityStatus: null,
   roleDefinitions: null,
   browserPrintHost: {
     active: false,
@@ -725,13 +727,8 @@ const DEFAULT_TEMPLATES = [
 ];
 
 // ============================================================================
-// AUTHENTICATION & SECURITY (SHA-256 DOUBLE-HASH + V2 TOKEN ROTATION)
+// AUTHENTICATION & SECURITY (SUPABASE RBAC SESSIONS & SERVICE TOKENS)
 // ============================================================================
-const AUTH_SALT = "SGL_BROADCAST_AUTH_2026";
-const AUTH_SALT_V2 = "SGL_API_TOKEN_V2_2026";
-const SERVER_PEPPER = "SGL_SERVER_PEPPER_2026";
-// SHA-256(legacyToken + ":SGL_SERVER_PEPPER_2026") — Tuyệt đối không lưu trực tiếp token trong mã nguồn
-const EXPECTED_SERVER_HASH = "9a2ab7e32ba82f927abcd5fa6e9ad5d0db04fbccafee5597153184a5284b32a4";
 const AUTH_STORAGE_KEY = "sgl_cloud_auth_session_v1";
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -917,107 +914,10 @@ let syncIntervalId = null;
 let failedLoginAttempts = 0;
 let loginLockUntil = 0;
 
-// Pure-JS SHA-256 fallback (for file:// or non-HTTPS LAN access) + Web Crypto API
-async function sha256Hex(asciiStr) {
-  if (window.crypto && window.crypto.subtle) {
-    try {
-      const msgBuffer = new TextEncoder().encode(asciiStr);
-      const hashBuffer = await window.crypto.subtle.digest("SHA-256", msgBuffer);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      return hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
-    } catch (e) {
-      // Fall through to pure JS SHA-256
-    }
-  }
-  return sha256PureJS(asciiStr);
-}
-
-function sha256PureJS(input) {
-  let ascii;
-  if (typeof TextEncoder !== "undefined") {
-    const bytes = new TextEncoder().encode(String(input ?? ""));
-    ascii = Array.from(bytes, b => String.fromCharCode(b)).join("");
-  } else {
-    ascii = unescape(encodeURIComponent(String(input ?? "")));
-  }
-  function rightRotate(value, amount) {
-    return (value >>> amount) | (value << (32 - amount));
-  }
-  const mathPow = Math.pow;
-  const maxWord = mathPow(2, 32);
-  const lengthProperty = "length";
-  let i, j;
-  let result = "";
-  const words = [];
-  const asciiBitLength = ascii[lengthProperty] * 8;
-  let hash = (sha256PureJS.h = sha256PureJS.h || []);
-  const k = (sha256PureJS.k = sha256PureJS.k || []);
-  let primeCounter = k[lengthProperty];
-  const isComposite = {};
-  for (let candidate = 2; primeCounter < 64; candidate++) {
-    if (!isComposite[candidate]) {
-      for (i = 0; i < 313; i += candidate) {
-        isComposite[i] = candidate;
-      }
-      hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
-      k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
-    }
-  }
-  ascii += "\x80";
-  while ((ascii[lengthProperty] % 64) - 56) ascii += "\x00";
-  for (i = 0; i < ascii[lengthProperty]; i++) {
-    j = ascii.charCodeAt(i);
-    if (j >> 8) return "";
-    words[i >> 2] |= j << ((3 - (i % 4)) * 8);
-  }
-  words[words[lengthProperty]] = (asciiBitLength / maxWord) | 0;
-  words[words[lengthProperty]] = asciiBitLength;
-  for (j = 0; j < words[lengthProperty]; ) {
-    const w = words.slice(j, (j += 16));
-    const oldHash = hash;
-    hash = hash.slice(0, 8);
-    for (i = 0; i < 64; i++) {
-      const i2 = i + j;
-      const w15 = w[i - 15],
-        w2 = w[i - 2];
-      const a = hash[0],
-        e = hash[4];
-      const temp1 =
-        hash[7] +
-        (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
-        ((e & hash[5]) ^ (~e & hash[6])) +
-        k[i] +
-        (w[i] =
-          i < 16
-            ? w[i]
-            : (w[i - 16] +
-                (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
-                w[i - 7] +
-                (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
-              0);
-      const temp2 =
-        (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
-        ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-      hash = [(temp1 + temp2) | 0].concat(hash);
-      hash[4] = (hash[4] + temp1) | 0;
-    }
-    for (i = 0; i < 8; i++) {
-      hash[i] = (hash[i] + oldHash[i]) | 0;
-    }
-  }
-  for (i = 0; i < 8; i++) {
-    for (j = 3; j + 1; j--) {
-      const b = (hash[i] >> (j * 8)) & 255;
-      result += (b < 16 ? 0 : "") + b.toString(16);
-    }
-  }
-  return result;
-}
-
 function validateAndNormalizeSessionObj(parsed) {
   if (!parsed || typeof parsed !== "object") return null;
 
-  // 1. Phiên RBAC mới qua Supabase (session_token = sgl_sess_...)
+  // Chỉ chấp nhận phiên RBAC xác thực phía server qua Supabase (session_token = sgl_sess_...)
   if (parsed.mode === "supabase_rbac" && typeof parsed.token === "string" && parsed.token.startsWith("sgl_sess_")) {
     const u = parsed.user && typeof parsed.user === "object" ? parsed.user : null;
     if (!u || !u.username) return null;
@@ -1037,35 +937,12 @@ function validateAndNormalizeSessionObj(parsed) {
       user: normUser,
       username: normUser.username,
       token: parsed.token,
-      legacyToken: parsed.legacyToken || "",
       expiresAt: parsed.expiresAt || (Date.now() + SEVEN_DAYS_MS)
     };
   }
 
-  // 2. Phiên legacy Admin (Google Apps Script fallback hoặc phiên cũ trước nâng cấp)
-  const legacyToken = parsed.legacyToken || parsed.hash || "";
-  if (!legacyToken) return null;
-  const computedVerify = sha256PureJS(`${legacyToken}:${SERVER_PEPPER}`);
-  if (computedVerify !== EXPECTED_SERVER_HASH) return null;
-  const legacyAdminUser = {
-    id: 0,
-    username: (typeof parsed.user === "string" ? parsed.user : (parsed.user && parsed.user.username)) || "admin",
-    full_name: "Quản trị viên",
-    role: "super_admin",
-    extra_permissions: [],
-    revoked_permissions: [],
-    allowed_projects: [],
-    permissions: RBAC_ROLES.super_admin.permissions.slice()
-  };
-  return {
-    mode: "legacy_admin",
-    user: legacyAdminUser,
-    username: legacyAdminUser.username,
-    token: parsed.token || legacyToken,
-    legacyToken: legacyToken,
-    verifyHash: computedVerify,
-    expiresAt: parsed.expiresAt || (Date.now() + SEVEN_DAYS_MS)
-  };
+  // Từ chối toàn bộ phiên legacy cũ để buộc đăng nhập lại qua Supabase RBAC
+  return null;
 }
 
 function getStoredAuthSession() {
@@ -1224,157 +1101,94 @@ async function handleLoginSubmit(event) {
   const password = (document.getElementById("loginPassword").value || "").trim();
   const remember = document.getElementById("loginRemember").checked;
 
-  // 1. Chế độ RBAC qua Supabase Backend
-  if (isUsingSupabaseBackend()) {
-    if (submitBtn) submitBtn.disabled = true;
-    try {
-      const res = await apiSupabaseRpc({
-        action: "login",
-        username,
-        password,
-        remember,
-        user_agent: (typeof navigator !== "undefined" ? navigator.userAgent : "")
-      });
-      if (res && res.status === "ok" && res.session_token && res.user) {
-        failedLoginAttempts = 0;
-        errBox.style.display = "none";
+  // Luôn xác thực qua Supabase RBAC (kể cả khi đang chuyển backend hiển thị sang GAS)
+  const authRpcUrl = isUsingSupabaseBackend() ? state.webhookUrl : DEFAULT_SUPABASE_WEBHOOK;
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const res = await apiSupabaseRpc({
+      action: "login",
+      username,
+      password,
+      remember,
+      user_agent: (typeof navigator !== "undefined" ? navigator.userAgent : "")
+    }, { urlOverride: authRpcUrl });
+    if (res && res.status === "ok" && res.session_token && res.user) {
+      failedLoginAttempts = 0;
+      errBox.style.display = "none";
 
-        let legacyToken = "";
-        if (username === "admin") {
-          const candLegacy = await sha256Hex(`${username}:${password}:${AUTH_SALT}`);
-          const candVerify = await sha256Hex(`${candLegacy}:${SERVER_PEPPER}`);
-          if (candVerify === EXPECTED_SERVER_HASH) {
-            legacyToken = candLegacy;
-          }
-        }
+      const u = res.user;
+      const role = RBAC_ROLES[u.role] ? u.role : "viewer";
+      u.permissions = computeEffectivePermissions(role, u.extra_permissions, u.revoked_permissions);
 
-        const u = res.user;
-        const role = RBAC_ROLES[u.role] ? u.role : "viewer";
-        u.permissions = computeEffectivePermissions(role, u.extra_permissions, u.revoked_permissions);
+      const tokenObj = {
+        mode: "supabase_rbac",
+        user: u,
+        username: u.username,
+        token: res.session_token,
+        expiresAt: res.expires_at ? new Date(res.expires_at).getTime() : (Date.now() + (remember ? SEVEN_DAYS_MS : 24 * 60 * 60 * 1000))
+      };
+      saveStoredAuthSession(tokenObj, remember);
+      state.currentUser = u;
 
-        const tokenObj = {
-          mode: "supabase_rbac",
-          user: u,
-          username: u.username,
-          token: res.session_token,
-          legacyToken: legacyToken,
-          expiresAt: res.expires_at ? new Date(res.expires_at).getTime() : (Date.now() + (remember ? SEVEN_DAYS_MS : 24 * 60 * 60 * 1000))
-        };
-        saveStoredAuthSession(tokenObj, remember);
-        state.currentUser = u;
-
-        if (u.permissions.includes("devices.anydesk")) {
-          const serverAdPass = String(res.default_ad_pass || "").trim();
-          if (serverAdPass) {
-            state.adPass = serverAdPass;
-          } else {
-            state.adPass = (localStorage.getItem("sgl_ad_pass") || "").trim();
-            if (state.adPass && u.permissions.includes("settings.manage")) {
-              apiSupabaseRpc({
-                action: "save_system_settings",
-                auth_token: res.session_token,
-                default_ad_pass: state.adPass
-              }).catch(() => {});
-            }
-          }
+      if (u.permissions.includes("devices.anydesk")) {
+        const serverAdPass = String(res.default_ad_pass || "").trim();
+        if (serverAdPass) {
+          state.adPass = serverAdPass;
         } else {
-          state.adPass = "";
+          state.adPass = (localStorage.getItem("sgl_ad_pass") || "").trim();
+          if (state.adPass && u.permissions.includes("settings.manage")) {
+            apiSupabaseRpc({
+              action: "save_system_settings",
+              auth_token: res.session_token,
+              default_ad_pass: state.adPass
+            }, { urlOverride: authRpcUrl }).catch(() => {});
+          }
         }
-
-        document.getElementById("loginPassword").value = "";
-        const roleLabel = (RBAC_ROLES[u.role] && RBAC_ROLES[u.role].shortLabel) || u.role;
-        showToast(`🔓 Xin chào ${u.full_name || u.username} (${roleLabel})!`);
-        unlockApplication();
-        return;
-      }
-
-      if (res && res.code === "ACCOUNT_DISABLED") {
-        errBox.textContent = `🚫 ${res.message || "Tài khoản đã bị khóa."}`;
-        errBox.style.display = "block";
-        return;
-      }
-
-      if (res && res.code === "RATE_LIMITED") {
-        const retrySec = Math.max(1, parseInt(res.retry_after_seconds || "60", 10) || 60);
-        loginLockUntil = Date.now() + retrySec * 1000;
-        failedLoginAttempts = 0;
-        errBox.textContent = `⏳ ${res.message || `Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ${retrySec} giây.`}`;
-        errBox.style.display = "block";
-        return;
-      }
-
-      failedLoginAttempts++;
-      card.classList.remove("shake");
-      void card.offsetWidth;
-      card.classList.add("shake");
-      if (failedLoginAttempts >= 5) {
-        loginLockUntil = Date.now() + 30000;
-        failedLoginAttempts = 0;
-        errBox.textContent = "🚫 Nhập sai 5 lần liên tiếp! Tạm khóa đăng nhập trong 30 giây.";
       } else {
-        errBox.textContent = `❌ ${(res && res.message) || "Sai tài khoản hoặc mật khẩu!"} (Còn ${5 - failedLoginAttempts} lần thử)`;
+        state.adPass = "";
       }
-      errBox.style.display = "block";
+
+      document.getElementById("loginPassword").value = "";
+      const roleLabel = (RBAC_ROLES[u.role] && RBAC_ROLES[u.role].shortLabel) || u.role;
+      showToast(`🔓 Xin chào ${u.full_name || u.username} (${roleLabel})!`);
+      unlockApplication();
       return;
-    } catch (err) {
-      errBox.textContent = `⚠️ Không thể kết nối máy chủ xác thực: ${err.message}`;
-      errBox.style.display = "block";
-      return;
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
     }
-  }
 
-  // 2. Fallback xác thực Admin cục bộ khi dùng Google Sheet thuần
-  const legacyToken = await sha256Hex(`${username}:${password}:${AUTH_SALT}`);
-  const v2Token = await sha256Hex(`${username}:${password}:${AUTH_SALT_V2}`);
-  const verifyHash = await sha256Hex(`${legacyToken}:${SERVER_PEPPER}`);
+    if (res && res.code === "ACCOUNT_DISABLED") {
+      errBox.textContent = `🚫 ${res.message || "Tài khoản đã bị khóa."}`;
+      errBox.style.display = "block";
+      return;
+    }
 
-  if (username === "admin" && verifyHash === EXPECTED_SERVER_HASH) {
-    failedLoginAttempts = 0;
-    errBox.style.display = "none";
-    const tokenObj = {
-      mode: "legacy_admin",
-      user: {
-        id: 0,
-        username: "admin",
-        full_name: "Quản trị viên",
-        role: "super_admin",
-        extra_permissions: [],
-        revoked_permissions: [],
-        allowed_projects: [],
-        permissions: RBAC_ROLES.super_admin.permissions.slice()
-      },
-      username: "admin",
-      token: v2Token,
-      legacyToken: legacyToken,
-      verifyHash: verifyHash,
-      expiresAt: Date.now() + SEVEN_DAYS_MS
-    };
-    saveStoredAuthSession(tokenObj, remember);
-    state.currentUser = tokenObj.user;
+    if (res && res.code === "RATE_LIMITED") {
+      const retrySec = Math.max(1, parseInt(res.retry_after_seconds || "60", 10) || 60);
+      loginLockUntil = Date.now() + retrySec * 1000;
+      failedLoginAttempts = 0;
+      errBox.textContent = `⏳ ${res.message || `Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ${retrySec} giây.`}`;
+      errBox.style.display = "block";
+      return;
+    }
 
-    state.adPass = (localStorage.getItem("sgl_ad_pass") || "").trim();
-    document.getElementById("loginPassword").value = "";
-
-    apiPost({ action: "bind_v2_auth", auth_token: v2Token, legacy_token: legacyToken }).catch(() => {});
-
-    showToast("🔓 Đăng nhập thành công! Chào mừng Quản trị viên.");
-    unlockApplication();
-  } else {
     failedLoginAttempts++;
     card.classList.remove("shake");
     void card.offsetWidth;
     card.classList.add("shake");
-
     if (failedLoginAttempts >= 5) {
       loginLockUntil = Date.now() + 30000;
       failedLoginAttempts = 0;
       errBox.textContent = "🚫 Nhập sai 5 lần liên tiếp! Tạm khóa đăng nhập trong 30 giây.";
     } else {
-      errBox.textContent = `❌ Sai tài khoản hoặc mật khẩu bảo mật! (Còn ${5 - failedLoginAttempts} lần thử)`;
+      errBox.textContent = `❌ ${(res && res.message) || "Sai tài khoản hoặc mật khẩu!"} (Còn ${5 - failedLoginAttempts} lần thử)`;
     }
     errBox.style.display = "block";
+    return;
+  } catch (err) {
+    errBox.textContent = `⚠️ Không thể kết nối máy chủ xác thực: ${err.message}`;
+    errBox.style.display = "block";
+    return;
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
 }
 
@@ -1416,6 +1230,9 @@ function handleLogout(customMsg) {
   state.currentUser = null;
   state.usersList = [];
   state.auditLogs = [];
+  state.apiTokens = [];
+  state.securityStatus = null;
+  closeRevealedApiToken();
   state.adPass = "";
   state.devices = [];
   state.filteredDevices = [];
@@ -1557,6 +1374,9 @@ function initDelegatedHandlers() {
       case "delete-user":
         deleteUserAccount(Number(target.getAttribute("data-user-id")), target.getAttribute("data-username") || "");
         break;
+      case "revoke-api-token":
+        revokeApiToken(Number(target.getAttribute("data-token-id")), target.getAttribute("data-token-name") || "");
+        break;
       case "stage1-pick-folder":
         document.getElementById("inpStage1ConfigFolder")?.click();
         break;
@@ -1664,9 +1484,8 @@ async function apiGasGet(params, options = {}) {
   const sess = getStoredAuthSession();
   const url = new URL(DEFAULT_GAS_WEBHOOK_URL);
   Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
-  if (sess) {
-    if (sess.token) url.searchParams.set("auth_token", sess.token);
-    if (sess.legacyToken) url.searchParams.set("legacy_token", sess.legacyToken);
+  if (sess && sess.token) {
+    url.searchParams.set("auth_token", sess.token);
   }
   const timeoutMs = options.timeoutMs || 25000;
   const ctrl = new AbortController();
@@ -1698,9 +1517,8 @@ async function apiGasGet(params, options = {}) {
 async function apiGasPost(payload, options = {}) {
   const sess = getStoredAuthSession();
   const bodyObj = Object.assign({}, payload);
-  if (sess) {
-    if (!bodyObj.auth_token && sess.token) bodyObj.auth_token = sess.token;
-    if (!bodyObj.legacy_token && sess.legacyToken) bodyObj.legacy_token = sess.legacyToken;
+  if (sess && !bodyObj.auth_token && sess.token) {
+    bodyObj.auth_token = sess.token;
   }
   const timeoutMs = options.timeoutMs || 35000;
   const ctrl = new AbortController();
@@ -1735,11 +1553,12 @@ async function apiGasPost(payload, options = {}) {
 
 async function apiSupabaseRpc(bodyObj, options = {}) {
   const timeoutMs = options.timeoutMs || 25000;
+  const targetUrl = options.urlOverride || state.webhookUrl;
   const ctrl = new AbortController();
   const timerId = setTimeout(() => ctrl.abort(), timeoutMs);
   let resp;
   try {
-    resp = await fetch(state.webhookUrl, {
+    resp = await fetch(targetUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1755,7 +1574,7 @@ async function apiSupabaseRpc(bodyObj, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
-  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth" && bodyObj.action !== "login") {
+  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "login") {
     handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
   }
@@ -1769,18 +1588,16 @@ async function apiGet(params, options = {}) {
   const sess = getStoredAuthSession();
   if (isUsingSupabaseBackend()) {
     const bodyObj = Object.assign({}, params);
-    if (sess) {
-      if (sess.token) bodyObj.auth_token = sess.token;
-      if (sess.legacyToken) bodyObj.legacy_token = sess.legacyToken;
+    if (sess && sess.token) {
+      bodyObj.auth_token = sess.token;
     }
     return apiSupabaseRpc(bodyObj, options);
   }
 
   const url = new URL(state.webhookUrl);
   Object.keys(params).forEach(k => url.searchParams.set(k, params[k]));
-  if (sess) {
-    if (sess.token) url.searchParams.set("auth_token", sess.token);
-    if (sess.legacyToken) url.searchParams.set("legacy_token", sess.legacyToken);
+  if (sess && sess.token) {
+    url.searchParams.set("auth_token", sess.token);
   }
   const timeoutMs = options.timeoutMs || 25000;
   const ctrl = new AbortController();
@@ -1812,9 +1629,8 @@ async function apiGet(params, options = {}) {
 async function apiPost(payload, options = {}) {
   const sess = getStoredAuthSession();
   const bodyObj = Object.assign({}, payload);
-  if (sess) {
-    if (!bodyObj.auth_token && sess.token) bodyObj.auth_token = sess.token;
-    if (!bodyObj.legacy_token && sess.legacyToken) bodyObj.legacy_token = sess.legacyToken;
+  if (sess && !bodyObj.auth_token && sess.token) {
+    bodyObj.auth_token = sess.token;
   }
   if (isUsingSupabaseBackend()) {
     return apiSupabaseRpc(bodyObj, options);
@@ -1842,7 +1658,7 @@ async function apiPost(payload, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
-  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "bind_v2_auth" && bodyObj.action !== "login") {
+  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "login") {
     handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
   }
@@ -4384,8 +4200,7 @@ async function printDeviceLabel(anydeskId, iotId) {
   const printPayload = JSON.stringify({
     anydesk_id: adClean,
     iot_id: finalIot,
-    auth_token: sess?.token || "",
-    legacy_token: sess?.legacyToken || ""
+    auth_token: sess?.token || ""
   });
 
   // ƯU TIÊN 1.5: Đang mở trực tiếp từ localhost (CHAY_WEB_QUAN_LY.bat) -> giữ luồng USB cục bộ chuẩn
@@ -4813,7 +4628,6 @@ async function autoSyncLocalTunnel(retryAttempt = 0) {
             headers: { "Content-Type": "text/plain;charset=utf-8" },
             body: JSON.stringify({
               auth_token: sess.token || "",
-              legacy_token: sess.legacyToken || "",
               webhook_url: DEFAULT_GAS_WEBHOOK_URL
             })
           });
@@ -4940,7 +4754,7 @@ function bindPrintHostLifecycleEvents() {
       const hs = state.browserPrintHost;
       if (!hs || !hs.active || !hs.hostId || !isUsingSupabaseBackend()) return;
       const sess = getStoredAuthSession();
-      if (!sess || (!sess.token && !sess.legacyToken)) return;
+      if (!sess || !sess.token) return;
       try {
         fetch(state.webhookUrl, {
           method: "POST",
@@ -4953,8 +4767,7 @@ function bindPrintHostLifecycleEvents() {
             payload: {
               action: "print_host_offline",
               host_id: hs.hostId,
-              auth_token: sess.token || "",
-              legacy_token: sess.legacyToken || ""
+              auth_token: sess.token
             }
           })
         }).catch(() => {});
@@ -5338,7 +5151,7 @@ async function stopBrowserPrintHost(silent = false, reason = "") {
   // Gửi báo offline ngay lập tức trước khi chờ giải phóng tài nguyên (tránh mất session nếu đang logout)
   if (wasActive && prevHostId && isUsingSupabaseBackend()) {
     const sess = getStoredAuthSession();
-    if (sess && (sess.token || sess.legacyToken)) {
+    if (sess && sess.token) {
       try {
         fetch(state.webhookUrl, {
           method: "POST",
@@ -5350,8 +5163,7 @@ async function stopBrowserPrintHost(silent = false, reason = "") {
             payload: {
               action: "print_host_offline",
               host_id: prevHostId,
-              auth_token: sess.token || "",
-              legacy_token: sess.legacyToken || ""
+              auth_token: sess.token
             }
           })
         }).catch(() => {});
@@ -6914,12 +6726,14 @@ function switchUsersSubtab(tabName) {
   const panels = {
     list: document.getElementById("usersPanelList"),
     matrix: document.getElementById("usersPanelMatrix"),
-    audit: document.getElementById("usersPanelAudit")
+    audit: document.getElementById("usersPanelAudit"),
+    tokens: document.getElementById("usersPanelTokens")
   };
   const btns = {
     list: document.getElementById("btnUsersSubtabList"),
     matrix: document.getElementById("btnUsersSubtabMatrix"),
-    audit: document.getElementById("btnUsersSubtabAudit")
+    audit: document.getElementById("btnUsersSubtabAudit"),
+    tokens: document.getElementById("btnUsersSubtabTokens")
   };
   Object.keys(panels).forEach(k => {
     const active = k === tabName;
@@ -6933,6 +6747,8 @@ function switchUsersSubtab(tabName) {
     renderRbacMatrix();
   } else if (tabName === "audit") {
     loadAuditLogs();
+  } else if (tabName === "tokens") {
+    loadApiTokensPanel();
   }
 }
 
@@ -6956,6 +6772,10 @@ async function refreshUsersAndAuditTab() {
       if (cntEl) cntEl.textContent = res.users.length;
       renderUsersTable();
       renderRbacMatrix();
+      const tokPanel = document.getElementById("usersPanelTokens");
+      if (tokPanel && !tokPanel.hidden) {
+        loadApiTokensPanel();
+      }
     } else if (res && res.message) {
       showToast(`❌ Không thể tải danh sách tài khoản: ${res.message}`, true);
     }
@@ -7422,5 +7242,241 @@ async function submitChangeMyPassword(event) {
     showToast(`❌ Lỗi: ${err.message}`, true);
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+// ============================================================================
+// SERVICE / MACHINE API TOKENS (sgl_svc_...) & LEGACY AUTH CUTOVER
+// ============================================================================
+let lastRevealedApiToken = "";
+
+function closeRevealedApiToken() {
+  lastRevealedApiToken = "";
+  const box = document.getElementById("apiTokenRevealBox");
+  const inp = document.getElementById("txtRevealedApiToken");
+  if (inp) inp.value = "";
+  if (box) box.hidden = true;
+}
+
+async function loadApiTokensPanel() {
+  if (!hasPermission("users.manage") || !isUsingSupabaseBackend()) return;
+  try {
+    const res = await apiPost({ action: "list_api_tokens" });
+    if (res && res.status === "ok") {
+      state.apiTokens = Array.isArray(res.tokens) ? res.tokens : [];
+      state.securityStatus = res.security_status || null;
+      renderApiTokensPanel();
+    } else if (res && res.message) {
+      showToast(`❌ Không thể tải danh sách Service Token: ${res.message}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi tải Service Token: ${err.message}`, true);
+  }
+}
+
+function renderApiTokensPanel() {
+  const sec = state.securityStatus || {};
+  const statusBadge = document.getElementById("lblLegacyAuthStatus");
+  const bcryptEl = document.getElementById("lblAdminBcryptStatus");
+  const cronEl = document.getElementById("lblActiveCronTokens");
+  const printEl = document.getElementById("lblActivePrintTokens");
+  const toggleBtn = document.getElementById("btnToggleLegacyAuth");
+
+  if (statusBadge) {
+    if (sec.legacy_auth_disabled) {
+      statusBadge.className = "badge badge-online";
+      statusBadge.textContent = "Đã tắt Legacy Auth";
+    } else {
+      statusBadge.className = "badge badge-slow";
+      statusBadge.textContent = "Đang bật (Giai đoạn chuyển tiếp)";
+    }
+  }
+  if (bcryptEl) bcryptEl.textContent = sec.admin_has_bcrypt ? "Sẵn sàng" : "Chưa chuyển đổi";
+  if (cronEl) cronEl.textContent = String(sec.active_cron_tokens || 0);
+  if (printEl) printEl.textContent = String(sec.active_print_tokens || 0);
+  if (toggleBtn) {
+    toggleBtn.textContent = sec.legacy_auth_disabled
+      ? "Mở lại Legacy Auth (Khẩn cấp)"
+      : "🔒 Tắt vĩnh viễn Legacy Auth";
+  }
+
+  const tbody = document.getElementById("apiTokensTableBody");
+  if (!tbody) return;
+  const rows = Array.isArray(state.apiTokens) ? state.apiTokens : [];
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text-secondary);">Chưa có Service Token nào. Hãy tạo token <code>cron_sync</code> và <code>print_host</code> trước khi tắt Legacy Auth.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows.map(t => {
+    const perms = Array.isArray(t.permissions) ? t.permissions.join(", ") : "";
+    const statusHtml = t.is_active
+      ? `<span class="badge badge-online">Đang hoạt động</span>`
+      : t.revoked_at
+        ? `<span class="badge badge-offline">Đã thu hồi</span>`
+        : `<span class="badge badge-slow">Hết hạn</span>`;
+    const expTxt = t.expires_at ? formatIsoVn(t.expires_at) : "Không hết hạn";
+    const lastUsedTxt = t.last_used_at ? formatIsoVn(t.last_used_at) : "Chưa dùng";
+    const actionHtml = t.is_active
+      ? `<button type="button" class="btn btn-outline btn-sm" data-action="revoke-api-token" data-token-id="${Number(t.id)}" data-token-name="${escapeHtml(t.name || "")}">Thu hồi</button>`
+      : `<span style="color:var(--text-secondary); font-size:12px;">—</span>`;
+
+    return `
+      <tr>
+        <td>
+          <div style="font-weight:600;">${escapeHtml(t.name || "")}</div>
+          <div class="mono" style="font-size:11px; color:var(--text-secondary);">${escapeHtml(t.token_prefix || "")}</div>
+        </td>
+        <td><span class="badge badge-soft mono">${escapeHtml(t.scope || "")}</span></td>
+        <td style="font-size:12px; color:var(--text-secondary);">${escapeHtml(perms)}</td>
+        <td style="font-size:12px;">
+          <div>Dùng: ${escapeHtml(lastUsedTxt)}</div>
+          <div style="color:var(--text-secondary);">Hạn: ${escapeHtml(expTxt)}</div>
+        </td>
+        <td>${statusHtml}</td>
+        <td style="text-align:right;">${actionHtml}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function handleCreateApiToken(event) {
+  event.preventDefault();
+  if (!requirePermission("users.manage")) return;
+  const nameEl = document.getElementById("txtNewApiTokenName");
+  const scopeEl = document.getElementById("selNewApiTokenScope");
+  const expEl = document.getElementById("selNewApiTokenExpiry");
+  const btn = document.getElementById("btnCreateApiToken");
+  const name = (nameEl ? nameEl.value : "").trim();
+  const scope = scopeEl ? scopeEl.value : "cron_sync";
+  const expiresDays = parseInt(expEl ? expEl.value : "0", 10) || 0;
+  if (name.length < 2) {
+    showToast("❌ Vui lòng nhập tên Service Token (tối thiểu 2 ký tự)!", true);
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiPost({
+      action: "create_api_token",
+      name,
+      scope,
+      expires_days: expiresDays
+    });
+    if (res && res.status === "ok" && res.token) {
+      lastRevealedApiToken = res.token;
+      const box = document.getElementById("apiTokenRevealBox");
+      const inp = document.getElementById("txtRevealedApiToken");
+      if (inp) inp.value = res.token;
+      if (box) box.hidden = false;
+      if (nameEl) nameEl.value = "";
+      showToast(`✔ Đã tạo Service Token "${name}" (${scope})! Hãy sao chép ngay.`);
+      loadApiTokensPanel();
+    } else {
+      showToast(`❌ ${(res && res.message) || "Không thể tạo Service Token"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi tạo Service Token: ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function copyRevealedApiToken() {
+  if (!lastRevealedApiToken) return;
+  try {
+    await navigator.clipboard.writeText(lastRevealedApiToken);
+    showToast("✔ Đã sao chép Service Token vào clipboard!");
+  } catch (err) {
+    const inp = document.getElementById("txtRevealedApiToken");
+    if (inp && typeof inp.select === "function") inp.select();
+    showToast("Hãy nhấn Ctrl+C để sao chép token từ ô hiển thị.");
+  }
+}
+
+async function syncRevealedTokenToLocalHost() {
+  if (!lastRevealedApiToken) return;
+  const baseCandidates = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+    ? [window.location.origin]
+    : ["http://127.0.0.1:8080", "http://localhost:8080"];
+  for (const baseUrl of baseCandidates) {
+    try {
+      const resp = await fetch(`${baseUrl}/api/sync_admin_token`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          auth_token: lastRevealedApiToken,
+          webhook_url: DEFAULT_GAS_WEBHOOK_URL,
+          force_replace: true
+        })
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.status === "ok") {
+          showToast("✔ Đã lưu Service Token xuống PC xưởng (.sgl_local_token)!");
+          return;
+        }
+      }
+    } catch (e) {}
+  }
+  showToast("❌ Không tìm thấy máy chủ cục bộ (localhost:8080). Hãy chắc chắn đã bật web_server.py trên máy này.", true);
+}
+
+async function revokeApiToken(tokenId, tokenName) {
+  if (!requirePermission("users.manage") || !tokenId) return;
+  if (typeof confirm === "function" && !confirm(`Thu hồi vĩnh viễn Service Token "${tokenName || tokenId}"?`)) {
+    return;
+  }
+  try {
+    const res = await apiPost({ action: "revoke_api_token", token_id: tokenId });
+    if (res && res.status === "ok") {
+      showToast(`🗑️ ${res.message || "Đã thu hồi Service Token."}`);
+      loadApiTokensPanel();
+    } else {
+      showToast(`❌ ${(res && res.message) || "Không thể thu hồi token"}`, true);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi thu hồi token: ${err.message}`, true);
+  }
+}
+
+async function toggleLegacyAuthPolicy() {
+  if (!requirePermission("users.manage")) return;
+  const sec = state.securityStatus || {};
+  const nextDisabled = !sec.legacy_auth_disabled;
+  const confirmMsg = nextDisabled
+    ? "Tắt vĩnh viễn Legacy Auth và xóa khóa V2 cũ trên cả Supabase lẫn Google Apps Script?\n\nHãy đảm bảo GitHub Secret SGL_AUTH_TOKEN và máy in xưởng đã chuyển sang Service Token (sgl_svc_...)."
+    : "Bật lại chế độ tương thích Legacy Auth tạm thời?";
+  if (typeof confirm === "function" && !confirm(confirmMsg)) {
+    return;
+  }
+
+  try {
+    const sbRes = await apiPost({
+      action: "set_legacy_auth_disabled",
+      disabled: nextDisabled
+    });
+    if (!sbRes || sbRes.status !== "ok") {
+      showToast(`❌ ${(sbRes && sbRes.message) || "Không thể cập nhật chính sách trên Supabase"}`, true);
+      return;
+    }
+
+    let gasSynced = false;
+    try {
+      const gasRes = await apiGasPost({
+        action: "set_legacy_auth_disabled",
+        disabled: nextDisabled
+      });
+      gasSynced = !!(gasRes && gasRes.status === "ok");
+    } catch (e) {}
+
+    if (gasSynced) {
+      showToast(`✔ ${sbRes.message} (Đã đồng bộ cả Google Apps Script)`);
+    } else {
+      showToast(`⚠️ ${sbRes.message} — Nhưng chưa đồng bộ được sang Google Apps Script, hãy kiểm tra lại kết nối GAS.`, true);
+    }
+    loadApiTokensPanel();
+  } catch (err) {
+    showToast(`❌ Lỗi cập nhật chính sách: ${err.message}`, true);
   }
 }
