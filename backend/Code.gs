@@ -3782,6 +3782,17 @@ function setupSheets() {
         "Nâng cấp Radio 2.0 (Tải trực tiếp & cài đè sạch qua Root, cấu hình Radio 2.0)",
         "admin",
         nowIso
+      ],
+      [
+        "reinstall_stage1_anydesk",
+        JSON.stringify([
+          {"action": "shell_cmd", "params": {"cmd": "appops set com.anydesk.anydeskandroid PROJECT_MEDIA allow ; appops set com.anydesk.anydeskandroid SYSTEM_ALERT_WINDOW allow ; settings put secure enabled_accessibility_services com.anydesk.adcontrol.aosp/com.anydesk.adcontrol.AccService:com.anydesk.adcontrol.ad1/com.anydesk.adcontrol.AccService ; settings put secure accessibility_enabled 1 ; dumpsys deviceidle whitelist +com.anydesk.anydeskandroid >/dev/null 2>&1 ; cmd appops set com.anydesk.anydeskandroid RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; cmd appops set com.anydesk.anydeskandroid RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; true"}},
+          {"action": "shell_cmd", "params": {"cmd": "has_id=\"\" ; for base in /data_mirror/data_de/null/0/com.anydesk.anydeskandroid /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid /data/user_de/0/com.anydesk.anydeskandroid /data/user/0/com.anydesk.anydeskandroid /data/data/com.anydesk.anydeskandroid; do   for f in \"$base/files/.anydesk/system.conf\" \"$base/files/.anydesk/service.conf\"; do     if [ -f \"$f\" ] && grep -q 'ad.anynet.id=' \"$f\" 2>/dev/null; then has_id=\"1\"; fi;   done; done ; if [ -z \"$has_id\" ]; then   monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 ;   i=0; while [ $i -lt 10 ]; do sleep 1;     for base in /data_mirror/data_de/null/0/com.anydesk.anydeskandroid /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid /data/user_de/0/com.anydesk.anydeskandroid /data/user/0/com.anydesk.anydeskandroid /data/data/com.anydesk.anydeskandroid; do       if [ -f \"$base/files/.anydesk/system.conf\" ] && grep -q 'ad.anynet.id=' \"$base/files/.anydesk/system.conf\" 2>/dev/null; then i=10; fi;     done; i=$((i+1));   done; fi"}},
+          {"action": "shell_cmd", "params": {"cmd": "monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 ; sleep 2"}}
+        ], null, 2),
+        "GĐ1: Cài lại AnyDesk + Mật khẩu + Cấp quyền (giữ nguyên mọi app & dự án)",
+        "admin",
+        nowIso
       ]
     ];
     tplSheet.getRange(2, 1, defaultTemplates.length, 5).setValues(defaultTemplates);
@@ -5997,7 +6008,7 @@ var CMSIOT_API_BASE = "https://cmsiot.saigoniot.vn:444/api";
 var CMSIOT_PROP_USER = "CMSIOT_USERNAME";
 var CMSIOT_PROP_PASS = "CMSIOT_PASSWORD";
 var CMSIOT_PROP_TOKEN = "CMSIOT_TOKEN";
-var CMSIOT_CACHE_KEY = "sgl_cmsiot_status_cache_v2";
+var CMSIOT_CACHE_KEY = "sgl_cmsiot_status_cache_v3";
 var CMSIOT_MAX_IDS_PER_REQUEST = 20;
 
 function maskCmsIotUsername(u) {
@@ -6072,11 +6083,14 @@ function handleSaveCmsIotConfig(params) {
   };
 }
 
-function buildCompactIotItem(it) {
+function buildCompactIotItem(it, cmsTab) {
   return {
     id: String(it.deviceId || "").trim(),
     name: it.deviceName || "",
     status: it.deviceStatus,
+    cms_tab: cmsTab || "",
+    is_active: it.isActive !== undefined ? it.isActive : null,
+    unactive_date: it.unactiveTransferDate || "",
     signal: it.modemSignal !== undefined ? it.modemSignal : null,
     temp: it.temperature !== undefined ? it.temperature : null,
     humidity: it.humidity !== undefined ? it.humidity : null,
@@ -6121,6 +6135,81 @@ function buildCmsIotFindRequest(token, deviceId) {
       searchTerm: ""
     })
   };
+}
+
+function buildCmsIotCountRequest(token, deviceId, useSearchTerm) {
+  var cleanId = String(deviceId || "").trim();
+  return {
+    url: CMSIOT_API_BASE + "/Device/find-device-status-count",
+    method: "post",
+    contentType: "application/json",
+    muteHttpExceptions: true,
+    headers: {
+      Authorization: "Bearer " + token
+    },
+    payload: JSON.stringify({
+      filter: {
+        customerId: "",
+        deviceType: "",
+        areaCodeTinh: "",
+        areaCodeHuyen: "",
+        areaCodeXa: "",
+        deviceId: useSearchTerm ? "" : cleanId,
+        deviceName: "",
+        firmwareVersion: "",
+        isInterestedDevices: "0"
+      },
+      searchTerm: useSearchTerm ? cleanId : ""
+    })
+  };
+}
+
+function resolveCmsTabFromCount(countJson) {
+  var data = (countJson && countJson.data) || {};
+  var order = ["unactive", "alarm", "error", "warning", "online", "offline"];
+  var counts = {
+    unactive: Number(data.unactive) || 0,
+    alarm: Number(data.alarm) || 0,
+    error: Number(data.error) || 0,
+    warning: Number(data.warning) || 0,
+    online: Number(data.online) || 0,
+    offline: Number(data.offline) || 0,
+    all: Number(data.all) || 0
+  };
+  var sumBuckets = 0;
+  var nonZero = [];
+  for (var i = 0; i < order.length; i++) {
+    var key = order[i];
+    if (counts[key] > 0) {
+      sumBuckets += counts[key];
+      nonZero.push(key);
+    }
+  }
+  var rawTotal = countJson && countJson.total !== undefined && countJson.total !== null ? Number(countJson.total) : NaN;
+  var total = !isNaN(rawTotal) ? rawTotal : ((counts.all + counts.unactive) || sumBuckets);
+  if (nonZero.length === 0) {
+    return { tab: "", total: total, ambiguous: false, counts: counts };
+  }
+  if (nonZero.length === 1) {
+    return { tab: nonZero[0], total: total, ambiguous: false, counts: counts };
+  }
+  if (total === 1) {
+    return { tab: nonZero[0], total: total, ambiguous: false, counts: counts };
+  }
+  return { tab: "", total: total, ambiguous: true, counts: counts };
+}
+
+function parseCmsIotCountResponse(resp) {
+  var empty = { tab: "", total: 0, ambiguous: false, counts: null };
+  if (!resp) return empty;
+  var code = resp.getResponseCode();
+  if (code < 200 || code >= 300) return empty;
+  try {
+    var json = JSON.parse(resp.getContentText() || "{}");
+    return resolveCmsTabFromCount(json);
+  } catch (e) {
+    return empty;
+  }
 }
 
 /**
@@ -6205,12 +6294,25 @@ function handleGetIotStatuses(params) {
   var batchSize = 5; // Gửi từng tốp nhỏ 5 mã để nhẹ tải cho CMS IoT
   var retriedAuth = false;
 
+  function hasAuthError(resps) {
+    if (!resps) return false;
+    for (var idx = 0; idx < resps.length; idx++) {
+      var rc = resps[idx].getResponseCode();
+      if (rc === 401 || rc === 403) return true;
+    }
+    return false;
+  }
+
   for (var start = 0; start < missingIds.length; start += batchSize) {
     var batch = missingIds.slice(start, start + batchSize);
-    var reqs = batch.map(function(id) { return buildCmsIotFindRequest(token, id); });
+    var reqs = [];
+    for (var b = 0; b < batch.length; b++) {
+      reqs.push(buildCmsIotFindRequest(token, batch[b]));
+      reqs.push(buildCmsIotCountRequest(token, batch[b], false));
+    }
     var resps = UrlFetchApp.fetchAll(reqs);
 
-    if (!retriedAuth && resps.length > 0 && (resps[0].getResponseCode() === 401 || resps[0].getResponseCode() === 403)) {
+    if (!retriedAuth && hasAuthError(resps)) {
       retriedAuth = true;
       var relogin = cmsIotLogin(username, password);
       if (!relogin.ok) {
@@ -6218,19 +6320,26 @@ function handleGetIotStatuses(params) {
       }
       token = relogin.token;
       props.setProperty(CMSIOT_PROP_TOKEN, token);
-      reqs = batch.map(function(id) { return buildCmsIotFindRequest(token, id); });
+      reqs = [];
+      for (var rb = 0; rb < batch.length; rb++) {
+        reqs.push(buildCmsIotFindRequest(token, batch[rb]));
+        reqs.push(buildCmsIotCountRequest(token, batch[rb], false));
+      }
       resps = UrlFetchApp.fetchAll(reqs);
     }
 
+    var batchState = [];
+    var fallbackIndices = [];
     for (var j = 0; j < batch.length; j++) {
       var targetId = batch[j];
-      var r = resps[j];
-      var code = r.getResponseCode();
+      var findResp = resps[2 * j];
+      var countResp = resps[2 * j + 1];
+      var matched = null;
+      var code = findResp.getResponseCode();
       if (code >= 200 && code < 300) {
         try {
-          var json = JSON.parse(r.getContentText() || "{}");
+          var json = JSON.parse(findResp.getContentText() || "{}");
           var list = json.items || (json.data && json.data.items) || [];
-          var matched = null;
           for (var k = 0; k < list.length; k++) {
             if (String(list[k].deviceId || "").trim() === targetId) {
               matched = list[k];
@@ -6238,14 +6347,82 @@ function handleGetIotStatuses(params) {
             }
           }
           if (!matched && list.length > 0) matched = list[0];
-          if (matched) {
-            var compact = buildCompactIotItem(matched);
-            resultItems[targetId] = compact;
-            toCache[CMSIOT_CACHE_KEY + "_" + targetId] = JSON.stringify(compact);
-          } else {
-            toCache[CMSIOT_CACHE_KEY + "_" + targetId] = JSON.stringify({ _notFound: true });
-          }
         } catch (parseErr) {}
+      }
+      var primaryCount = parseCmsIotCountResponse(countResp);
+      batchState.push({
+        targetId: targetId,
+        matched: matched,
+        primaryCount: primaryCount,
+        fbCount: null
+      });
+      if (!(primaryCount.tab && primaryCount.total === 1)) {
+        fallbackIndices.push(j);
+      }
+    }
+
+    if (fallbackIndices.length > 0) {
+      var fbReqs = fallbackIndices.map(function(idx) {
+        return buildCmsIotCountRequest(token, batchState[idx].targetId, true);
+      });
+      var fbResps = UrlFetchApp.fetchAll(fbReqs);
+      if (!retriedAuth && hasAuthError(fbResps)) {
+        retriedAuth = true;
+        var fbRelogin = cmsIotLogin(username, password);
+        if (!fbRelogin.ok) {
+          return errorResponse("Phiên SaigonIoT CMS hết hạn và đăng nhập lại thất bại: " + fbRelogin.message);
+        }
+        token = fbRelogin.token;
+        props.setProperty(CMSIOT_PROP_TOKEN, token);
+        fbReqs = fallbackIndices.map(function(idx) {
+          return buildCmsIotCountRequest(token, batchState[idx].targetId, true);
+        });
+        fbResps = UrlFetchApp.fetchAll(fbReqs);
+      }
+      for (var f = 0; f < fallbackIndices.length; f++) {
+        batchState[fallbackIndices[f]].fbCount = parseCmsIotCountResponse(fbResps[f]);
+      }
+    }
+
+    for (var s = 0; s < batchState.length; s++) {
+      var entry = batchState[s];
+      var tid = entry.targetId;
+      var cmsTab = "";
+      if (entry.primaryCount.tab && entry.primaryCount.total === 1) {
+        cmsTab = entry.primaryCount.tab;
+      } else if (entry.fbCount && entry.fbCount.tab && entry.fbCount.total === 1) {
+        cmsTab = entry.fbCount.tab;
+      } else if (entry.matched && entry.primaryCount.tab) {
+        cmsTab = entry.primaryCount.tab;
+      } else if (entry.matched && entry.fbCount && entry.fbCount.tab) {
+        cmsTab = entry.fbCount.tab;
+      }
+      var hasExactCount = (entry.primaryCount.tab && entry.primaryCount.total === 1) ||
+        !!(entry.fbCount && entry.fbCount.tab && entry.fbCount.total === 1);
+
+      if (entry.matched) {
+        var compact = buildCompactIotItem(entry.matched, cmsTab);
+        resultItems[tid] = compact;
+        toCache[CMSIOT_CACHE_KEY + "_" + tid] = JSON.stringify(compact);
+      } else if (cmsTab && hasExactCount) {
+        var minimal = {
+          id: tid,
+          name: "",
+          status: null,
+          cms_tab: cmsTab,
+          is_active: cmsTab === "unactive" ? false : null,
+          unactive_date: "",
+          signal: null,
+          temp: null,
+          humidity: null,
+          firmware: "",
+          last_ping: "",
+          android_status: null
+        };
+        resultItems[tid] = minimal;
+        toCache[CMSIOT_CACHE_KEY + "_" + tid] = JSON.stringify(minimal);
+      } else {
+        toCache[CMSIOT_CACHE_KEY + "_" + tid] = JSON.stringify({ _notFound: true });
       }
     }
   }
