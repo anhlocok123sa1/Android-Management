@@ -1667,6 +1667,10 @@ tbody:has(.iot-status-trigger:is(:interest-source, .interest-source)) .iot-statu
   flex-shrink: 0;
 }
 
+.iot-status-bell {
+  flex-shrink: 0;
+}
+
 .iot-info-ic {
   opacity: 0.72;
   flex-shrink: 0;
@@ -2216,6 +2220,24 @@ table.data-table input[type="checkbox"] {
   background: var(--accent-red-dim);
   border-color: color-mix(in srgb, var(--accent-red) 32%, transparent);
   color: var(--accent-red-text);
+}
+
+.badge-iot-offline {
+  background: color-mix(in srgb, var(--text-muted) 15%, transparent);
+  border-color: color-mix(in srgb, var(--text-muted) 38%, transparent);
+  color: var(--text-secondary);
+}
+
+.badge-iot-alarm {
+  background: var(--accent-cyan-dim);
+  border-color: color-mix(in srgb, var(--accent-cyan) 34%, transparent);
+  color: var(--accent-cyan-text);
+}
+
+.badge-iot-unactive {
+  background: var(--accent-purple-dim);
+  border-color: color-mix(in srgb, var(--accent-purple) 36%, transparent);
+  color: var(--accent-purple-text);
 }
 
 .badge-soft {

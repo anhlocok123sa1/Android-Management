@@ -5697,40 +5697,58 @@ async function saveCmsIotConfig() {
   }
 }
 
+const CMS_IOT_STATUS_META = {
+  online:   { cls: "badge-online",       label: "🟢 IoT Online",   shortLabel: "IoT Online",   cmsStatusText: "Online",   useBellIcon: false },
+  offline:  { cls: "badge-iot-offline",  label: "⚫ IoT Offline",  shortLabel: "IoT Offline",  cmsStatusText: "Offline",  useBellIcon: false },
+  warning:  { cls: "badge-slow",         label: "🟡 IoT Warning",  shortLabel: "IoT Warning",  cmsStatusText: "Warning",  useBellIcon: false },
+  error:    { cls: "badge-offline",      label: "🔴 IoT Error",    shortLabel: "IoT Error",    cmsStatusText: "Error",    useBellIcon: false },
+  alarm:    { cls: "badge-iot-alarm",    label: "🔵 IoT Alarm",    shortLabel: "IoT Alarm",    cmsStatusText: "Alarm",    useBellIcon: false },
+  unactive: { cls: "badge-iot-unactive", label: "🔔 IoT Unactive", shortLabel: "IoT Unactive", cmsStatusText: "Unactive", useBellIcon: true }
+};
+
 function interpretCmsIotStatus(item) {
   if (!item || item._notFound) {
     return {
+      statusKey: "not_found",
       cls: "badge-offline",
       label: "❓ Không thấy trên CMS",
-      shortLabel: "IoT Offline",
+      shortLabel: "Không thấy CMS",
       cmsStatusText: "Không thấy trên CMS",
+      useBellIcon: false,
       detail: "Không tìm thấy Mã IoT này trên cmsiot.saigoniot.vn",
       fields: [
         { label: "Chi tiết", value: "Không tìm thấy Mã IoT này trên cmsiot.saigoniot.vn" }
       ]
     };
   }
-  const st = Number(item.status);
-  let cls = "badge-offline";
-  let label = "🔴 IoT Offline";
-  let shortLabel = "IoT Offline";
-  let cmsStatusText = "Offline";
-  if (st === 1 || (st === 0 && Number(item.android_status) === 1)) {
-    cls = "badge-online";
-    label = "🟢 IoT Online";
-    shortLabel = "IoT Online";
-    cmsStatusText = "Online";
-  } else if (st === 2) {
-    cls = "badge-slow";
-    label = "🟡 IoT Cảnh báo";
-    shortLabel = "IoT Offline";
-    cmsStatusText = "Cảnh báo";
-  } else if (st === 3 || st === 4) {
-    cls = "badge-offline";
-    label = "🔴 IoT Lỗi / Alarm";
-    shortLabel = "IoT Offline";
-    cmsStatusText = "Lỗi / Alarm";
+  const rawTab = String(item.cms_tab || "").trim().toLowerCase();
+  let statusKey = "";
+  if (Object.prototype.hasOwnProperty.call(CMS_IOT_STATUS_META, rawTab)) {
+    statusKey = rawTab;
+  } else {
+    const isExplicitUnactive =
+      item.is_active === false ||
+      item.is_active === 0 ||
+      String(item.is_active).toLowerCase() === "false";
+    const st = (item.status === null || item.status === undefined || item.status === "")
+      ? NaN
+      : Number(item.status);
+    if (isExplicitUnactive) {
+      statusKey = "unactive";
+    } else if (st === 1 || (st === 0 && Number(item.android_status) === 1)) {
+      statusKey = "online";
+    } else if (st === 2) {
+      statusKey = "warning";
+    } else if (st === 3) {
+      statusKey = "error";
+    } else if (st === 4) {
+      statusKey = "alarm";
+    } else {
+      statusKey = "offline";
+    }
   }
+  const meta = CMS_IOT_STATUS_META[statusKey];
+  const { cls, label, shortLabel, cmsStatusText, useBellIcon } = meta;
 
   const parts = [];
   const fields = [];
@@ -5740,6 +5758,10 @@ function interpretCmsIotStatus(item) {
   }
   if (cmsStatusText !== "Online" && cmsStatusText !== "Offline") {
     fields.push({ label: "Trạng thái CMS", value: cmsStatusText });
+  }
+  if (item.unactive_date) {
+    parts.push(`Unactive: ${item.unactive_date}`);
+    fields.push({ label: "Ngày Unactive", value: String(item.unactive_date) });
   }
   if (item.signal !== null && item.signal !== undefined && item.signal !== "") {
     parts.push(`Sóng 4G: ${item.signal}`);
@@ -5765,10 +5787,10 @@ function interpretCmsIotStatus(item) {
     const androidOnline = Number(item.android_status) === 1;
     fields.push({ label: "Android Box", value: androidOnline ? "Online" : "Offline" });
   }
-  if (fields.length === 0) {
+  if (fields.length === 0 || (statusKey === "unactive" && !item.name && !item.firmware && !item.last_ping)) {
     fields.push({ label: "Nguồn", value: "cmsiot.saigoniot.vn" });
   }
-  return { cls, label, shortLabel, cmsStatusText, detail: parts.join(" | "), fields };
+  return { statusKey, cls, label, shortLabel, cmsStatusText, useBellIcon, detail: parts.join(" | "), fields };
 }
 
 function renderInlineIotBadge(iotId, rowIndex = 0) {
@@ -5783,6 +5805,10 @@ function renderInlineIotBadge(iotId, rowIndex = 0) {
   const idToken = `${rowIndex}-${key.replace(/[^a-zA-Z0-9_-]/g, "") || "id"}`;
   const tipId = `iot-tip-${idToken}`;
   const anchorName = `--iot-anchor-${idToken}`;
+  const icBell = `<svg class="iot-status-bell" width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.73 21a2 2 0 0 1-3.46 0" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const indicatorHtml = parsed.useBellIcon
+    ? icBell
+    : `<span class="iot-status-dot" aria-hidden="true"></span>`;
   const icInfo = `<svg class="iot-info-ic" width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="2"/><path d="M12 10.5v5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="7.5" r="1.2" fill="currentColor"/></svg>`;
 
   const rowsHtml = parsed.fields.map(f => `
@@ -5804,7 +5830,7 @@ function renderInlineIotBadge(iotId, rowIndex = 0) {
         aria-label="${escapeHtml(parsed.shortLabel)} — Xem chi tiết Mã IoT ${safeKey}"
         style="anchor-name:${anchorName};"
       >
-        <span class="iot-status-dot" aria-hidden="true"></span>
+        ${indicatorHtml}
         <span>${escapeHtml(parsed.shortLabel)}</span>
         ${icInfo}
       </button>
@@ -5817,7 +5843,7 @@ function renderInlineIotBadge(iotId, rowIndex = 0) {
       >
         <div class="iot-tooltip-head">
           <span class="badge ${parsed.cls} iot-tooltip-pill">
-            <span class="iot-status-dot" aria-hidden="true"></span>
+            ${indicatorHtml}
             <span>${escapeHtml(parsed.cmsStatusText)}</span>
           </span>
           <span class="iot-tooltip-id mono">IoT #${safeKey}</span>
@@ -6177,8 +6203,37 @@ async function checkSelectedIotStatuses() {
   try {
     const items = await fetchCmsIotStatusesOnDemand(selectedIotIds, true);
     if (items) {
+      const uniqueSelectedIds = Array.from(new Set(selectedIotIds));
+      const counts = {
+        online: 0,
+        offline: 0,
+        warning: 0,
+        error: 0,
+        alarm: 0,
+        unactive: 0,
+        not_found: 0
+      };
+      uniqueSelectedIds.forEach(id => {
+        const parsed = interpretCmsIotStatus(items[id] || { _notFound: true });
+        if (Object.prototype.hasOwnProperty.call(counts, parsed.statusKey)) {
+          counts[parsed.statusKey] += 1;
+        }
+      });
+      const summaryLabels = [
+        ["online", "Online"],
+        ["offline", "Offline"],
+        ["warning", "Warning"],
+        ["error", "Error"],
+        ["alarm", "Alarm"],
+        ["unactive", "Unactive"],
+        ["not_found", "Không thấy CMS"]
+      ];
+      const summaryParts = summaryLabels
+        .filter(([k]) => counts[k] > 0)
+        .map(([k, lbl]) => `${lbl}: ${counts[k]}`);
       const found = Object.keys(items).length;
-      showToast(`✅ Đã kiểm tra xong ${found}/${selectedIotIds.length} Mã IoT từ SaigonIoT CMS!`);
+      const suffix = summaryParts.length > 0 ? ` (${summaryParts.join(", ")})` : "";
+      showToast(`✅ Đã kiểm tra ${found}/${uniqueSelectedIds.length} Mã IoT${suffix}`);
     }
   } finally {
     if (btn) {
@@ -6206,7 +6261,7 @@ async function lookupSingleIotInModal() {
   const item = items[iotVal];
   const parsed = interpretCmsIotStatus(item || { _notFound: true });
   if (outEl) {
-    outEl.innerHTML = `<span class="badge ${parsed.cls}" style="font-size:11px;">${parsed.label}</span> <span style="margin-left:6px;">${escapeHtml(parsed.detail)}</span>`;
+    outEl.innerHTML = `<span class="badge ${parsed.cls}" style="font-size:11px;">${escapeHtml(parsed.label)}</span> <span style="margin-left:6px;">${escapeHtml(parsed.detail)}</span>`;
   }
   // Tự gợi ý ghi chú nếu ô Ghi chú đang trống và CMS có tên trạm
   const notesEl = document.getElementById("txtAddNotes");
