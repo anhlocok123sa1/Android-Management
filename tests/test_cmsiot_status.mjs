@@ -7,9 +7,10 @@ import vm from "node:vm";
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
 const APP_JS_PATH = path.join(ROOT, "web", "app.js");
+const INDEX_HTML_PATH = path.join(ROOT, "web", "index.html");
 const STYLES_CSS_PATH = path.join(ROOT, "web", "styles.css");
 
-function loadCodeGsSandbox({ props = {}, cache = {}, fetchHandler, fetchAllHandler } = {}) {
+function loadCodeGsSandbox({ props = {}, cache = {}, fetchHandler, fetchAllHandler, featureEnabled } = {}) {
   const code = fs.readFileSync(CODE_GS_PATH, "utf8");
   const propStore = { ...props };
   const cacheStore = { ...cache };
@@ -61,6 +62,9 @@ function loadCodeGsSandbox({ props = {}, cache = {}, fetchHandler, fetchAllHandl
   };
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox, { filename: "Code.gs" });
+  if (featureEnabled !== undefined) {
+    sandbox.CMSIOT_FEATURE_ENABLED = Boolean(featureEnabled);
+  }
   return { sandbox, propStore, cacheStore, recorded };
 }
 
@@ -166,6 +170,7 @@ function testBackendHandleGetIotStatuses() {
   // A. Exact match via filter.deviceId for 14052 (no fallback needed)
   {
     const { sandbox, cacheStore, recorded } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: baseProps,
       fetchAllHandler: (reqs) => {
         assert.equal(reqs.length, 2);
@@ -205,6 +210,7 @@ function testBackendHandleGetIotStatuses() {
   // B. Fallback to searchTerm when primary returns system-wide totals or total 0
   {
     const { sandbox, recorded } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: baseProps,
       fetchAllHandler: (reqs) => {
         if (recorded.fetchAllCalls.length === 1) {
@@ -261,6 +267,7 @@ function testBackendHandleGetIotStatuses() {
     const tabs = ["online", "offline", "warning", "error", "alarm", "unactive"];
     const ids = tabs.map((_, i) => String(20000 + i));
     const { sandbox } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: baseProps,
       fetchAllHandler: (reqs) => {
         const resps = [];
@@ -282,6 +289,7 @@ function testBackendHandleGetIotStatuses() {
   // D. Ambiguous count (total: 2, online: 1, unactive: 1) sets cms_tab: "" and preserves is_active & status
   {
     const { sandbox } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: baseProps,
       fetchAllHandler: (reqs) => {
         if (reqs.length === 2) {
@@ -304,6 +312,7 @@ function testBackendHandleGetIotStatuses() {
   // E. Device omitted by find-status but found via count (unactive: 1, total: 1) -> minimal unactive item (not _notFound)
   {
     const { sandbox } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: baseProps,
       fetchAllHandler: () => [
         makeResp(200, { items: [] }),
@@ -320,6 +329,7 @@ function testBackendHandleGetIotStatuses() {
   // F. Non-existent device caches { _notFound: true } and is omitted from items
   {
     const { sandbox, cacheStore } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: baseProps,
       fetchAllHandler: (reqs) => reqs.map((r) => (
         r.url.includes("find-status")
@@ -335,6 +345,7 @@ function testBackendHandleGetIotStatuses() {
   // G. HTTP 401 on fetchAll re-logs in once and retries batch
   {
     const { sandbox, propStore, recorded } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: { ...baseProps, CMSIOT_TOKEN: "expired_tok" },
       fetchHandler: (url) => {
         assert.ok(url.endsWith("/User/login"));
@@ -378,6 +389,7 @@ function testBackendHandleGetIotStatuses() {
       android_status: null
     };
     const { sandbox, recorded } = loadCodeGsSandbox({
+      featureEnabled: true,
       props: baseProps,
       cache: { sgl_cmsiot_status_cache_v3_14052: JSON.stringify(cachedItem) },
       fetchAllHandler: () => { throw new Error("Should not hit network on cache hit"); }
@@ -422,6 +434,8 @@ function loadFrontendSandbox() {
       removeItem: (k) => { delete m[k]; }
     };
   };
+  const fetchCalls = [];
+  const toasts = [];
   const sandbox = {
     console,
     setTimeout,
@@ -430,7 +444,10 @@ function loadFrontendSandbox() {
     clearInterval: () => {},
     URL,
     Blob,
-    fetch: async () => ({ ok: true, status: 200, text: async () => "{}" }),
+    fetch: async (...args) => {
+      fetchCalls.push(args);
+      return { ok: true, status: 200, text: async () => "{}" };
+    },
     AbortController,
     window: {
       location: { search: "", hostname: "example.github.io", origin: "https://example.github.io", href: "" },
@@ -453,7 +470,9 @@ function loadFrontendSandbox() {
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox, { filename: "app.js" });
   sandbox.state = vm.runInContext("state", sandbox);
-  return { sandbox };
+  sandbox.RBAC_ROLES = vm.runInContext("RBAC_ROLES", sandbox);
+  sandbox.showToast = (msg, isError) => toasts.push({ msg, isError: !!isError });
+  return { sandbox, elements, fetchCalls, toasts };
 }
 
 function testFrontendInterpreterAndBadge() {
@@ -561,8 +580,120 @@ function testStylesCss() {
   console.log("✅ CSS classes check passed");
 }
 
+async function testTemporarilyDisabledGuard() {
+  // 1. Backend default kill-switch blocks all CMS IoT traffic with zero outbound fetches
+  {
+    const { sandbox, recorded } = loadCodeGsSandbox({
+      props: {
+        CMSIOT_USERNAME: "demo_user",
+        CMSIOT_PASSWORD: "demo_password",
+        CMSIOT_TOKEN: "valid_tok"
+      }
+    });
+    assert.equal(sandbox.CMSIOT_FEATURE_ENABLED, false, "Code.gs CMSIOT_FEATURE_ENABLED must default to false");
+
+    const cfg = sandbox.handleGetCmsIotConfigStatus();
+    assert.equal(cfg.status, "ok");
+    assert.equal(cfg.enabled, false);
+    assert.equal(cfg.disabled, true);
+    assert.equal(cfg.configured, false);
+
+    const saved = sandbox.handleSaveCmsIotConfig({ username: "u", password: "p" });
+    assert.equal(saved.status, "error");
+    assert.equal(saved.code, "FEATURE_DISABLED");
+    assert.equal(saved.disabled, true);
+
+    const login = sandbox.cmsIotLogin("u", "p");
+    assert.equal(login.ok, false);
+    assert.equal(login.disabled, true);
+
+    const statuses = sandbox.handleGetIotStatuses({ ids: "14052,14053", force: "true" });
+    assert.equal(statuses.status, "error");
+    assert.equal(statuses.code, "FEATURE_DISABLED");
+    assert.equal(statuses.disabled, true);
+    assert.equal(statuses.enabled, false);
+    assert.deepEqual({ ...statuses.items }, {});
+
+    assert.equal(recorded.fetchCalls.length, 0, "Backend must make 0 UrlFetchApp.fetch calls while disabled");
+    assert.equal(recorded.fetchAllCalls.length, 0, "Backend must make 0 UrlFetchApp.fetchAll calls while disabled");
+  }
+
+  // 2. Frontend default kill-switch blocks all fetches & hides/disables Check IoT UI even for super_admin
+  {
+    const { sandbox, elements, fetchCalls, toasts } = loadFrontendSandbox();
+    assert.equal(sandbox.CMSIOT_CHECK_ENABLED, false, "app.js CMSIOT_CHECK_ENABLED must default to false");
+
+    sandbox.state.currentUser = {
+      id: 1,
+      username: "admin",
+      full_name: "Super Admin",
+      role: "super_admin",
+      permissions: sandbox.RBAC_ROLES.super_admin.permissions.slice()
+    };
+    sandbox.state.devices = [{
+      mac: "AABBCCDDEEFF",
+      anydesk_id: "123456789",
+      iot_id: "14052",
+      project: "Xa Test",
+      software: "Radio 3.6",
+      status: "online",
+      last_seen: new Date().toISOString()
+    }];
+    sandbox.state.selectedMacs = new Set(["AABBCCDDEEFF"]);
+    sandbox.state.iotStatusMap = {
+      "14052": { cms_tab: "online", firmware: "RADIO.701" }
+    };
+    sandbox.document.getElementById("selFilterProject").value = "ALL";
+    sandbox.document.getElementById("selFilterSoftware").value = "ALL";
+    sandbox.document.getElementById("selFilterStatus").value = "ALL";
+    sandbox.document.getElementById("txtCmsIotUser").value = "demo_user";
+    sandbox.document.getElementById("txtCmsIotPass").value = "demo_pass";
+    sandbox.document.getElementById("txtAddIot").value = "14052";
+
+    await sandbox.loadCmsIotConfigStatus();
+    await sandbox.saveCmsIotConfig();
+    assert.equal(await sandbox.fetchCmsIotStatusesOnDemand(["14052"], true), null);
+    await sandbox.checkSingleIotStatus("14052");
+    await sandbox.checkSelectedIotStatuses();
+    await sandbox.lookupSingleIotInModal();
+
+    assert.equal(fetchCalls.length, 0, "Frontend must make 0 fetch() calls while disabled");
+    assert.equal(sandbox.state.cmsIotConfigured, false);
+    assert.ok(toasts.some(t => t.isError && t.msg.includes("tạm tắt")));
+
+    sandbox.renderDeviceTable();
+    const tableHtml = elements["deviceTableBody"].innerHTML;
+    assert.ok(!tableHtml.includes('data-action="check-iot"'), "Check IoT row button must be hidden while disabled");
+    assert.ok(!tableHtml.includes("iot-status-trigger"), "Inline IoT status badge must be hidden while disabled");
+    assert.ok(tableHtml.includes('data-action="edit-iot"'), "Edit IoT button must remain available");
+
+    sandbox.syncCmsIotUiAvailability();
+    assert.equal(elements["btnCheckSelectedIot"].hidden, true);
+    assert.equal(elements["btnCheckSelectedIot"].disabled, true);
+    assert.equal(elements["btnAddLookupCms"].hidden, true);
+    assert.equal(elements["btnAddLookupCms"].disabled, true);
+    assert.equal(elements["txtCmsIotUser"].disabled, true);
+    assert.equal(elements["txtCmsIotPass"].disabled, true);
+    assert.equal(elements["btnSaveCmsIot"].disabled, true);
+    assert.equal(elements["cmsIotPausedNotice"].hidden, false);
+    assert.equal(elements["lblCmsIotStatus"].textContent, "⏸️ Đang tạm tắt");
+  }
+
+  // 3. Static HTML defaults & cache-buster
+  {
+    const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
+    assert.ok(html.includes('id="cmsIotPausedNotice"'), "index.html must include #cmsIotPausedNotice");
+    assert.match(html, /id="btnCheckSelectedIot"[^>]*\bhidden\b[^>]*\bdisabled\b/);
+    assert.match(html, /id="btnAddLookupCms"[^>]*\bhidden\b[^>]*\bdisabled\b/);
+    assert.ok(html.includes("app.js?v=20261223a"), "index.html must bump app.js cache-buster to 20261223a");
+  }
+
+  console.log("✅ Temporarily disabled CMS IoT kill-switch tests passed");
+}
+
 testBackendCountRequestAndResolver();
 testBackendHandleGetIotStatuses();
 testFrontendInterpreterAndBadge();
 testStylesCss();
+await testTemporarilyDisabledGuard();
 console.log("ALL CMS IOT STATUS TESTS PASSED");

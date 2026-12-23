@@ -395,7 +395,7 @@ async function testFrontendRbac() {
   assert.ok(toasts.some(t => t.isError && t.msg.includes("chưa được cấp quyền")));
   sandbox.fetch = origFetch;
 
-  // 4. Technician renderDeviceTable has Check IoT, AnyDesk, Dự án, In Tem, Sửa IoT (and no inline onclick XSS)
+  // 4. Technician renderDeviceTable hides Check IoT while feature kill-switch is off by default
   sandbox.state.currentUser = {
     id: 2,
     username: "kythuat",
@@ -405,6 +405,23 @@ async function testFrontendRbac() {
   };
   assert.equal(sandbox.canAccessTab("tab-deploy"), true);
   assert.equal(sandbox.canAccessTab("tab-builder"), false);
+  sandbox.renderDeviceTable();
+  const techPausedHtml = elements["deviceTableBody"].innerHTML;
+  assert.ok(!techPausedHtml.includes('data-action="check-iot"'), "Khi CMSIOT_CHECK_ENABLED = false thì technician cũng không thấy nút Check IoT");
+  resetCounters();
+  let fetchCalledWhilePaused = false;
+  const origFetchPaused = sandbox.fetch;
+  sandbox.fetch = async (...args) => {
+    fetchCalledWhilePaused = true;
+    return origFetchPaused(...args);
+  };
+  await sandbox.checkSingleIotStatus("11250");
+  assert.equal(fetchCalledWhilePaused, false);
+  assert.ok(toasts.some(t => t.isError && t.msg.includes("tạm tắt")));
+  sandbox.fetch = origFetchPaused;
+
+  // 4 (feature enabled). Technician renderDeviceTable has Check IoT, AnyDesk, Dự án, In Tem, Sửa IoT (and no inline onclick XSS)
+  sandbox.CMSIOT_CHECK_ENABLED = true;
   sandbox.renderDeviceTable();
   const techHtml = elements["deviceTableBody"].innerHTML;
   assert.ok(techHtml.includes('data-action="check-iot"'));
@@ -426,6 +443,7 @@ async function testFrontendRbac() {
   const techNoIotHtml = elements["deviceTableBody"].innerHTML;
   assert.ok(!techNoIotHtml.includes('data-action="check-iot"'), "Thu hồi devices.check_iot phải ẩn nút Check IoT");
   assert.ok(techNoIotHtml.includes('data-action="connect-anydesk"'));
+  sandbox.CMSIOT_CHECK_ENABLED = false;
 
   // 4c. devices.print_host gates autoSyncLocalTunnel() & savePrinterHostUrl()
   resetCounters();

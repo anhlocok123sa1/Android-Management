@@ -6082,6 +6082,11 @@ function handleBoxExternalSync(params) {
 // SAIGONIOT CMS INTEGRATION (ON-DEMAND ONLY — MAX 20 BOXES PER CLICK)
 // ==============================================================================
 
+// Tạm tắt hoàn toàn mọi kết nối ra cmsiot.saigoniot.vn để bên dev CMS kiểm tra lỗi tràn bộ nhớ server.
+// Đổi thành true (kèm CMSIOT_CHECK_ENABLED = true trong web/app.js) khi cần bật lại.
+var CMSIOT_FEATURE_ENABLED = false;
+var CMSIOT_DISABLED_MESSAGE = "Tính năng Check IoT (SaigonIoT CMS) đang tạm tắt để phối hợp bên CMS kiểm tra lỗi server.";
+
 var CMSIOT_API_BASE = "https://cmsiot.saigoniot.vn:444/api";
 var CMSIOT_PROP_USER = "CMSIOT_USERNAME";
 var CMSIOT_PROP_PASS = "CMSIOT_PASSWORD";
@@ -6097,6 +6102,9 @@ function maskCmsIotUsername(u) {
 }
 
 function cmsIotLogin(username, password) {
+  if (!CMSIOT_FEATURE_ENABLED) {
+    return { ok: false, disabled: true, message: CMSIOT_DISABLED_MESSAGE };
+  }
   try {
     var resp = UrlFetchApp.fetch(CMSIOT_API_BASE + "/User/login", {
       method: "post",
@@ -6129,6 +6137,16 @@ function cmsIotLogin(username, password) {
 }
 
 function handleGetCmsIotConfigStatus() {
+  if (!CMSIOT_FEATURE_ENABLED) {
+    return {
+      status: "ok",
+      enabled: false,
+      disabled: true,
+      configured: false,
+      username_hint: "",
+      message: CMSIOT_DISABLED_MESSAGE
+    };
+  }
   var props = PropertiesService.getScriptProperties();
   var u = props.getProperty(CMSIOT_PROP_USER) || "";
   var p = props.getProperty(CMSIOT_PROP_PASS) || "";
@@ -6140,6 +6158,14 @@ function handleGetCmsIotConfigStatus() {
 }
 
 function handleSaveCmsIotConfig(params) {
+  if (!CMSIOT_FEATURE_ENABLED) {
+    return {
+      status: "error",
+      code: "FEATURE_DISABLED",
+      disabled: true,
+      message: CMSIOT_DISABLED_MESSAGE
+    };
+  }
   var u = String(params.username || "").trim();
   var p = String(params.password || "").trim();
   if (!u || !p) {
@@ -6295,6 +6321,16 @@ function parseCmsIotCountResponse(resp) {
  * để tuyệt đối tránh quá tải / giống DDOS lên hệ thống cmsiot.saigoniot.vn.
  */
 function handleGetIotStatuses(params) {
+  if (!CMSIOT_FEATURE_ENABLED) {
+    return {
+      status: "error",
+      code: "FEATURE_DISABLED",
+      disabled: true,
+      enabled: false,
+      items: {},
+      message: CMSIOT_DISABLED_MESSAGE
+    };
+  }
   var props = PropertiesService.getScriptProperties();
   var username = props.getProperty(CMSIOT_PROP_USER) || "";
   var password = props.getProperty(CMSIOT_PROP_PASS) || "";
