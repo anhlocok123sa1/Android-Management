@@ -9,6 +9,14 @@ const DEFAULT_SUPABASE_DASHBOARD_URL = "https://supabase.com/dashboard/project/e
 const DEFAULT_GAS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxqawYpW8SebK0EK21Cl7C2uw6vN3-Jr7vQIHSAbNxtwXA5H7c_lYRNhXuB7104P0NN/exec";
 const DEFAULT_WEBHOOK_URL = DEFAULT_SUPABASE_WEBHOOK;
 const DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1-7ZrYTDnoL68BNB7D9QQWxhDGcGNXW3VVfdedAtejAg/edit";
+// Tạm tắt tính năng Check IoT (cmsiot.saigoniot.vn) để phối hợp bên CMS kiểm tra lỗi tràn bộ nhớ server.
+// Đổi thành true (kèm CMSIOT_FEATURE_ENABLED = true trong backend/Code.gs) để bật lại.
+var CMSIOT_CHECK_ENABLED = false;
+const CMSIOT_DISABLED_MESSAGE = "⏸️ Tính năng Check IoT (SaigonIoT CMS) đang tạm tắt để phối hợp bên CMS kiểm tra lỗi server.";
+
+function isCmsIotCheckEnabled() {
+  return Boolean(CMSIOT_CHECK_ENABLED);
+}
 const SB_WEBHOOK_STORAGE_KEY = "sgl_sb_webhook_url";
 const RECENT_DEVICES_STORAGE_KEY = "sgl_recent_devices_order_v1";
 const RECENT_DEVICES_MAX_ENTRIES = 500;
@@ -947,7 +955,7 @@ function applyRolePermissionsToUI() {
 
   document.querySelectorAll("[data-perm]").forEach(el => {
     const req = el.getAttribute("data-perm");
-    const allowed = hasPermission(req);
+    const allowed = hasPermission(req) && !(req === "devices.check_iot" && !isCmsIotCheckEnabled());
     el.hidden = !allowed;
     el.style.display = allowed ? "" : "none";
   });
@@ -991,6 +999,8 @@ function applyRolePermissionsToUI() {
     btnChangePass.hidden = !canSelfPwd;
     btnChangePass.style.display = canSelfPwd ? "" : "none";
   }
+
+  syncCmsIotUiAvailability();
 }
 
 function handleProjectsKpiClick() {
@@ -2683,7 +2693,7 @@ function renderDeviceTable() {
   const icPrint = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9" stroke="currentColor" stroke-width="1.8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke="currentColor" stroke-width="1.8"/><rect x="6" y="14" width="12" height="8" rx="1" stroke="currentColor" stroke-width="1.8"/></svg>`;
   const icClock = `<svg width="10.5" height="10.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><polyline points="12 7 12 12 15 14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 
-  const canCheckIot = hasPermission("devices.check_iot");
+  const canCheckIot = isCmsIotCheckEnabled() && hasPermission("devices.check_iot");
   const canEdit = hasPermission("devices.edit");
   const canAnydesk = hasPermission("devices.anydesk");
   const canPrint = hasPermission("devices.print");
@@ -2758,7 +2768,7 @@ function renderDeviceTable() {
                 : (canEdit ? `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>` : `<span class="cell-sub">—</span>`)
               }
             </div>
-            ${iotId !== "-" ? renderInlineIotBadge(iotId, idx) : ""}
+            ${iotId !== "-" && isCmsIotCheckEnabled() ? renderInlineIotBadge(iotId, idx) : ""}
           </div>
         </td>
         <td>
@@ -3246,7 +3256,7 @@ function setAddDeviceSavingState(isSaving, buttonText) {
     saveBtn.textContent = buttonText || (isSaving ? "⏳ Đang lưu lên Sheet..." : "➕ Lưu Thiết Bị");
   }
   if (cancelBtn) cancelBtn.disabled = isSaving;
-  if (cmsBtn) cmsBtn.disabled = isSaving;
+  if (cmsBtn) cmsBtn.disabled = isSaving || !isCmsIotCheckEnabled();
 }
 
 function openAddDeviceModal() {
@@ -3277,6 +3287,7 @@ function openAddDeviceModal() {
   }
   setAddDeviceFeedback(null, "");
   setAddDeviceSavingState(false, "➕ Lưu Thiết Bị");
+  syncCmsIotUiAvailability();
   document.getElementById("modalAddDevice").classList.add("open");
   setTimeout(() => {
     if (adInput) adInput.focus();
@@ -5522,12 +5533,60 @@ async function pushSelectedToExternalSheet() {
 // ============================================================================
 // SAIGONIOT CMS ON-DEMAND CHECK (CHỈ CHẠY KHI NGƯỜI DÙNG BẤM NÚT)
 // ============================================================================
+function syncCmsIotUiAvailability() {
+  if (typeof document === "undefined") return;
+  const enabled = isCmsIotCheckEnabled();
+  const pausedNotice = document.getElementById("cmsIotPausedNotice");
+  const badge = document.getElementById("lblCmsIotStatus");
+  const userInput = document.getElementById("txtCmsIotUser");
+  const passInput = document.getElementById("txtCmsIotPass");
+  const saveBtn = document.getElementById("btnSaveCmsIot");
+  const addLookupBtn = document.getElementById("btnAddLookupCms");
+  const checkSelectedBtn = document.getElementById("btnCheckSelectedIot");
+
+  if (pausedNotice) {
+    pausedNotice.hidden = enabled;
+    pausedNotice.style.display = enabled ? "none" : "";
+  }
+  if (userInput) userInput.disabled = !enabled;
+  if (passInput) passInput.disabled = !enabled;
+  if (saveBtn) saveBtn.disabled = !enabled;
+  if (!enabled && badge) {
+    badge.className = "badge badge-slow";
+    badge.textContent = "⏸️ Đang tạm tắt";
+  }
+  const allowCheckBtn = enabled && hasPermission("devices.check_iot");
+  if (checkSelectedBtn) {
+    checkSelectedBtn.hidden = !allowCheckBtn;
+    checkSelectedBtn.style.display = allowCheckBtn ? "" : "none";
+    checkSelectedBtn.disabled = !allowCheckBtn;
+  }
+  if (addLookupBtn) {
+    addLookupBtn.hidden = !allowCheckBtn;
+    addLookupBtn.style.display = allowCheckBtn ? "" : "none";
+    addLookupBtn.disabled = !allowCheckBtn || Boolean(state.isAddingDevice);
+  }
+}
+
 async function loadCmsIotConfigStatus() {
+  syncCmsIotUiAvailability();
+  if (!isCmsIotCheckEnabled()) {
+    state.cmsIotConfigured = false;
+    return;
+  }
   const badge = document.getElementById("lblCmsIotStatus");
   try {
     const res = isUsingSupabaseBackend()
       ? await apiGasGet({ action: "get_cmsiot_config_status" })
       : await apiGet({ action: "get_cmsiot_config_status" });
+    if (res && (res.disabled === true || res.enabled === false)) {
+      state.cmsIotConfigured = false;
+      if (badge) {
+        badge.className = "badge badge-slow";
+        badge.textContent = "⏸️ Đang tạm tắt (Server)";
+      }
+      return;
+    }
     if (res && res.status === "ok") {
       state.cmsIotConfigured = !!res.configured;
       if (badge) {
@@ -5550,6 +5609,10 @@ async function loadCmsIotConfigStatus() {
 
 async function saveCmsIotConfig() {
   if (!requirePermission("settings.manage")) return;
+  if (!isCmsIotCheckEnabled()) {
+    showToast(CMSIOT_DISABLED_MESSAGE, true);
+    return;
+  }
   const u = (document.getElementById("txtCmsIotUser").value || "").trim();
   const p = (document.getElementById("txtCmsIotPass").value || "").trim();
   if (!u || !p) {
@@ -6003,6 +6066,10 @@ function initIotTooltipSystem() {
 
 async function fetchCmsIotStatusesOnDemand(idsList, forceRefresh = true) {
   if (!requirePermission("devices.check_iot")) return null;
+  if (!isCmsIotCheckEnabled()) {
+    showToast(CMSIOT_DISABLED_MESSAGE, true);
+    return null;
+  }
   const cleanIds = Array.from(new Set(
     (idsList || []).map(x => String(x || "").trim()).filter(x => x && x !== "-")
   ));
@@ -6055,6 +6122,10 @@ async function fetchCmsIotStatusesOnDemand(idsList, forceRefresh = true) {
 
 async function checkSingleIotStatus(iotId) {
   if (!requirePermission("devices.check_iot")) return;
+  if (!isCmsIotCheckEnabled()) {
+    showToast(CMSIOT_DISABLED_MESSAGE, true);
+    return;
+  }
   const clean = String(iotId || "").trim();
   if (!clean || clean === "-") return;
   showToast(`🔌 Đang kiểm tra Mã IoT ${clean} trên cmsiot.saigoniot.vn...`);
@@ -6067,6 +6138,10 @@ async function checkSingleIotStatus(iotId) {
 
 async function checkSelectedIotStatuses() {
   if (!requirePermission("devices.check_iot")) return;
+  if (!isCmsIotCheckEnabled()) {
+    showToast(CMSIOT_DISABLED_MESSAGE, true);
+    return;
+  }
   if (!state.selectedMacs || state.selectedMacs.size === 0) {
     showToast("⚠️ Vui lòng tick chọn [X] các Box cần kiểm tra (tối đa 20 box), hoặc bấm biểu tượng 🔌 cạnh Mã IoT từng dòng!", true);
     return;
@@ -6135,6 +6210,14 @@ async function checkSelectedIotStatuses() {
 
 async function lookupSingleIotInModal() {
   if (!requirePermission("devices.check_iot")) return;
+  if (!isCmsIotCheckEnabled()) {
+    const outEl = document.getElementById("lblAddCmsLookupResult");
+    if (outEl) {
+      outEl.innerHTML = `<span style="color:var(--accent-amber);">${escapeHtml(CMSIOT_DISABLED_MESSAGE)}</span>`;
+    }
+    showToast(CMSIOT_DISABLED_MESSAGE, true);
+    return;
+  }
   const iotVal = (document.getElementById("txtAddIot").value || "").trim();
   const outEl = document.getElementById("lblAddCmsLookupResult");
   if (!iotVal) {
