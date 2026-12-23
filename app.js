@@ -145,6 +145,13 @@ let state = {
   apiTokens: [],
   securityStatus: null,
   roleDefinitions: null,
+  killSwitch: {
+    enabled: false,
+    message: "Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.",
+    updated_by: "",
+    updated_at: "",
+    loaded: false
+  },
   browserPrintHost: {
     active: false,
     hostId: "",
@@ -1001,6 +1008,9 @@ function applyRolePermissionsToUI() {
   }
 
   syncCmsIotUiAvailability();
+  if (typeof renderKillSwitchUI === "function") {
+    renderKillSwitchUI();
+  }
 }
 
 function handleProjectsKpiClick() {
@@ -1094,6 +1104,9 @@ async function syncCurrentUserSession() {
       const role = RBAC_ROLES[res.user.role] ? res.user.role : "viewer";
       res.user.permissions = computeEffectivePermissions(role, res.user.extra_permissions, res.user.revoked_permissions);
       state.currentUser = res.user;
+      if (res.kill_switch) {
+        updateKillSwitchState(res.kill_switch);
+      }
       if (hasPermission("devices.anydesk")) {
         if (res.default_ad_pass) {
           state.adPass = res.default_ad_pass;
@@ -1230,6 +1243,9 @@ async function handleLoginSubmit(event) {
       };
       saveStoredAuthSession(tokenObj, remember);
       state.currentUser = u;
+      if (res.kill_switch) {
+        updateKillSwitchState(res.kill_switch);
+      }
 
       if (u.permissions.includes("devices.anydesk")) {
         const serverAdPass = String(res.default_ad_pass || "").trim();
@@ -1258,6 +1274,13 @@ async function handleLoginSubmit(event) {
 
     if (res && res.code === "ACCOUNT_DISABLED") {
       errBox.textContent = `🚫 ${res.message || "Tài khoản đã bị khóa."}`;
+      errBox.style.display = "block";
+      return;
+    }
+
+    if (res && res.code === "SYSTEM_DISABLED") {
+      updateKillSwitchState(res.kill_switch || { enabled: true, message: res.message });
+      errBox.textContent = `🔌 ${res.message || "Hệ thống đang tạm ngưng hoạt động. Chỉ super_admin mới có thể đăng nhập."}`;
       errBox.style.display = "block";
       return;
     }
@@ -1523,6 +1546,7 @@ window.addEventListener("DOMContentLoaded", () => {
     applySidebarCollapsedState(savedCollapsed);
   } catch (e) {}
   initIotTooltipSystem();
+  fetchPublicSystemStatus();
   if (isSessionAuthenticated()) {
     unlockApplication();
   } else {
@@ -1530,6 +1554,306 @@ window.addEventListener("DOMContentLoaded", () => {
     if (userInp) userInp.focus();
   }
 });
+
+// ============================================================================
+// MASTER KILL SWITCH ("PHÍCH CẮM HỆ THỐNG") — SUPER_ADMIN ONLY
+// ============================================================================
+const DEFAULT_KILL_SWITCH_MSG = "Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.";
+
+function isSuperAdminUser() {
+  return !!(state.currentUser && state.currentUser.role === "super_admin");
+}
+
+function updateKillSwitchState(ksObj) {
+  if (!ksObj || typeof ksObj !== "object") return;
+  const enabled = !!ksObj.enabled;
+  const msg = String(ksObj.message || "").trim() || DEFAULT_KILL_SWITCH_MSG;
+  state.killSwitch = {
+    enabled,
+    message: msg,
+    updated_by: String(ksObj.updated_by || "").trim(),
+    updated_at: String(ksObj.updated_at || "").trim(),
+    loaded: true
+  };
+  renderKillSwitchUI();
+}
+
+function formatKillSwitchMeta(ks) {
+  if (!ks || !ks.updated_at) return "";
+  try {
+    const dt = new Date(ks.updated_at);
+    const timeStr = isNaN(dt.getTime()) ? ks.updated_at : dt.toLocaleString("vi-VN");
+    return ks.updated_by ? `Cập nhật bởi ${ks.updated_by} lúc ${timeStr}` : `Cập nhật lúc ${timeStr}`;
+  } catch (e) {
+    return ks.updated_by ? `Cập nhật bởi ${ks.updated_by}` : "";
+  }
+}
+
+function renderKillSwitchUI() {
+  if (typeof document === "undefined") return;
+  const ks = state.killSwitch || { enabled: false, message: DEFAULT_KILL_SWITCH_MSG, updated_by: "", updated_at: "" };
+  const isKilled = !!ks.enabled;
+  const isSuper = isSuperAdminUser();
+  const metaText = formatKillSwitchMeta(ks);
+
+  // 1. Login Gate banner + status pill
+  const loginBanner = document.getElementById("loginSystemDisabledBanner");
+  const loginMsg = document.getElementById("lblLoginKillSwitchMsg");
+  const loginMeta = document.getElementById("lblLoginKillSwitchMeta");
+  const loginPill = document.getElementById("loginLivePill");
+  const loginPillText = document.getElementById("loginLiveText");
+  if (loginBanner) loginBanner.hidden = !isKilled;
+  if (loginMsg) loginMsg.textContent = ks.message || DEFAULT_KILL_SWITCH_MSG;
+  if (loginMeta) {
+    loginMeta.textContent = metaText
+      ? `${metaText} • Chỉ Quản trị tối cao (super_admin) mới đăng nhập bật lại được.`
+      : "Chỉ Quản trị tối cao (super_admin) mới có thể đăng nhập để bật lại hệ thống.";
+  }
+  if (loginPill) loginPill.classList.toggle("is-killed", isKilled);
+  if (loginPillText) {
+    loginPillText.textContent = isKilled
+      ? "HỆ THỐNG ĐANG TẠM NGƯNG (KILL SWITCH BẬT)"
+      : "Supabase PostgreSQL Cloud • Hoạt động 24/7";
+  }
+
+  // 2. Workspace Header 1-click button (ONLY super_admin)
+  const btnHeader = document.getElementById("btnSystemKillSwitch");
+  const lblHeader = document.getElementById("lblBtnSystemKillSwitch");
+  if (btnHeader) {
+    btnHeader.hidden = !isSuper;
+    btnHeader.style.display = isSuper ? "" : "none";
+    btnHeader.classList.toggle("is-system-off", isKilled);
+    btnHeader.title = isKilled
+      ? "Hệ thống đang TẮT — bấm để BẬT LẠI toàn bộ hệ thống"
+      : "Phích cắm hệ thống — bấm để NGẮT hoạt động toàn bộ Web, API, App PC và Android Box";
+  }
+  if (lblHeader) {
+    lblHeader.textContent = isKilled ? "Đang TẮT · Bật lại" : "Ngắt hệ thống";
+  }
+
+  // 3. Emergency Workspace Banner (ONLY super_admin when system is killed)
+  const wsBanner = document.getElementById("systemKilledBanner");
+  const wsMsg = document.getElementById("lblWorkspaceKillSwitchMsg");
+  if (wsBanner) wsBanner.hidden = !(isSuper && isKilled);
+  if (wsMsg) {
+    wsMsg.textContent = `${ks.message || DEFAULT_KILL_SWITCH_MSG}${metaText ? ` (${metaText})` : ""}`;
+  }
+
+  // 4. Security & Tokens tab card (ONLY super_admin)
+  const card = document.getElementById("cardSystemKillSwitch");
+  const badge = document.getElementById("lblKillSwitchCardBadge");
+  const cardMsg = document.getElementById("lblKillSwitchCardMsg");
+  const cardMeta = document.getElementById("lblKillSwitchCardMeta");
+  const cardBtn = document.getElementById("btnCardKillSwitchToggle");
+  if (card) {
+    card.hidden = !isSuper;
+    card.classList.toggle("is-killed", isKilled);
+  }
+  if (badge) {
+    badge.className = isKilled ? "badge badge-offline" : "badge badge-online";
+    badge.textContent = isKilled ? "ĐÃ NGẮT PHÍCH CẮM" : "ĐANG HOẠT ĐỘNG";
+  }
+  if (cardMsg) {
+    cardMsg.textContent = isKilled
+      ? `Hệ thống đang TẮT — Thông báo hiển thị: "${ks.message || DEFAULT_KILL_SWITCH_MSG}"`
+      : "Toàn bộ Web, API, App PC kho và Android Box đang hoạt động bình thường.";
+  }
+  if (cardMeta) {
+    cardMeta.textContent = metaText || "Chưa có thao tác ngắt hệ thống nào.";
+  }
+  if (cardBtn) {
+    cardBtn.classList.toggle("is-system-off", isKilled);
+    cardBtn.textContent = isKilled ? "⚡ Bật lại toàn bộ hệ thống" : "🔌 Ngắt toàn bộ hệ thống";
+  }
+}
+
+async function fetchPublicSystemStatus() {
+  try {
+    const res = await apiSupabaseRpc(
+      { action: "get_system_status" },
+      { urlOverride: DEFAULT_SUPABASE_WEBHOOK, timeoutMs: 12000, skipAuthHandlers: true }
+    );
+    if (res && res.status === "ok" && res.kill_switch) {
+      updateKillSwitchState(res.kill_switch);
+    }
+  } catch (e) {}
+}
+
+function handleSystemDisabledResponse(data) {
+  const ksPayload = (data && data.kill_switch) || {
+    enabled: true,
+    message: (data && data.message) || DEFAULT_KILL_SWITCH_MSG
+  };
+  updateKillSwitchState(ksPayload);
+  if (!isSuperAdminUser() && getStoredAuthSession()) {
+    handleLogout(`🔌 ${ksPayload.message || DEFAULT_KILL_SWITCH_MSG}`);
+    renderKillSwitchUI();
+  }
+}
+
+function openKillSwitchDialog(forceTargetEnabled) {
+  if (!isSuperAdminUser()) {
+    showToast("⛔ Chỉ Quản trị tối cao (super_admin) mới được phép dùng Phích cắm hệ thống.", true);
+    return;
+  }
+  const dialog = document.getElementById("dialogKillSwitch");
+  if (!dialog) return;
+
+  const currentlyKilled = !!(state.killSwitch && state.killSwitch.enabled);
+  const targetEnabled = typeof forceTargetEnabled === "boolean" ? forceTargetEnabled : !currentlyKilled;
+
+  const hidTarget = document.getElementById("hidKillSwitchTarget");
+  const titleEl = document.getElementById("dialogKillSwitchTitle");
+  const iconEl = document.getElementById("iconDialogKillSwitch");
+  const impactBox = document.getElementById("boxKillSwitchImpact");
+  const introEl = document.getElementById("lblKillSwitchImpactIntro");
+  const listEl = document.getElementById("listKillSwitchImpact");
+  const rowMsg = document.getElementById("rowKillSwitchMessage");
+  const txtMsg = document.getElementById("txtKillSwitchMessage");
+  const btnConfirm = document.getElementById("btnConfirmKillSwitch");
+  const btnCancel = document.getElementById("btnCancelKillSwitch");
+  const feedbackEl = document.getElementById("killSwitchFeedback");
+
+  if (hidTarget) hidTarget.value = targetEnabled ? "true" : "false";
+  if (feedbackEl) {
+    feedbackEl.hidden = true;
+    feedbackEl.textContent = "";
+  }
+  if (txtMsg) {
+    txtMsg.value = (state.killSwitch && state.killSwitch.message) || DEFAULT_KILL_SWITCH_MSG;
+  }
+
+  if (targetEnabled) {
+    if (titleEl) titleEl.textContent = "Ngắt Phích Cắm Toàn Bộ Hệ Thống";
+    if (iconEl) iconEl.className = "modal-icon is-red";
+    if (impactBox) impactBox.className = "ks-impact-box is-danger";
+    if (introEl) introEl.textContent = "Khi bấm xác nhận, toàn bộ hệ thống sẽ ngừng hoạt động ngay lập tức:";
+    if (listEl) {
+      listEl.innerHTML = [
+        "<li>Đá văng toàn bộ phiên đang đăng nhập khác trên Web &amp; chặn nhân viên đăng nhập mới.</li>",
+        "<li>Chặn toàn bộ API trên Supabase &amp; cầu nối Google Apps Script (trả mã <code>SYSTEM_DISABLED</code>).</li>",
+        "<li>Khóa toàn bộ App PC tại kho (LAN Installer, Manager, Local Print Server).</li>",
+        "<li>Android Box Agent tự chuyển sang chế độ tạm ngưng (tự chạy lại ngay khi bạn bật hệ thống).</li>"
+      ].join("");
+    }
+    if (rowMsg) rowMsg.hidden = false;
+    if (btnConfirm) {
+      btnConfirm.className = "btn btn-danger";
+      btnConfirm.textContent = "🔌 Xác Nhận Ngắt Hệ Thống";
+      btnConfirm.disabled = false;
+    }
+  } else {
+    if (titleEl) titleEl.textContent = "Bật Lại Toàn Bộ Hệ Thống";
+    if (iconEl) iconEl.className = "modal-icon is-emerald";
+    if (impactBox) impactBox.className = "ks-impact-box is-success";
+    if (introEl) introEl.textContent = "Khi bấm xác nhận, toàn bộ hệ thống sẽ hoạt động trở lại bình thường:";
+    if (listEl) {
+      listEl.innerHTML = [
+        "<li>Mở lại cổng đăng nhập Web cho toàn bộ nhân viên và Service Token.</li>",
+        "<li>Mở lại API Supabase, Google Apps Script và các job đồng bộ Cron.</li>",
+        "<li>App PC tại kho tự mở khóa trong vài giây và cho phép cài LAN / in tem trở lại.</li>",
+        "<li>Android Box ngoài thực địa tự kết nối lại và tiếp tục đồng bộ / nhận OTA.</li>"
+      ].join("");
+    }
+    if (rowMsg) rowMsg.hidden = true;
+    if (btnConfirm) {
+      btnConfirm.className = "btn btn-success";
+      btnConfirm.textContent = "⚡ Xác Nhận Bật Lại Hệ Thống";
+      btnConfirm.disabled = false;
+    }
+  }
+
+  if (typeof dialog.showModal === "function") {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.setAttribute("open", "open");
+  }
+  if (targetEnabled && btnCancel) {
+    btnCancel.focus();
+  }
+}
+
+function closeKillSwitchDialog() {
+  const dialog = document.getElementById("dialogKillSwitch");
+  if (!dialog) return;
+  if (typeof dialog.close === "function" && dialog.open) {
+    dialog.close();
+  } else {
+    dialog.removeAttribute("open");
+  }
+}
+
+async function submitKillSwitchToggle(event) {
+  event.preventDefault();
+  if (!isSuperAdminUser()) {
+    showToast("⛔ Bạn không có quyền thực hiện thao tác này.", true);
+    return;
+  }
+  const sess = getStoredAuthSession();
+  if (!sess || !sess.token) {
+    handleLogout("🔒 Phiên đăng nhập đã hết hạn.");
+    return;
+  }
+
+  const targetEnabled = document.getElementById("hidKillSwitchTarget")?.value === "true";
+  const customMsg = (document.getElementById("txtKillSwitchMessage")?.value || "").trim() || DEFAULT_KILL_SWITCH_MSG;
+  const btnConfirm = document.getElementById("btnConfirmKillSwitch");
+  const feedbackEl = document.getElementById("killSwitchFeedback");
+
+  if (btnConfirm) btnConfirm.disabled = true;
+  if (feedbackEl) {
+    feedbackEl.hidden = true;
+    feedbackEl.textContent = "";
+  }
+
+  try {
+    const res = await apiSupabaseRpc(
+      {
+        action: "set_system_kill_switch",
+        auth_token: sess.token,
+        enabled: targetEnabled,
+        message: customMsg
+      },
+      { urlOverride: DEFAULT_SUPABASE_WEBHOOK, timeoutMs: 20000 }
+    );
+    if (!res || res.status !== "ok") {
+      const errText = (res && res.message) || "Không thể cập nhật trạng thái phích cắm hệ thống.";
+      if (feedbackEl) {
+        feedbackEl.textContent = `❌ ${errText}`;
+        feedbackEl.className = "modal-feedback is-error";
+        feedbackEl.hidden = false;
+      }
+      return;
+    }
+
+    if (res.kill_switch) {
+      updateKillSwitchState(res.kill_switch);
+    } else {
+      updateKillSwitchState({ enabled: targetEnabled, message: customMsg });
+    }
+
+    // Đồng bộ xóa cache cầu nối Google Apps Script ngay lập tức (không chặn UI nếu GAS chậm)
+    apiGasPost(
+      {
+        action: "set_system_kill_switch",
+        enabled: targetEnabled,
+        message: customMsg
+      },
+      { timeoutMs: 12000 }
+    ).catch(() => {});
+
+    closeKillSwitchDialog();
+    showToast(res.message || (targetEnabled ? "🔌 Đã ngắt toàn bộ hệ thống!" : "⚡ Đã bật lại toàn bộ hệ thống!"), targetEnabled);
+  } catch (err) {
+    if (feedbackEl) {
+      feedbackEl.textContent = `⚠️ Lỗi kết nối máy chủ: ${err.message}`;
+      feedbackEl.className = "modal-feedback is-error";
+      feedbackEl.hidden = false;
+    }
+  } finally {
+    if (btnConfirm) btnConfirm.disabled = false;
+  }
+}
 
 // ============================================================================
 // API CLIENT (CORS-SAFE FOR GOOGLE APPS SCRIPT + AUTO ADMIN TOKEN + TIMEOUT/RETRY)
@@ -1605,6 +1929,10 @@ async function apiGasGet(params, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
+  if (data && data.code === "SYSTEM_DISABLED") {
+    handleSystemDisabledResponse(data);
+    throw new Error(data.message || "SYSTEM_DISABLED");
+  }
   if (data && data.code === "UNAUTHORIZED") {
     handleLogout("🔒 Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
@@ -1642,6 +1970,10 @@ async function apiGasPost(payload, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
+  if (data && data.code === "SYSTEM_DISABLED") {
+    handleSystemDisabledResponse(data);
+    throw new Error(data.message || "SYSTEM_DISABLED");
+  }
   if (data && data.code === "UNAUTHORIZED") {
     handleLogout("🔒 Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
@@ -1675,7 +2007,11 @@ async function apiSupabaseRpc(bodyObj, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
-  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "login") {
+  if (data && data.code === "SYSTEM_DISABLED" && !options.skipAuthHandlers && bodyObj.action !== "login") {
+    handleSystemDisabledResponse(data);
+    throw new Error(data.message || "SYSTEM_DISABLED");
+  }
+  if (data && data.code === "UNAUTHORIZED" && !options.skipAuthHandlers && bodyObj.action !== "login") {
     handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
   }
@@ -1717,6 +2053,10 @@ async function apiGet(params, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
+  if (data && data.code === "SYSTEM_DISABLED") {
+    handleSystemDisabledResponse(data);
+    throw new Error(data.message || "SYSTEM_DISABLED");
+  }
   if (data && data.code === "UNAUTHORIZED") {
     handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
@@ -1759,7 +2099,11 @@ async function apiPost(payload, options = {}) {
   }
   const rawText = await resp.text();
   const data = parseApiJsonResponse(rawText, resp.status);
-  if (data && data.code === "UNAUTHORIZED" && bodyObj.action !== "login") {
+  if (data && data.code === "SYSTEM_DISABLED" && !options.skipAuthHandlers && bodyObj.action !== "login") {
+    handleSystemDisabledResponse(data);
+    throw new Error(data.message || "SYSTEM_DISABLED");
+  }
+  if (data && data.code === "UNAUTHORIZED" && !options.skipAuthHandlers && bodyObj.action !== "login") {
     handleLogout("🔒 Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
     throw new Error(data.message || "UNAUTHORIZED");
   }

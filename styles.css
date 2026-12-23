@@ -3485,3 +3485,212 @@ table.data-table input[type="checkbox"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   MASTER KILL SWITCH (PHÍCH CẮM HỆ THỐNG) & NATIVE <DIALOG>
+   ========================================================================== */
+.login-live-pill.is-killed {
+  background: var(--accent-red-dim);
+  color: var(--accent-red-text);
+  border-color: color-mix(in srgb, var(--accent-red) 35%, transparent);
+}
+
+.login-live-pill.is-killed .pulse-dot {
+  background: var(--accent-red);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-red) 55%, transparent);
+}
+
+.login-system-disabled-banner {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-red-dim);
+  border: 1px solid color-mix(in srgb, var(--accent-red) 40%, transparent);
+  color: var(--accent-red-text);
+}
+
+.login-system-disabled-banner[hidden] {
+  display: none;
+}
+
+.ks-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.ks-banner-msg {
+  margin: 0 0 6px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.ks-banner-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.btn-killswitch {
+  background: var(--accent-red-dim);
+  color: var(--accent-red-text);
+  border: 1px solid color-mix(in srgb, var(--accent-red) 42%, transparent);
+  font-weight: 600;
+}
+
+.btn-killswitch:hover:not(:disabled) {
+  background: var(--accent-red);
+  color: #ffffff;
+  border-color: var(--accent-red);
+}
+
+.btn-killswitch.is-system-off {
+  background: var(--accent-red);
+  color: #ffffff;
+  border-color: var(--accent-red);
+  box-shadow: 0 0 0 3px var(--accent-red-dim);
+}
+
+.btn-killswitch.is-system-off:hover:not(:disabled) {
+  background: var(--accent-green);
+  border-color: var(--accent-green);
+  box-shadow: 0 0 0 3px var(--accent-green-dim);
+}
+
+.btn-killswitch-restore {
+  background: #ffffff;
+  color: #b91c1c;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.btn-killswitch-restore:hover:not(:disabled) {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.system-killed-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin: 14px 24px 0;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 24px rgba(220, 38, 38, 0.25);
+}
+
+.system-killed-banner[hidden] {
+  display: none;
+}
+
+.system-killed-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.system-killed-pulse {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fecaca;
+  box-shadow: 0 0 0 4px rgba(254, 202, 202, 0.35);
+  flex-shrink: 0;
+}
+
+.system-killed-title {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.system-killed-desc {
+  font-size: 12.5px;
+  opacity: 0.94;
+  margin-top: 2px;
+}
+
+.ks-panel-card.is-killed {
+  border-color: color-mix(in srgb, var(--accent-red) 55%, transparent);
+  background: color-mix(in srgb, var(--accent-red-dim) 45%, var(--bg-surface));
+}
+
+/* Native <dialog> — Modern Web Guidance */
+dialog.sgl-native-dialog {
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal);
+  width: min(520px, calc(100vw - 28px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  margin: auto;
+}
+
+dialog.sgl-native-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.sgl-native-dialog::backdrop {
+  background: var(--modal-backdrop-bg);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.sgl-dialog-inner {
+  padding: 20px 22px;
+}
+
+.modal-icon.is-red {
+  background: var(--accent-red-dim);
+  color: var(--accent-red-text);
+}
+
+.ks-impact-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ks-impact-box.is-danger {
+  background: var(--accent-red-dim);
+  border: 1px solid color-mix(in srgb, var(--accent-red) 35%, transparent);
+  color: var(--text-primary);
+}
+
+.ks-impact-box.is-success {
+  background: var(--accent-green-dim);
+  border: 1px solid color-mix(in srgb, var(--accent-green) 35%, transparent);
+  color: var(--text-primary);
+}
+
+.ks-impact-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 768px) {
+  .system-killed-banner {
+    margin: 12px 14px 0;
+  }
+}
