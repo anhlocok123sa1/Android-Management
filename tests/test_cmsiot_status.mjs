@@ -685,7 +685,7 @@ async function testTemporarilyDisabledGuard() {
     assert.ok(html.includes('id="cmsIotPausedNotice"'), "index.html must include #cmsIotPausedNotice");
     assert.match(html, /id="btnCheckSelectedIot"[^>]*\bhidden\b[^>]*\bdisabled\b/);
     assert.match(html, /id="btnAddLookupCms"[^>]*\bhidden\b[^>]*\bdisabled\b/);
-    assert.ok(html.includes("app.js?v=20261223a"), "index.html must bump app.js cache-buster to 20261223a");
+    assert.match(html, /app\.js\?v=20261223[a-z]/, "index.html must bump app.js cache-buster to >= 20261223a");
   }
 
   console.log("✅ Temporarily disabled CMS IoT kill-switch tests passed");

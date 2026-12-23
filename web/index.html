@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261216c" />
+  <link rel="stylesheet" href="styles.css?v=20261223b" />
 </head>
 <body>
 
@@ -46,9 +46,9 @@
         </div>
 
         <div class="login-hero-center">
-          <div class="login-live-pill">
+          <div class="login-live-pill" id="loginLivePill">
             <span class="pulse-dot"></span>
-            <span>Supabase PostgreSQL Cloud • Hoạt động 24/7</span>
+            <span id="loginLiveText">Supabase PostgreSQL Cloud • Hoạt động 24/7</span>
           </div>
 
           <h1 class="login-hero-heading">
@@ -147,6 +147,18 @@
             </div>
             <h2 class="login-title">Đăng nhập hệ thống</h2>
             <p class="login-subtitle">Nhập tài khoản được cấp để truy cập hệ thống quản trị thiết bị truyền thanh SGL</p>
+          </div>
+
+          <div id="loginSystemDisabledBanner" class="login-system-disabled-banner" role="alert" hidden>
+            <div class="ks-banner-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M18.36 6.64a9 9 0 1 1-12.73 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                <line x1="12" y1="2" x2="12" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <span>Hệ thống đang tạm ngưng hoạt động</span>
+            </div>
+            <p id="lblLoginKillSwitchMsg" class="ks-banner-msg">Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.</p>
+            <div id="lblLoginKillSwitchMeta" class="ks-banner-meta">Chỉ Quản trị tối cao (super_admin) mới có thể đăng nhập để bật lại hệ thống.</div>
           </div>
 
           <form id="loginForm" onsubmit="handleLoginSubmit(event)" autocomplete="on">
@@ -430,6 +442,14 @@
           <span>Chế độ sáng</span>
         </button>
 
+        <button type="button" id="btnSystemKillSwitch" class="btn btn-killswitch btn-sm" onclick="openKillSwitchDialog()" hidden title="Phích cắm hệ thống: Ngắt hoặc bật lại toàn bộ Web, API, App PC và Android Box">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <line x1="12" y1="2" x2="12" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+          <span id="lblBtnSystemKillSwitch">Ngắt hệ thống</span>
+        </button>
+
         <button type="button" class="btn btn-primary btn-sm" data-perm="devices.edit" onclick="openAddDeviceModal()">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
@@ -439,6 +459,25 @@
         </button>
       </div>
     </header>
+
+    <!-- EMERGENCY BANNER WHEN MASTER KILL SWITCH IS ACTIVE (SUPER_ADMIN VIEW) -->
+    <div id="systemKilledBanner" class="system-killed-banner" role="alert" hidden>
+      <div class="system-killed-banner-left">
+        <span class="system-killed-pulse" aria-hidden="true"></span>
+        <div>
+          <div class="system-killed-title">HỆ THỐNG ĐANG BỊ NGẮT PHÍCH CẮM (TOÀN BỘ ĐANG TẮT)</div>
+          <div id="lblWorkspaceKillSwitchMsg" class="system-killed-desc">
+            Web nhân viên, Backend API, App PC kho và Android Box đều đang bị khóa.
+          </div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-killswitch-restore btn-sm" onclick="openKillSwitchDialog(false)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+        <span>Bật lại toàn bộ hệ thống</span>
+      </button>
+    </div>
 
     <div class="workspace-body">
 
@@ -1212,6 +1251,7 @@
                 <option value="create_api_token">create_api_token (Tạo Service Token)</option>
                 <option value="revoke_api_token">revoke_api_token (Thu hồi Service Token)</option>
                 <option value="set_legacy_auth_disabled">set_legacy_auth_disabled (Khóa/Mở Legacy Auth)</option>
+                <option value="set_system_kill_switch">set_system_kill_switch (Phích cắm hệ thống)</option>
                 <option value="login_rate_limited">login_rate_limited (Khóa do sai MK)</option>
               </select>
             </div>
@@ -1243,6 +1283,29 @@
 
         <!-- Subtab 4: Service Token & Chính sách Legacy Auth -->
         <div id="usersPanelTokens" hidden>
+          <div id="cardSystemKillSwitch" class="panel-card ks-panel-card" style="margin-bottom:16px;" hidden>
+            <div class="panel-header">
+              <div class="panel-title">Phích Cắm Hệ Thống (Master Kill Switch)</div>
+              <span id="lblKillSwitchCardBadge" class="badge badge-online">ĐANG HOẠT ĐỘNG</span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between;">
+              <div style="flex:1; min-width:240px; font-size:13px; color:var(--text-secondary);">
+                <div id="lblKillSwitchCardMsg" style="margin-bottom:4px; color:var(--text-primary); font-weight:500;">
+                  Toàn bộ Web, API, App PC kho và Android Box đang hoạt động bình thường.
+                </div>
+                <div id="lblKillSwitchCardMeta" style="font-size:12px;">
+                  Chưa có thao tác ngắt hệ thống nào.
+                </div>
+              </div>
+              <button type="button" id="btnCardKillSwitchToggle" class="btn btn-killswitch btn-sm" onclick="openKillSwitchDialog()">
+                Ngắt toàn bộ hệ thống
+              </button>
+            </div>
+            <p style="margin:10px 0 0; font-size:12px; color:var(--text-secondary);">
+              Chỉ tài khoản <code>super_admin</code> (hoặc file <code>PHICH_CAM_HE_THONG.bat</code> trên PC dùng token <code>full_service</code>) mới có thể ngắt/bật lại hệ thống. Khi ngắt: mọi phiên khác bị đăng xuất ngay, App PC khóa fail-closed và Android Box tạm ngưng cho đến khi bật lại.
+            </p>
+          </div>
+
           <div class="panel-card" style="margin-bottom:16px;">
             <div class="panel-header">
               <div class="panel-title">Trạng thái Legacy Auth &amp; Chuyển đổi An toàn</div>
@@ -1839,6 +1902,62 @@
   </div>
 
   <!-- ===================================================================== -->
+  <!-- NATIVE DIALOG: PHÍCH CẮM HỆ THỐNG (MASTER KILL SWITCH)                -->
+  <!-- ===================================================================== -->
+  <dialog id="dialogKillSwitch" class="sgl-native-dialog" aria-labelledby="dialogKillSwitchTitle">
+    <div class="sgl-dialog-inner">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span id="iconDialogKillSwitch" class="modal-icon is-red" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              <line x1="12" y1="2" x2="12" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <h1 class="modal-title" id="dialogKillSwitchTitle">Ngắt Phích Cắm Toàn Bộ Hệ Thống</h1>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeKillSwitchDialog()" aria-label="Đóng hộp thoại">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <form id="formKillSwitch" onsubmit="submitKillSwitchToggle(event)">
+        <input type="hidden" id="hidKillSwitchTarget" value="true" />
+        <div id="boxKillSwitchImpact" class="ks-impact-box is-danger">
+          <p id="lblKillSwitchImpactIntro" style="margin:0 0 8px; font-weight:600;">
+            Khi bấm xác nhận, toàn bộ hệ thống sẽ ngừng hoạt động ngay lập tức:
+          </p>
+          <ul id="listKillSwitchImpact" class="ks-impact-list">
+            <li>Đá văng toàn bộ phiên đang đăng nhập khác trên Web &amp; chặn nhân viên đăng nhập mới.</li>
+            <li>Chặn toàn bộ API trên Supabase &amp; cầu nối Google Apps Script (trả mã <code>SYSTEM_DISABLED</code>).</li>
+            <li>Khóa toàn bộ App PC tại kho (LAN Installer, Manager, Local Print Server).</li>
+            <li>Android Box Agent tự chuyển sang chế độ tạm ngưng (không chạy OTA, tự chạy lại khi bạn bật hệ thống).</li>
+          </ul>
+        </div>
+
+        <div class="form-row" id="rowKillSwitchMessage">
+          <label for="txtKillSwitchMessage">Thông báo hiển thị cho người dùng &amp; ứng dụng</label>
+          <input
+            type="text"
+            id="txtKillSwitchMessage"
+            class="input-control"
+            maxlength="240"
+            placeholder="VD: Hệ thống đang tạm ngưng hoạt động để bảo trì..."
+            autocomplete="off"
+          />
+        </div>
+
+        <div id="killSwitchFeedback" class="modal-feedback" role="status" aria-live="polite" hidden></div>
+
+        <div class="modal-footer">
+          <button type="button" id="btnCancelKillSwitch" class="btn btn-outline" onclick="closeKillSwitchDialog()" autofocus>Hủy bỏ</button>
+          <button type="submit" id="btnConfirmKillSwitch" class="btn btn-danger">Ngắt Toàn Bộ Hệ Thống</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- ===================================================================== -->
   <!-- MODAL 9: HOST MÁY IN XƯỞNG (BLUETOOTH TRỰC TIẾP & CLOUD)             -->
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="modalPrinterHost" role="dialog" aria-modal="true" aria-labelledby="modalPrinterHostTitle">
@@ -1974,6 +2093,6 @@
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="d11_printer.js?v=20261216c"></script>
-  <script src="app.js?v=20261223a"></script>
+  <script src="app.js?v=20261223b"></script>
 </body>
 </html>

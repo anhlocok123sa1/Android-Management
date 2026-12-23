@@ -13,6 +13,7 @@ from tkinter import ttk
 from sgl_manager.config import (
     BG_MAIN, BG_PANEL, BG_TABLE, FG_MATRIX, FG_CYAN, FG_TEXT, BORDER_NEON
 )
+from sgl_manager.kill_switch import TkSystemLockGuard
 from sgl_manager.webhook import WebhookClient
 from sgl_manager.ui_stage1 import Stage1Frame
 from sgl_manager.ui_dashboard import DashboardFrame
@@ -31,6 +32,18 @@ class RadioManagerApp:
 
         self.setup_theme()
         self.setup_tabs()
+        self.kill_switch_guard = TkSystemLockGuard(self.root)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self):
+        try:
+            self.kill_switch_guard.stop()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     def setup_theme(self):
         style = ttk.Style()

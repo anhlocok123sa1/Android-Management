@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from sgl_manager.config import DEFAULT_ANYDESK_PASS, WEBHOOK_URL, open_anydesk_session
+from sgl_manager.kill_switch import KillSwitchGuard, KillSwitchStatus
 from sgl_manager.printer_engine import print_anydesk_only_label, print_box_label
 from sgl_manager.token_store import load_token_dict, save_token_dict
 from sgl_manager.webhook import WebhookClient
@@ -34,6 +35,12 @@ TUNNEL_CLOUD_SYNCED = False
 MAX_REQUEST_BODY_BYTES = 65536
 _STATE_LOCK = threading.Lock()
 _REMOTE_AUTH_CACHE = {}
+_KILL_SWITCH_GUARD = KillSwitchGuard(allowed_ttl_sec=10.0, blocked_ttl_sec=4.0)
+
+
+def check_kill_switch_allowed(force: bool = False) -> KillSwitchStatus:
+    """Kiểm tra Phích cắm hệ thống (Fail-Closed: khóa nếu hệ thống TẮT hoặc mất kết nối Cloud)."""
+    return _KILL_SWITCH_GUARD.check(force=force)
 _PROXY_HEADER_NAMES = (
     "CF-Connecting-IP",
     "Cf-Ray",
@@ -240,6 +247,10 @@ def run_supabase_print_queue_once(host_id: str, host_name: str) -> tuple:
     Thực hiện 1 nhịp heartbeat + nhận & in tối đa 1 tem từ hàng đợi Supabase print_jobs (transport='local').
     Trả về (ok: bool, state_str: str, next_delay_sec: float).
     """
+    ks = check_kill_switch_allowed()
+    if not ks.allowed:
+        return False, ks.code, 10.0
+
     tokens = load_local_admin_tokens()
     auth_token = str(tokens.get("auth_token", "") or "").strip()
     legacy_token = "" if auth_token.startswith("sgl_svc_") else str(tokens.get("legacy_token", "") or "").strip()
@@ -336,6 +347,10 @@ def start_supabase_print_queue_worker():
 def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
     """Tự động đẩy link Cloudflare Tunnel mới lên Google Apps Script (sgl_printer_config) để GitHub Pages tự nhận."""
     global TUNNEL_CLOUD_SYNCED
+    ks = check_kill_switch_allowed()
+    if not ks.allowed:
+        return False, ks.message
+
     clean_url = str(tunnel_url or "").strip().rstrip("/")
     if not clean_url.startswith("http"):
         return False, "Link Tunnel không hợp lệ"
@@ -470,6 +485,13 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             if not self._is_direct_localhost_request():
                 self._send_json_resp({"status": "error", "message": "Chỉ cho phép truy cập nội bộ"}, status_code=403)
                 return
+            ks = check_kill_switch_allowed()
+            if not ks.allowed:
+                self._send_json_resp(
+                    {"status": "error", "code": ks.code, "system_enabled": False, "message": ks.message},
+                    status_code=503,
+                )
+                return
             with _STATE_LOCK:
                 tunnel_url = ACTIVE_TUNNEL_URL
                 cloud_synced = TUNNEL_CLOUD_SYNCED
@@ -501,6 +523,13 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             data, err_code, err_msg = self._read_json_body()
             if data is None:
                 self._send_json_resp({"status": "error", "message": err_msg}, status_code=err_code)
+                return
+            ks = check_kill_switch_allowed()
+            if not ks.allowed:
+                self._send_json_resp(
+                    {"status": "error", "code": ks.code, "system_enabled": False, "message": ks.message},
+                    status_code=503,
+                )
                 return
             try:
                 ok = save_local_admin_tokens(
@@ -541,6 +570,13 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             if data is None:
                 self._send_json_resp({"status": "error", "message": err_msg}, status_code=err_code)
                 return
+            ks = check_kill_switch_allowed()
+            if not ks.allowed:
+                self._send_json_resp(
+                    {"status": "error", "code": ks.code, "system_enabled": False, "message": ks.message},
+                    status_code=503,
+                )
+                return
             try:
                 ad_id = data.get("anydesk_id", "")
                 password = (data.get("password") or "").strip() or DEFAULT_ANYDESK_PASS
@@ -565,6 +601,13 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 if not ok_auth:
                     self._send_json_resp({"status": "error", "message": auth_msg}, status_code=401)
                     return
+            ks = check_kill_switch_allowed()
+            if not ks.allowed:
+                self._send_json_resp(
+                    {"status": "error", "code": ks.code, "system_enabled": False, "message": ks.message},
+                    status_code=503,
+                )
+                return
             try:
                 ad_id = str(data.get("anydesk_id", "")).strip()
                 iot_id = str(data.get("iot_id", "")).strip()

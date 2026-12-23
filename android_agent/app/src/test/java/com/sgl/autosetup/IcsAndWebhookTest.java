@@ -396,6 +396,72 @@ public class IcsAndWebhookTest {
         }
     }
 
+    @Test
+    public void webhookClient_handlesSystemDisabledKillSwitchAndStatusProbe() throws Exception {
+        AtomicInteger hits = new AtomicInteger(0);
+        ServerSocket server = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
+        int port = server.getLocalPort();
+
+        Thread serverThread = new Thread(() -> {
+            while (!server.isClosed()) {
+                try (Socket socket = server.accept()) {
+                    readHttpRequestHeadersAndBody(socket.getInputStream());
+                    int n = hits.incrementAndGet();
+                    String json;
+                    if (n == 1) {
+                        json = "{\"status\":\"ok\",\"system_enabled\":false,\"kill_switch\":{\"enabled\":true,\"message\":\"Ngắt bảo trì\"}}";
+                    } else if (n == 2) {
+                        json = "{\"status\":\"error\",\"code\":\"SYSTEM_DISABLED\",\"system_enabled\":false,\"pending_task\":null,\"message\":\"Ngắt bảo trì\"}";
+                    } else if (n == 3) {
+                        json = "{\"status\":\"error\",\"code\":\"SYSTEM_DISABLED\",\"message\":\"Ngắt bảo trì\"}";
+                    } else {
+                        json = "{\"status\":\"ok\",\"system_enabled\":true,\"kill_switch\":{\"enabled\":false,\"message\":\"\"}}";
+                    }
+                    byte[] body = json.getBytes(StandardCharsets.UTF_8);
+                    String headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: "
+                            + body.length + "\r\nConnection: close\r\n\r\n";
+                    OutputStream os = socket.getOutputStream();
+                    os.write(headers.getBytes(StandardCharsets.UTF_8));
+                    os.write(body);
+                    os.flush();
+                } catch (Exception ignored) {}
+            }
+        });
+        serverThread.setDaemon(true);
+        serverThread.start();
+
+        try {
+            WebhookClient client = new WebhookClient("http://127.0.0.1:" + port + "/rest/v1/rpc/sgl_webhook", 10L);
+
+            WebhookClient.SystemStatusResult stOff = client.checkSystemStatus();
+            assertTrue(stOff.reachable);
+            assertTrue(stOff.killSwitchEnabled);
+            assertFalse(stOff.systemEnabled);
+            assertEquals("Ngắt bảo trì", stOff.message);
+
+            WebhookClient.HeartbeatResult hb = client.heartbeatDetailed(
+                    "900EB3D52A16", "1383002824", 1024, 4096, "idle", "1.0", "192.168.1.50", "Radio 3.6", ""
+            );
+            assertTrue(hb.networkOk);
+            assertTrue(hb.systemDisabled);
+            assertNull(hb.pendingTaskJson);
+
+            WebhookClient.SyncBoxResult sync = client.syncOldBoxByAnydesk(
+                    "900EB3D52A16", "1383002824", "Radio 3.6", "", "1.0", 4096, 1024, "192.168.1.50"
+            );
+            assertFalse(sync.success);
+            assertTrue(sync.systemDisabled);
+            assertEquals(3, hits.get()); // Must NOT retry on SYSTEM_DISABLED
+
+            WebhookClient.SystemStatusResult stOn = client.checkSystemStatus();
+            assertTrue(stOn.reachable);
+            assertFalse(stOn.killSwitchEnabled);
+            assertTrue(stOn.systemEnabled);
+        } finally {
+            server.close();
+        }
+    }
+
     private static String readHttpRequestHeadersAndBody(InputStream is) throws Exception {
         ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
         int b;

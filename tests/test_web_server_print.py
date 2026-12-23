@@ -8,6 +8,8 @@ import threading
 import socketserver
 import time
 
+import web_server
+from sgl_manager.kill_switch import KillSwitchStatus
 from web_server import (
     SGLWebHandler,
     _REMOTE_AUTH_CACHE,
@@ -16,12 +18,21 @@ from web_server import (
 )
 
 ALLOWED_ORIGIN = "https://anhlocok123sa1.github.io"
+_MOCK_SYSTEM_OK = KillSwitchStatus(
+    allowed=True,
+    kill_switch_enabled=False,
+    reachable=True,
+    code="OK",
+    message="OK",
+)
 
 
 class TestWebServerPrintEndpoint(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ["SGL_MOCK_PRINT"] = "1"
+        cls._ks_patch = patch.object(web_server, "check_kill_switch_allowed", return_value=_MOCK_SYSTEM_OK)
+        cls._ks_patch.start()
         cls.port = 18081
         socketserver.TCPServer.allow_reuse_address = True
         cls.httpd = socketserver.TCPServer(("127.0.0.1", cls.port), SGLWebHandler)
@@ -34,6 +45,7 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         os.environ.pop("SGL_MOCK_PRINT", None)
         cls.httpd.shutdown()
         cls.httpd.server_close()
+        cls._ks_patch.stop()
 
     def test_options_cors_preflight(self):
         req = urllib.request.Request(

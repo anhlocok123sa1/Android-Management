@@ -1068,6 +1068,49 @@ RETURNS JSONB LANGUAGE SQL STABLE SECURITY DEFINER SET search_path = public AS $
     AND h.last_seen_at >= now() - interval '75 seconds';
 $$;
 
+CREATE OR REPLACE FUNCTION public.sgl_get_kill_switch_state()
+RETURNS JSONB LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_rec RECORD;
+  v_enabled BOOLEAN := FALSE;
+  v_msg TEXT := '';
+  v_by TEXT := '';
+  v_at TEXT := '';
+BEGIN
+  FOR v_rec IN
+    SELECT key, value
+    FROM public.app_settings
+    WHERE key IN (
+      'SYSTEM_KILL_SWITCH_ENABLED',
+      'SYSTEM_KILL_SWITCH_MESSAGE',
+      'SYSTEM_KILL_SWITCH_UPDATED_BY',
+      'SYSTEM_KILL_SWITCH_UPDATED_AT'
+    )
+  LOOP
+    IF v_rec.key = 'SYSTEM_KILL_SWITCH_ENABLED' THEN
+      v_enabled := lower(trim(coalesce(v_rec.value, ''))) IN ('true', '1', 'yes', 'on');
+    ELSIF v_rec.key = 'SYSTEM_KILL_SWITCH_MESSAGE' THEN
+      v_msg := trim(coalesce(v_rec.value, ''));
+    ELSIF v_rec.key = 'SYSTEM_KILL_SWITCH_UPDATED_BY' THEN
+      v_by := trim(coalesce(v_rec.value, ''));
+    ELSIF v_rec.key = 'SYSTEM_KILL_SWITCH_UPDATED_AT' THEN
+      v_at := trim(coalesce(v_rec.value, ''));
+    END IF;
+  END LOOP;
+
+  IF v_msg = '' THEN
+    v_msg := 'Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'enabled', v_enabled,
+    'message', v_msg,
+    'updated_by', v_by,
+    'updated_at', v_at
+  );
+END;
+$$;
+
 -- 6. ENTRY POINT CHÍNH: POST /rest/v1/rpc/sgl_webhook (TƯƠNG THÍCH 100% VỚI WEB, RBAC & ANDROID AGENT)
 CREATE OR REPLACE FUNCTION public.sgl_webhook(payload JSONB DEFAULT '{}'::JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
@@ -1173,14 +1216,35 @@ DECLARE
   v_cron_cnt INTEGER := 0;
   v_print_cnt INTEGER := 0;
   v_svc_row public.api_tokens%ROWTYPE;
+  v_ks JSONB := public.sgl_get_kill_switch_state();
+  v_ks_enabled BOOLEAN := coalesce((v_ks->>'enabled')::BOOLEAN, FALSE);
+  v_ks_msg TEXT := coalesce(nullif(trim(v_ks->>'message'), ''), 'Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.');
+  v_is_ks_operator BOOLEAN := FALSE;
+  v_ks_new BOOLEAN := FALSE;
+  v_ks_raw TEXT := '';
+  v_ks_new_msg TEXT := '';
 BEGIN
   IF v_action = '' THEN
     RETURN jsonb_build_object(
       'status', 'ok',
-      'version', '5.0.0-rbac',
+      'version', '5.1.0-killswitch',
       'backend', 'supabase',
-      'message', 'SGL Smart Broadcast Supabase API is online',
+      'system_enabled', NOT v_ks_enabled,
+      'kill_switch', v_ks,
+      'message', CASE WHEN v_ks_enabled THEN v_ks_msg ELSE 'SGL Smart Broadcast Supabase API is online' END,
       'timestamp', v_now_iso
+    );
+  END IF;
+
+  -- PUBLIC LIGHTWEIGHT PROBE: TRANG THAI PHICH CAM HE THONG (CHO WEB LOGIN, APP PC FAIL-CLOSED & ANDROID AGENT)
+  IF v_action = 'get_system_status' THEN
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'system_enabled', NOT v_ks_enabled,
+      'kill_switch', v_ks,
+      'version', '5.1.0-killswitch',
+      'backend', 'supabase',
+      'server_time', v_now_iso
     );
   END IF;
 
@@ -1267,6 +1331,16 @@ BEGIN
       RETURN jsonb_build_object('status', 'error', 'code', 'ACCOUNT_DISABLED', 'message', 'Tài khoản đã bị khóa. Vui lòng liên hệ Quản trị viên.');
     END IF;
 
+    IF v_ks_enabled AND v_u.role <> 'super_admin' THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'code', 'SYSTEM_DISABLED',
+        'system_enabled', FALSE,
+        'kill_switch', v_ks,
+        'message', v_ks_msg
+      );
+    END IF;
+
     DELETE FROM public.login_rate_limits WHERE rate_key = v_rate_key;
 
     v_raw_tok := 'sgl_sess_' || encode(extensions.gen_random_bytes(32), 'hex');
@@ -1303,6 +1377,8 @@ BEGIN
       'session_token', v_raw_tok,
       'expires_at', to_char(v_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
       'default_ad_pass', coalesce(v_ad_pass, ''),
+      'system_enabled', NOT v_ks_enabled,
+      'kill_switch', v_ks,
       'user', jsonb_build_object(
         'id', v_u.id,
         'username', v_u.username,
@@ -1322,6 +1398,18 @@ BEGIN
       'status', 'error',
       'code', 'DEPRECATED',
       'message', 'Cơ chế bind_v2_auth cũ đã bị vô hiệu hóa vì lý do bảo mật. Vui lòng tạo Service Token (sgl_svc_...) trong mục Quản lý Tài khoản.'
+    );
+  END IF;
+
+  -- CHAN TOAN BO TIN HIEU / TAC VU TU ANDROID BOX KHI PHICH CAM HE THONG DANG TAT
+  IF v_ks_enabled AND v_action IN ('heartbeat', 'batch_heartbeat', 'claim_task', 'complete_task') THEN
+    RETURN jsonb_build_object(
+      'status', 'error',
+      'code', 'SYSTEM_DISABLED',
+      'system_enabled', FALSE,
+      'pending_task', NULL,
+      'kill_switch', v_ks,
+      'message', v_ks_msg
     );
   END IF;
 
@@ -1481,6 +1569,10 @@ BEGIN
   v_actor_user := coalesce(v_actor->>'username', '');
   v_allowed_projs := coalesce(v_actor->'allowed_projects', '[]'::JSONB);
   v_has_proj_filter := (jsonb_typeof(v_allowed_projs) = 'array' AND jsonb_array_length(v_allowed_projs) > 0);
+  v_is_ks_operator := v_is_authed AND (
+    coalesce(v_actor->>'role', '') = 'super_admin'
+    OR (coalesce(v_actor->>'role', '') = 'service' AND coalesce(v_actor->>'service_scope', '') = 'full_service')
+  );
 
   -- LOGOUT
   IF v_action = 'logout' THEN
@@ -1492,6 +1584,17 @@ BEGIN
       PERFORM public.sgl_write_audit(v_actor, 'logout', v_actor_user, '{}'::JSONB);
     END IF;
     RETURN jsonb_build_object('status', 'ok', 'logged_out', true);
+  END IF;
+
+  -- KHI PHICH CAM HE THONG DANG TAT: CHI CHO PHEP SUPER_ADMIN HOAC FULL_SERVICE TOKEN THAO TAC
+  IF v_ks_enabled AND NOT v_is_ks_operator THEN
+    RETURN jsonb_build_object(
+      'status', 'error',
+      'code', 'SYSTEM_DISABLED',
+      'system_enabled', FALSE,
+      'kill_switch', v_ks,
+      'message', v_ks_msg
+    );
   END IF;
 
   -- REGISTER DEVICE (HO TRO CA ANDROID BOX AGENT LAN USER WEB CO QUYEN devices.edit)
@@ -1593,14 +1696,17 @@ BEGIN
     RETURN jsonb_build_object(
       'status', 'ok',
       'authenticated', TRUE,
-      'version', '5.0.0-rbac',
+      'version', '5.1.0-killswitch',
       'backend', 'supabase',
       'default_ad_pass', coalesce(v_ad_pass, ''),
+      'system_enabled', NOT v_ks_enabled,
+      'kill_switch', v_ks,
       'user', jsonb_build_object(
         'id', (v_actor->>'user_id')::BIGINT,
         'username', v_actor->>'username',
         'full_name', v_actor->>'full_name',
         'role', v_actor->>'role',
+        'service_scope', coalesce(v_actor->>'service_scope', ''),
         'permissions', v_actor->'permissions',
         'extra_permissions', v_actor->'extra_permissions',
         'revoked_permissions', v_actor->'revoked_permissions',
@@ -1673,6 +1779,69 @@ BEGIN
       PERFORM public.sgl_write_audit(v_actor, 'save_system_settings', 'DEFAULT_ANYDESK_PASS', jsonb_build_object('updated', true));
     END IF;
     RETURN jsonb_build_object('status', 'ok', 'message', 'Đã lưu cấu hình hệ thống lên Supabase.');
+  END IF;
+
+  -- PHICH CAM HE THONG (MASTER KILL SWITCH — CHI SUPER_ADMIN HOAC FULL_SERVICE TOKEN)
+  IF v_action = 'set_system_kill_switch' THEN
+    IF NOT v_is_ks_operator THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'code', 'FORBIDDEN',
+        'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép bật/tắt phích cắm hệ thống.'
+      );
+    END IF;
+
+    v_ks_raw := lower(trim(coalesce(payload->>'enabled', '')));
+    IF v_ks_raw IN ('true', '1', 'yes', 'on') THEN
+      v_ks_new := TRUE;
+    ELSIF v_ks_raw IN ('false', '0', 'no', 'off') THEN
+      v_ks_new := FALSE;
+    ELSE
+      RETURN jsonb_build_object('status', 'error', 'message', 'Tham số enabled không hợp lệ (true/false).');
+    END IF;
+
+    v_ks_new_msg := left(trim(coalesce(payload->>'message', '')), 300);
+    IF v_ks_new_msg = '' THEN
+      v_ks_new_msg := v_ks_msg;
+    END IF;
+
+    INSERT INTO public.app_settings(key, value, updated_at)
+    VALUES
+      ('SYSTEM_KILL_SWITCH_ENABLED', CASE WHEN v_ks_new THEN 'true' ELSE 'false' END, now()),
+      ('SYSTEM_KILL_SWITCH_MESSAGE', v_ks_new_msg, now()),
+      ('SYSTEM_KILL_SWITCH_UPDATED_BY', v_actor_user, now()),
+      ('SYSTEM_KILL_SWITCH_UPDATED_AT', v_now_iso, now())
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+
+    v_cnt := 0;
+    IF v_ks_new THEN
+      v_raw_tok := coalesce(nullif(trim(coalesce(payload->>'session_token', '')), ''), trim(coalesce(payload->>'auth_token', '')));
+      v_sess_hash := CASE WHEN v_raw_tok LIKE 'sgl_sess_%' THEN public.sgl_sha256_hex(v_raw_tok || ':SGL_SESSION_PEPPER_2026') ELSE '' END;
+      DELETE FROM public.app_sessions
+      WHERE v_sess_hash = '' OR token_hash <> v_sess_hash;
+      GET DIAGNOSTICS v_cnt = ROW_COUNT;
+
+      UPDATE public.print_hosts SET is_active = FALSE WHERE is_active = TRUE;
+    END IF;
+
+    v_ks := public.sgl_get_kill_switch_state();
+    PERFORM public.sgl_write_audit(
+      v_actor,
+      'set_system_kill_switch',
+      'system',
+      jsonb_build_object('enabled', v_ks_new, 'message', v_ks_new_msg, 'kicked_sessions', v_cnt)
+    );
+
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'system_enabled', NOT v_ks_new,
+      'kill_switch', v_ks,
+      'kicked_sessions', v_cnt,
+      'message', CASE
+        WHEN v_ks_new THEN '🔌 Đã NGẮT PHÍCH CẮM toàn bộ hệ thống (đã đăng xuất ' || v_cnt || ' phiên đang hoạt động).'
+        ELSE '⚡ Đã BẬT LẠI toàn bộ hệ thống hoạt động bình thường.'
+      END
+    );
   END IF;
 
   -- USER & PERMISSION MANAGEMENT (YEU CAU users.manage)
@@ -3252,6 +3421,7 @@ REVOKE ALL ON FUNCTION public.sgl_record_qa_event(TEXT, TEXT, TEXT, TEXT, TEXT, 
 REVOKE ALL ON FUNCTION public.sgl_upsert_device(TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_cleanup_stale_print_jobs() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_get_online_print_hosts() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_get_kill_switch_state() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_check_login_rate_limit(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_record_login_failure(TEXT, BOOLEAN) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_service_scope_permissions(TEXT) FROM PUBLIC, anon, authenticated;

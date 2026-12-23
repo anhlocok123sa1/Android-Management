@@ -163,10 +163,19 @@ def main() -> int:
     print(f"=== SGL CRON SYNC START (mode={args.mode}) ===")
 
     # 1. Supabase Keep-Alive & Auth Check
-    sb_res = call_with_retry(
-        lambda: post_supabase_rpc(supabase_url, supabase_key, {"action": "verify_auth", **auth_fields}),
-        "Supabase verify_auth (Keep-Alive)",
-    )
+    try:
+        sb_res = post_supabase_rpc(supabase_url, supabase_key, {"action": "verify_auth", **auth_fields})
+    except Exception:
+        sb_res = None
+    if isinstance(sb_res, dict) and sb_res.get("code") == "SYSTEM_DISABLED":
+        print(f"[PAUSED] He thong dang tam ngung (Kill Switch dang BAT): {sb_res.get('message', '')}")
+        return 0
+
+    if not isinstance(sb_res, dict) or sb_res.get("status") != "ok":
+        sb_res = call_with_retry(
+            lambda: post_supabase_rpc(supabase_url, supabase_key, {"action": "verify_auth", **auth_fields}),
+            "Supabase verify_auth (Keep-Alive)",
+        )
     print(f"[OK] Supabase Keep-Alive: version={sb_res.get('version', 'unknown')}")
 
     # 2. Sync QA_Logs from Supabase -> Google Sheet

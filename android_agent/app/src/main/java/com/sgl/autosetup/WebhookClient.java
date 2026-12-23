@@ -119,6 +119,62 @@ public class WebhookClient {
         this.client = SHARED_HTTP_CLIENT;
     }
 
+    public static class SystemStatusResult {
+        public boolean reachable;
+        public boolean systemEnabled;
+        public boolean killSwitchEnabled;
+        public String message;
+    }
+
+    public static class HeartbeatResult {
+        public boolean networkOk;
+        public boolean systemDisabled;
+        public String message;
+        public String pendingTaskJson;
+    }
+
+    /**
+     * Kiểm tra trạng thái Phích cắm hệ thống (action=get_system_status) siêu nhẹ.
+     */
+    public SystemStatusResult checkSystemStatus() {
+        SystemStatusResult res = new SystemStatusResult();
+        res.reachable = false;
+        res.systemEnabled = false;
+        res.killSwitchEnabled = false;
+        res.message = "Không thể kết nối máy chủ kiểm tra trạng thái hệ thống.";
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("action", "get_system_status");
+            HttpResult httpRes = postDetailedWithSslRecovery(payload.toString());
+            if (!httpRes.networkOk || httpRes.body == null) {
+                res.message = httpRes.errorMessage != null ? httpRes.errorMessage : res.message;
+                return res;
+            }
+            String trimmed = httpRes.body.trim();
+            if (!trimmed.startsWith("{")) {
+                return res;
+            }
+            JSONObject obj = new JSONObject(trimmed);
+            if (!"ok".equalsIgnoreCase(obj.optString("status", ""))) {
+                res.message = obj.optString("message", res.message);
+                return res;
+            }
+            JSONObject ks = obj.optJSONObject("kill_switch");
+            boolean ksEnabled = (ks != null && ks.optBoolean("enabled", false))
+                    || (obj.has("system_enabled") && !obj.optBoolean("system_enabled", true));
+            res.reachable = true;
+            res.killSwitchEnabled = ksEnabled;
+            res.systemEnabled = !ksEnabled;
+            res.message = ks != null
+                    ? ks.optString("message", "Hệ thống đang tạm ngưng hoạt động.")
+                    : obj.optString("message", "");
+            return res;
+        } catch (Exception e) {
+            logError("checkSystemStatus error: " + e.getMessage(), e);
+            return res;
+        }
+    }
+
     /**
      * Gửi heartbeat, trả về JSON string của pending_task (hoặc null nếu không có)
      */
@@ -130,6 +186,14 @@ public class WebhookClient {
     public String heartbeat(String mac, String anydeskId, long ramMb, long storageMb,
                             String currentTask, String appVersion, String ip,
                             String software, String macIcs) {
+        HeartbeatResult hr = heartbeatDetailed(mac, anydeskId, ramMb, storageMb, currentTask, appVersion, ip, software, macIcs);
+        return (hr != null && !hr.systemDisabled) ? hr.pendingTaskJson : null;
+    }
+
+    public HeartbeatResult heartbeatDetailed(String mac, String anydeskId, long ramMb, long storageMb,
+                                             String currentTask, String appVersion, String ip,
+                                             String software, String macIcs) {
+        HeartbeatResult res = new HeartbeatResult();
         try {
             JSONObject payload = new JSONObject();
             payload.put("action", "heartbeat");
@@ -147,22 +211,35 @@ public class WebhookClient {
                 payload.put("mac_ics", macIcs);
             }
 
-            String responseBody = post(payload.toString());
-            if (responseBody == null) return null;
-
-            JSONObject resp = new JSONObject(responseBody);
-            if (resp.has("pending_task") && !resp.isNull("pending_task")) {
-                return resp.getJSONObject("pending_task").toString();
+            HttpResult httpRes = postDetailedWithSslRecovery(payload.toString());
+            res.networkOk = httpRes.networkOk;
+            if (!httpRes.networkOk || httpRes.body == null || httpRes.body.trim().isEmpty()) {
+                res.message = httpRes.errorMessage;
+                return res;
             }
-            return null;
+
+            JSONObject resp = new JSONObject(httpRes.body.trim());
+            String code = resp.optString("code", "");
+            if ("SYSTEM_DISABLED".equalsIgnoreCase(code)
+                    || (resp.has("system_enabled") && !resp.optBoolean("system_enabled", true))) {
+                res.systemDisabled = true;
+                res.pendingTaskJson = null;
+                res.message = resp.optString("message", "Hệ thống đang tạm ngưng hoạt động.");
+                return res;
+            }
+            if (resp.has("pending_task") && !resp.isNull("pending_task")) {
+                res.pendingTaskJson = resp.getJSONObject("pending_task").toString();
+            }
+            return res;
         } catch (Exception e) {
-            Log.e(Constants.TAG, "heartbeat error: " + e.getMessage(), e);
-            return null;
+            logError("heartbeat error: " + e.getMessage(), e);
+            return res;
         }
     }
 
     public static class SyncBoxResult {
         public boolean success;
+        public boolean systemDisabled;
         public boolean matchedByAnydesk;
         public String mac;
         public String anydeskId;
@@ -308,7 +385,14 @@ public class WebhookClient {
                             return res;
                         }
 
+                        String serverCode = regResp.optString("code", "").trim();
                         String serverMsg = regResp.optString("message", "").trim();
+                        if ("SYSTEM_DISABLED".equalsIgnoreCase(serverCode)) {
+                            res.success = false;
+                            res.systemDisabled = true;
+                            res.message = serverMsg.isEmpty() ? "Hệ thống đang tạm ngưng hoạt động." : serverMsg;
+                            return res;
+                        }
                         lastFailure = serverMsg.isEmpty()
                                 ? ("Google Sheet trả về trạng thái '" + status + "'")
                                 : serverMsg;

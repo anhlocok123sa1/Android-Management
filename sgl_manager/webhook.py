@@ -4,6 +4,7 @@ import urllib.parse
 import urllib.error
 import ssl
 from .config import WEBHOOK_URL
+from .kill_switch import check_system_allowed
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Xử lý theo dõi redirect an toàn kể cả khi Google Apps Script chuyển 302 POST sang GET."""
@@ -35,6 +36,9 @@ class WebhookClient:
         )
 
     def _post(self, payload: dict) -> dict:
+        ks = check_system_allowed()
+        if not ks.allowed:
+            return {"status": "error", "code": ks.code, "message": ks.message}
         if not self.url or "DAN_LINK_GOOGLE_SCRIPT" in self.url:
             return {"status": "error", "message": "Chưa cấu hình URL Webhook"}
         try:
@@ -55,6 +59,9 @@ class WebhookClient:
             return {"status": "error", "message": str(e)}
 
     def _get(self, params: dict) -> dict:
+        ks = check_system_allowed()
+        if not ks.allowed:
+            return {"status": "error", "code": ks.code, "message": ks.message}
         if not self.url or "DAN_LINK_GOOGLE_SCRIPT" in self.url:
             return {"status": "error", "message": "Chưa cấu hình URL Webhook"}
         try:

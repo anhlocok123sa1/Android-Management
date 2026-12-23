@@ -1475,6 +1475,19 @@ class _LanMonitorRequestHandler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         server_ref = getattr(self.server, "monitor_ref", None)
 
+        is_locked_fn = getattr(server_ref, "is_locked_fn", None) if server_ref else None
+        if callable(is_locked_fn) and is_locked_fn():
+            locked_body = json.dumps(
+                {
+                    "status": "error",
+                    "code": "SYSTEM_DISABLED",
+                    "message": "Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self._send_bytes(503, "application/json; charset=utf-8", locked_body, head_only=head_only)
+            return
+
         if path in ("/", "/index.html"):
             nonce = secrets.token_urlsafe(16)
             html_bytes = render_monitor_html(nonce).encode("utf-8")
@@ -1563,11 +1576,13 @@ class LanMonitorServer:
         bind_host: str = "0.0.0.0",
         port: int = DEFAULT_MONITOR_PORT,
         port_scan_range: int = MONITOR_PORT_SCAN_RANGE,
+        is_locked_fn=None,
     ):
         self.snapshot_provider = snapshot_provider
         self.bind_host = bind_host
         self.requested_port = int(port)
         self.port_scan_range = max(1, int(port_scan_range))
+        self.is_locked_fn = is_locked_fn
         self.port = 0
         self.urls: list[str] = []
         self.primary_url = ""

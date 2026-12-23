@@ -74,6 +74,12 @@ except Exception as _printer_import_err:
     print_anydesk_only_label = None
     PRINTER_IMPORT_ERROR = str(_printer_import_err)
 
+try:
+    from sgl_manager.kill_switch import TkSystemLockGuard, check_system_allowed
+except Exception as _ks_import_err:
+    TkSystemLockGuard = None
+    check_system_allowed = None
+
 LAN_MONITOR_IMPORT_ERROR = ""
 try:
     from sgl_manager.lan_monitor import (
@@ -262,11 +268,33 @@ class LanMassInstallerApp:
 
         self.setup_styles()
         self.setup_ui()
+        self.kill_switch_guard = (
+            TkSystemLockGuard(self.root, on_lock=self._on_system_locked)
+            if TkSystemLockGuard is not None
+            else None
+        )
         self.auto_detect_subnet()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         if os.environ.get("SGL_DISABLE_LAN_MONITOR", "").strip() != "1":
             self.start_lan_monitor()
         self.tick_hud_clock()
+
+    def _on_system_locked(self, status):
+        """Dừng toàn bộ quét/cài LAN khi Phích cắm hệ thống ngắt hoặc mất kết nối Cloud."""
+        if self.scan_mode != "OFF":
+            self.scan_mode = "OFF"
+            try:
+                self._update_mode_buttons_ui()
+            except Exception:
+                pass
+        self.log(f"🔌 [PHÍCH CẮM HỆ THỐNG] Đã khóa ứng dụng ({status.code}): {status.message}")
+
+    def _ensure_system_unlocked(self) -> bool:
+        if self.kill_switch_guard is not None:
+            return self.kill_switch_guard.ensure_allowed()
+        if check_system_allowed is not None:
+            return check_system_allowed().allowed
+        return True
 
     def write_debug_file(self, text):
         """Ghi chi tiết mọi lệnh và kết quả vào file lan_install_debug.log"""
@@ -1014,6 +1042,8 @@ class LanMassInstallerApp:
             self.menu.post(event.x_root, event.y_root)
 
     def open_selected_anydesk(self):
+        if not self._ensure_system_unlocked():
+            return
         sel = self.tree.selection()
         if not sel: return
         vals = self.tree.item(sel[0], "values")
@@ -1329,6 +1359,8 @@ class LanMassInstallerApp:
         )
 
     def print_anydesk_action(self):
+        if not self._ensure_system_unlocked():
+            return None
         if not self._check_printer_ready_for_manual():
             return None
         with self.state_lock:
@@ -1358,6 +1390,8 @@ class LanMassInstallerApp:
         return self.prompt_manual_print_anydesk(reason_prefix=reason_prefix)
 
     def print_selected_anydesk(self):
+        if not self._ensure_system_unlocked():
+            return None
         if not self._check_printer_ready_for_manual():
             return None
         sel = set(self.tree.selection())
@@ -1478,6 +1512,11 @@ class LanMassInstallerApp:
             snapshot_provider=self.get_lan_monitor_snapshot,
             bind_host="0.0.0.0",
             port=req_port,
+            is_locked_fn=(
+                self.kill_switch_guard.is_locked
+                if self.kill_switch_guard is not None
+                else None
+            ),
         )
         ok, info = server.start()
         if ok:
@@ -1516,6 +1555,11 @@ class LanMassInstallerApp:
 
     def _on_close(self):
         self.scan_mode = "OFF"
+        if self.kill_switch_guard is not None:
+            try:
+                self.kill_switch_guard.stop()
+            except Exception:
+                pass
         self.stop_lan_monitor()
         try:
             self.install_executor.shutdown(wait=False)
@@ -1934,6 +1978,9 @@ class LanMassInstallerApp:
             self.log("⏸ Đã TẮT chế độ [AUTO_DÒ_&_CÀI].")
             return
 
+        if not self._ensure_system_unlocked():
+            return
+
         missing = [
             f
             for f in [APK_AUTOSETUP, APK_ANYDESK, APK_ADCONTROL, APK_RADIO_36]
@@ -1967,6 +2014,9 @@ class LanMassInstallerApp:
             self.scan_mode = "OFF"
             self._update_mode_buttons_ui()
             self.log("⏸ Đã TẮT chế độ [CHỈ_AUTO_DÒ].")
+            return
+
+        if not self._ensure_system_unlocked():
             return
 
         was_off = self.scan_mode == "OFF"
@@ -2206,6 +2256,8 @@ class LanMassInstallerApp:
 
     def start_manual_install_selected(self):
         """Cài đặt các mạch mà người dùng đã tích chọn [X] trên bảng"""
+        if not self._ensure_system_unlocked():
+            return
         with self.state_lock:
             selected_ips = [
                 ip

@@ -23,6 +23,7 @@ public class AgentService extends Service {
     private static final String KEY_CURRENT_TASK = "current_task";
 
     private volatile boolean isRunning = false;
+    private volatile boolean systemPaused = false;
     private volatile boolean initialSyncDone = false;
     private volatile String lastSyncedAnydeskId = "";
     private volatile String lastSyncedSoftware = "";
@@ -141,6 +142,19 @@ public class AgentService extends Service {
     }
 
     private void performHeartbeatAndTaskCheckInternal() {
+        // Nếu hệ thống đang bị ngắt Phích cắm, chỉ kiểm tra trạng thái nhẹ để tự thức dậy khi Quản trị viên bật lại
+        if (systemPaused) {
+            WebhookClient.SystemStatusResult st = webhookClient.checkSystemStatus();
+            if (!st.reachable || st.killSwitchEnabled || !st.systemEnabled) {
+                Log.i(Constants.TAG, "System kill switch active — AgentService remains paused.");
+                updateNotification("⏸ SGL Agent tạm ngưng (Hệ thống đang tắt)");
+                return;
+            }
+            systemPaused = false;
+            Log.i(Constants.TAG, "System re-enabled — AgentService resuming normal operations.");
+            updateNotification("SGL Agent đang chạy nền...");
+        }
+
         String mac = DeviceInfo.getMac();
         String anydeskId = readAnydeskId();
 
@@ -188,6 +202,12 @@ public class AgentService extends Service {
                         WebhookClient.SyncBoxResult syncRes = webhookClient.syncOldBoxByAnydesk(
                                 mac, anydeskId, software, macIcs, appVersion, storageMb, ramMb, ip
                         );
+                        if (syncRes != null && syncRes.systemDisabled) {
+                            systemPaused = true;
+                            Log.w(Constants.TAG, "System disabled during sync: " + syncRes.message);
+                            updateNotification("⏸ SGL Agent tạm ngưng (Hệ thống đang tắt)");
+                            return;
+                        }
                         if (syncRes != null && syncRes.success) {
                             initialSyncDone = true;
                             if (!anydeskId.isEmpty()) lastSyncedAnydeskId = anydeskId;
@@ -207,9 +227,16 @@ public class AgentService extends Service {
 
         Log.d(Constants.TAG, "Sending heartbeat for MAC: " + mac + ", AnyDesk: " + anydeskId + ", soft: " + software);
         lastHeartbeatMs = System.currentTimeMillis();
-        String pendingTaskJson = webhookClient.heartbeat(
+        WebhookClient.HeartbeatResult hbRes = webhookClient.heartbeatDetailed(
                 mac, anydeskId, ramMb, storageMb, currentTask, appVersion, ip, software, macIcs
         );
+        if (hbRes != null && hbRes.systemDisabled) {
+            systemPaused = true;
+            Log.w(Constants.TAG, "System kill switch triggered on heartbeat: " + hbRes.message);
+            updateNotification("⏸ SGL Agent tạm ngưng (Hệ thống đang tắt)");
+            return;
+        }
+        String pendingTaskJson = hbRes != null ? hbRes.pendingTaskJson : null;
 
         if (pendingTaskJson != null && !pendingTaskJson.isEmpty() && "idle".equals(currentTask)) {
             try {

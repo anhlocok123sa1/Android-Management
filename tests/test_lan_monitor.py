@@ -11,6 +11,7 @@ import urllib.request
 from unittest.mock import MagicMock, patch
 
 import LAM_MASS_INSTALLER_1_v2 as lam
+from sgl_manager.kill_switch import KillSwitchStatus, get_global_guard
 from sgl_manager.lan_monitor import (
     LanMonitorServer,
     build_monitor_snapshot,
@@ -258,6 +259,17 @@ class TestLanInstallerMonitorIntegration(unittest.TestCase):
         self._patches = [
             patch.object(lam, "DEBUG_LOG_FILE", self._tmp_log),
             patch.object(lam.subprocess, "run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
+            patch.object(
+                get_global_guard(),
+                "check",
+                return_value=KillSwitchStatus(
+                    allowed=True,
+                    kill_switch_enabled=False,
+                    reachable=True,
+                    code="OK",
+                    message="OK",
+                ),
+            ),
         ]
         for p in self._patches:
             p.start()

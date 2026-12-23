@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
@@ -62,6 +63,9 @@ public class MainActivity extends Activity {
 
     private TextView tvLog;
     private TextView tvAnydeskId;
+    private LinearLayout boxSystemLockBanner;
+    private TextView tvSystemLockMessage;
+    private volatile boolean systemKillSwitchActive = false;
     private EditText edtRadioUser;
     private EditText edtRadioPass;
     private CheckBox cbAutoRemoveStage2;
@@ -104,6 +108,31 @@ public class MainActivity extends Activity {
         tvAnydeskId.setGravity(Gravity.CENTER);
         tvAnydeskId.setPadding(0, 4, 0, 6);
         root.addView(tvAnydeskId);
+
+        // Banner cảnh báo & khóa thao tác khi Phích cắm hệ thống đang ngắt
+        boxSystemLockBanner = new LinearLayout(this);
+        boxSystemLockBanner.setOrientation(LinearLayout.HORIZONTAL);
+        boxSystemLockBanner.setGravity(Gravity.CENTER_VERTICAL);
+        boxSystemLockBanner.setBackgroundColor(Color.parseColor("#991B1B"));
+        boxSystemLockBanner.setPadding(16, 12, 16, 12);
+        boxSystemLockBanner.setVisibility(View.GONE);
+
+        tvSystemLockMessage = new TextView(this);
+        tvSystemLockMessage.setTextColor(Color.WHITE);
+        tvSystemLockMessage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams lockTextParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        tvSystemLockMessage.setLayoutParams(lockTextParams);
+        boxSystemLockBanner.addView(tvSystemLockMessage);
+
+        Button btnRecheckSystem = new Button(this);
+        btnRecheckSystem.setText("KIỂM TRA LẠI");
+        btnRecheckSystem.setBackgroundColor(Color.parseColor("#FFFFFF"));
+        btnRecheckSystem.setTextColor(Color.parseColor("#991B1B"));
+        btnRecheckSystem.setOnClickListener(v -> new Thread(this::refreshSystemKillSwitchUi).start());
+        boxSystemLockBanner.addView(btnRecheckSystem);
+
+        root.addView(boxSystemLockBanner);
 
         // =====================================================================
         // KHU VỰC 1: GIAI ĐOẠN 1 - CÀI CHUẨN MẠCH MỚI (XUẤT SHEET "Android Mới")
@@ -307,13 +336,18 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         boolean autoStartStage1 = getIntent() != null && getIntent().getBooleanExtra("AUTO_START_STAGE1", false);
-        if (autoStartStage1) {
-            log("⚡ Nhận tín hiệu từ cáp USB: Tự động kích hoạt GIAI ĐOẠN 1...");
-            new Thread(() -> runStage1StandardInstall("z755-01", "2")).start();
-        } else {
-            log("Sẵn sàng! Đang tự động kiểm tra mã AnyDesk và đồng bộ trạng thái Box lên Google Sheet...");
-            new Thread(() -> syncOldBoxToSheet(true)).start();
-        }
+        new Thread(() -> {
+            if (!refreshSystemKillSwitchUi()) {
+                return;
+            }
+            if (autoStartStage1) {
+                log("⚡ Nhận tín hiệu từ cáp USB: Tự động kích hoạt GIAI ĐOẠN 1...");
+                runStage1StandardInstall("z755-01", "2");
+            } else {
+                log("Sẵn sàng! Đang tự động kiểm tra mã AnyDesk và đồng bộ trạng thái Box lên Google Sheet...");
+                syncOldBoxToSheet(true);
+            }
+        }).start();
 
         // Tự động khởi động AgentService chạy ngầm để nhận lệnh từ xa
         try {
@@ -333,6 +367,36 @@ public class MainActivity extends Activity {
      * Tự động đọc AnyDesk ID, MAC và phần mềm phát thanh đang sử dụng trên Box,
      * tìm kiếm mã AnyDesk trên các Sheet dự án của Google Sheet và đồng bộ trạng thái Online.
      */
+    private boolean refreshSystemKillSwitchUi() {
+        WebhookClient client = new WebhookClient(GOOGLE_SHEET_WEBHOOK_URL);
+        WebhookClient.SystemStatusResult st = client.checkSystemStatus();
+        if (st != null && st.killSwitchEnabled) {
+            applySystemLockState(true, st.message);
+            return false;
+        }
+        applySystemLockState(false, "");
+        return true;
+    }
+
+    private void applySystemLockState(boolean locked, String message) {
+        systemKillSwitchActive = locked;
+        final String displayMsg = (message != null && !message.trim().isEmpty())
+                ? message.trim()
+                : "Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.";
+        mainHandler.post(() -> {
+            if (boxSystemLockBanner != null) {
+                boxSystemLockBanner.setVisibility(locked ? View.VISIBLE : View.GONE);
+            }
+            if (tvSystemLockMessage != null && locked) {
+                tvSystemLockMessage.setText("🔌 HỆ THỐNG ĐANG TẠM NGƯNG: " + displayMsg);
+            }
+            setButtonsEnabled(!locked);
+        });
+        if (locked) {
+            log("🔌 [PHÍCH CẮM HỆ THỐNG] Đã tạm khóa ứng dụng: " + displayMsg);
+        }
+    }
+
     private boolean syncOldBoxToSheet(boolean isAutoStartup) {
         return syncOldBoxToSheet(isAutoStartup, !isAutoStartup);
     }
@@ -438,13 +502,15 @@ public class MainActivity extends Activity {
                         "  |  DỰ ÁN: " + finalProj + " (" + finalSoft + " - ONLINE)"
                 ));
                 syncedOk = true;
+            } else if (res.systemDisabled) {
+                applySystemLockState(true, res.message);
             } else {
                 log("⚠ Chưa thể đồng bộ Google Sheet: " + res.message);
             }
         } catch (Exception e) {
             log("⚠ Lỗi khi đồng bộ Box lên Sheet: " + e.getMessage());
         } finally {
-            if (manageButtons) {
+            if (manageButtons && !systemKillSwitchActive) {
                 setButtonsEnabled(true);
             }
         }

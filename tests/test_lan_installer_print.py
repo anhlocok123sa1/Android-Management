@@ -6,6 +6,15 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import LAM_MASS_INSTALLER_1_v2 as lam
+from sgl_manager.kill_switch import KillSwitchStatus, get_global_guard
+
+_MOCK_SYSTEM_OK = KillSwitchStatus(
+    allowed=True,
+    kill_switch_enabled=False,
+    reachable=True,
+    code="OK",
+    message="OK",
+)
 
 
 class TestLanInstallerPrintHelpers(unittest.TestCase):
@@ -134,6 +143,7 @@ class TestLanInstallerAppPrintUI(unittest.TestCase):
             patch.object(lam, "DEBUG_LOG_FILE", self._tmp_log),
             patch.object(lam.subprocess, "run", return_value=MagicMock(returncode=0, stdout="", stderr="")),
             patch.object(lam.socket, "socket", side_effect=OSError("mock offline")),
+            patch.object(get_global_guard(), "check", return_value=_MOCK_SYSTEM_OK),
         ]
         for p in self._patches:
             p.start()

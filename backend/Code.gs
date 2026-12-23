@@ -1398,7 +1398,8 @@ var GAS_ACTION_PERMISSIONS = {
   "get_cmsiot_config_status": "settings.manage",
   "save_cmsiot_config": "settings.manage",
   "get_iot_statuses": "devices.check_iot",
-  "set_legacy_auth_disabled": "users.manage"
+  "set_legacy_auth_disabled": "users.manage",
+  "set_system_kill_switch": "users.manage"
 };
 
 /**
@@ -1549,6 +1550,135 @@ function handleSetLegacyAuthDisabled(params) {
   };
 }
 
+var KILL_SWITCH_CACHE_KEY = "sgl_kill_switch_state_v1";
+var KILL_SWITCH_DEFAULT_MSG = "Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.";
+
+/**
+ * Đọc trạng thái Phích Cắm Hệ Thống từ Supabase (cache 15 giây + dự phòng PropertiesService).
+ */
+function getKillSwitchStateFromSupabase(forceRefresh) {
+  var cache = null;
+  if (!forceRefresh) {
+    try {
+      cache = CacheService.getScriptCache();
+      var cached = cache.get(KILL_SWITCH_CACHE_KEY);
+      if (cached) {
+        var parsedCache = JSON.parse(cached);
+        if (parsedCache && typeof parsedCache.enabled === "boolean") {
+          return parsedCache;
+        }
+      }
+    } catch (e) {}
+  }
+
+  try {
+    var res = callSupabaseRpcFromGas({ action: "get_system_status" });
+    if (res && res.status === "ok" && res.kill_switch) {
+      var ks = {
+        enabled: !!res.kill_switch.enabled,
+        message: String(res.kill_switch.message || KILL_SWITCH_DEFAULT_MSG),
+        updated_by: String(res.kill_switch.updated_by || ""),
+        updated_at: String(res.kill_switch.updated_at || "")
+      };
+      try {
+        if (!cache) cache = CacheService.getScriptCache();
+        cache.put(KILL_SWITCH_CACHE_KEY, JSON.stringify(ks), 15);
+      } catch (ce) {}
+      try {
+        var props = PropertiesService.getScriptProperties();
+        props.setProperty("SYSTEM_KILL_SWITCH_ENABLED", ks.enabled ? "true" : "false");
+        props.setProperty("SYSTEM_KILL_SWITCH_MESSAGE", ks.message);
+      } catch (pe) {}
+      return ks;
+    }
+  } catch (err) {
+    Logger.log("getKillSwitchStateFromSupabase warning: " + err.message);
+  }
+
+  // Fallback sang PropertiesService cục bộ nếu Supabase tạm lỗi kết nối
+  var fallbackEnabled = false;
+  var fallbackMsg = KILL_SWITCH_DEFAULT_MSG;
+  try {
+    var p = PropertiesService.getScriptProperties();
+    var raw = String(p.getProperty("SYSTEM_KILL_SWITCH_ENABLED") || "").trim().toLowerCase();
+    fallbackEnabled = (raw === "true" || raw === "1" || raw === "yes" || raw === "on");
+    var savedMsg = String(p.getProperty("SYSTEM_KILL_SWITCH_MESSAGE") || "").trim();
+    if (savedMsg) fallbackMsg = savedMsg;
+  } catch (e2) {}
+
+  return {
+    enabled: fallbackEnabled,
+    message: fallbackMsg,
+    updated_by: "",
+    updated_at: ""
+  };
+}
+
+function isKillSwitchOperatorGas(params) {
+  if (isAdminAuthenticated(params)) {
+    return true;
+  }
+  var actor = resolveSupabaseActorFromGas(params);
+  if (!actor) return false;
+  if (actor.role === "super_admin") return true;
+  if (actor.role === "service" && actor.service_scope === "full_service") return true;
+  return false;
+}
+
+function handleGetSystemStatus() {
+  var ks = getKillSwitchStateFromSupabase(true);
+  return {
+    status: "ok",
+    system_enabled: !ks.enabled,
+    kill_switch: ks,
+    backend: "gas",
+    server_time: new Date().toISOString()
+  };
+}
+
+function handleSetSystemKillSwitch(params) {
+  if (!isKillSwitchOperatorGas(params)) {
+    return {
+      status: "error",
+      code: "FORBIDDEN",
+      message: "Chỉ Quản trị tối cao (super_admin) mới được phép bật/tắt phích cắm hệ thống."
+    };
+  }
+  var raw = params && params.enabled !== undefined ? String(params.enabled).trim().toLowerCase() : "";
+  var enabled;
+  if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") {
+    enabled = true;
+  } else if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
+    enabled = false;
+  } else {
+    return errorResponse("Tham số enabled không hợp lệ (true/false).");
+  }
+  var msg = String((params && params.message) || "").trim() || KILL_SWITCH_DEFAULT_MSG;
+  var nowIso = new Date().toISOString();
+  var ks = {
+    enabled: enabled,
+    message: msg,
+    updated_by: "super_admin",
+    updated_at: nowIso
+  };
+  try {
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty("SYSTEM_KILL_SWITCH_ENABLED", enabled ? "true" : "false");
+    props.setProperty("SYSTEM_KILL_SWITCH_MESSAGE", msg);
+  } catch (e) {}
+  try {
+    CacheService.getScriptCache().put(KILL_SWITCH_CACHE_KEY, JSON.stringify(ks), 15);
+  } catch (ce) {}
+  return {
+    status: "ok",
+    system_enabled: !enabled,
+    kill_switch: ks,
+    message: enabled
+      ? "Đã đồng bộ trạng thái NGẮT PHÍCH CẮM trên Google Apps Script."
+      : "Đã đồng bộ trạng thái BẬT LẠI hệ thống trên Google Apps Script."
+  };
+}
+
 /**
  * Kiểm tra kịch bản steps_json không chứa các lệnh phá hủy hệ thống trái phép.
  */
@@ -1576,11 +1706,37 @@ function validateSafeStepsJson(stepsJsonStr) {
  */
 function routeAction(action, params) {
   if (!action) {
+    var statusKs = getKillSwitchStateFromSupabase(false);
     return {
       status: "ok",
-      version: "2.2.0-auth-secured",
-      message: "Radio Device Manager Backend API is online (Auth Enforced)",
+      version: "2.3.0-killswitch",
+      system_enabled: !statusKs.enabled,
+      kill_switch: statusKs,
+      message: statusKs.enabled ? statusKs.message : "Radio Device Manager Backend API is online (Auth Enforced)",
       timestamp: new Date().toISOString()
+    };
+  }
+
+  if (action === "get_system_status") {
+    return handleGetSystemStatus();
+  }
+
+  if (action === "set_system_kill_switch") {
+    var ksAuthErr = requireActionAuth(action, params);
+    if (ksAuthErr) return ksAuthErr;
+    return handleSetSystemKillSwitch(params);
+  }
+
+  // Kiểm tra Phích Cắm Hệ Thống trước mọi hành động khác (chặn cả Box Agent & User thường)
+  var activeKs = getKillSwitchStateFromSupabase(false);
+  if (activeKs && activeKs.enabled && !isKillSwitchOperatorGas(params)) {
+    return {
+      status: "error",
+      code: "SYSTEM_DISABLED",
+      system_enabled: false,
+      pending_task: null,
+      kill_switch: activeKs,
+      message: activeKs.message || KILL_SWITCH_DEFAULT_MSG
     };
   }
 
