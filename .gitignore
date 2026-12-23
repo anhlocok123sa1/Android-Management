@@ -35,6 +35,9 @@ local.properties
 .sgl_local_secret
 .sgl_local_token
 .env
+*.jks
+*.keystore
+keystore.properties
 anydesk_config/
 
 # PocketBase & Local Databases
@@ -46,4 +49,5 @@ bin/pocketbase/pb_data/
 # Worktrees & Agent scratch
 .superpowers/
 .worktrees/
+.codegraph/
 

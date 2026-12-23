@@ -359,5 +359,71 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         finally:
             _REMOTE_AUTH_CACHE.clear()
 
+    def test_token_store_dpapi_encrypts_at_rest(self):
+        import tempfile
+        import web_server as ws
+        from sgl_manager.token_store import DPAPI_FORMAT_TAG
+
+        secret_tok = "sgl_svc_dpapi_test_secret_987654"
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = os.path.join(td, ".sgl_local_token")
+            with patch.object(ws, "BASE_DIR", td), patch.object(ws, "TOKEN_FILE", tok_path):
+                self.assertTrue(ws.save_local_admin_tokens(secret_tok))
+                with open(tok_path, "r", encoding="utf-8") as f:
+                    raw_text = f.read()
+                if os.name == "nt":
+                    parsed = json.loads(raw_text)
+                    self.assertEqual(parsed.get("format"), DPAPI_FORMAT_TAG)
+                    self.assertTrue(parsed.get("protected_b64"))
+                    self.assertNotIn(secret_tok, raw_text)
+                loaded = ws.load_local_admin_tokens()
+                self.assertEqual(loaded.get("auth_token"), secret_tok)
+                self.assertEqual(loaded.get("legacy_token"), "")
+
+    def test_token_store_migrates_legacy_plaintext_json(self):
+        import tempfile
+        from sgl_manager.token_store import DPAPI_FORMAT_TAG, load_token_dict
+
+        legacy_tok = "sgl_sess_legacy_plain_123456"
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = os.path.join(td, ".sgl_local_token")
+            with open(tok_path, "w", encoding="utf-8") as f:
+                json.dump({"auth_token": legacy_tok, "legacy_token": ""}, f)
+
+            loaded = load_token_dict(tok_path, migrate_plaintext=True)
+            self.assertEqual(loaded.get("auth_token"), legacy_tok)
+
+            if os.name == "nt":
+                with open(tok_path, "r", encoding="utf-8") as f:
+                    migrated_raw = f.read()
+                migrated_obj = json.loads(migrated_raw)
+                self.assertEqual(migrated_obj.get("format"), DPAPI_FORMAT_TAG)
+                self.assertNotIn(legacy_tok, migrated_raw)
+                reloaded = load_token_dict(tok_path, migrate_plaintext=False)
+                self.assertEqual(reloaded.get("auth_token"), legacy_tok)
+
+    def test_token_store_corrupt_dpapi_returns_empty(self):
+        import tempfile
+        from sgl_manager.token_store import DPAPI_FORMAT_TAG, load_token_dict
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_path = os.path.join(td, ".sgl_local_token")
+            with open(tok_path, "w", encoding="utf-8") as f:
+                json.dump({"format": DPAPI_FORMAT_TAG, "protected_b64": "!!!not-base64!!!"}, f)
+            self.assertEqual(load_token_dict(tok_path), {})
+
+    def test_safe_print_handles_cp1252_stdout(self):
+        import io
+        import sys
+        import web_server as ws
+
+        buf = io.BytesIO()
+        strict_cp1252 = io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+        with patch.object(sys, "stdout", strict_cp1252):
+            ws._safe_print("  🖨️ [USB Queue] Đã in tem")
+        strict_cp1252.flush()
+        out = buf.getvalue().decode("cp1252")
+        self.assertIn("[USB Queue]", out)
+
 if __name__ == "__main__":
     unittest.main()

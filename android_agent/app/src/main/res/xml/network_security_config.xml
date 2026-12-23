@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- SmartWifiHelper: local 4G modem admin UI -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.8.1</domain>
+    </domain-config>
+
+    <!-- DeviceInfo.fetchHttpServerTimeMillis: plain HTTP clock bootstrap for RTC-reset boxes -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">clients3.google.com</domain>
+        <domain includeSubdomains="false">connectivitycheck.gstatic.com</domain>
+        <domain includeSubdomains="false">www.google.com</domain>
+    </domain-config>
+</network-security-config>

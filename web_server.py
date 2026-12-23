@@ -16,6 +16,7 @@ import urllib.request
 import webbrowser
 from sgl_manager.config import DEFAULT_ANYDESK_PASS, WEBHOOK_URL, open_anydesk_session
 from sgl_manager.printer_engine import print_anydesk_only_label, print_box_label
+from sgl_manager.token_store import load_token_dict, save_token_dict
 from sgl_manager.webhook import WebhookClient
 
 PORT = 8080
@@ -42,6 +43,17 @@ _PROXY_HEADER_NAMES = (
 )
 _ALLOWED_ORIGIN_EXACT = {"https://anhlocok123sa1.github.io"}
 _LOCALHOST_ORIGIN_RE = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$", re.IGNORECASE)
+
+
+def _safe_print(msg: str = "") -> None:
+    """In log an toàn trên console Windows CP1252 (tránh UnicodeEncodeError với emoji/tiếng Việt)."""
+    text = str(msg)
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        safe = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        print(safe)
 
 
 def is_allowed_origin(origin: str) -> bool:
@@ -119,16 +131,9 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "") -> tuple:
 
 
 def load_local_admin_tokens() -> dict:
-    """Đọc token xác thực Admin cục bộ (.sgl_local_token) để tự đẩy link Tunnel lên Cloud."""
+    """Đọc token xác thực Admin cục bộ (.sgl_local_token, mã hóa DPAPI trên Windows) để tự đẩy link Tunnel lên Cloud."""
     with _STATE_LOCK:
-        if not os.path.isfile(TOKEN_FILE):
-            return {}
-        try:
-            with open(TOKEN_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        return load_token_dict(TOKEN_FILE, migrate_plaintext=True)
 
 
 def save_local_admin_tokens(
@@ -137,7 +142,7 @@ def save_local_admin_tokens(
     webhook_url: str = "",
     force_replace: bool = False,
 ) -> bool:
-    """Lưu token cục bộ (ghi nguyên tử, không đẩy lên Git) để tự đồng bộ Tunnel & nhận lệnh in USB.
+    """Lưu token cục bộ (ghi nguyên tử, mã hóa DPAPI trên Windows, không đẩy lên Git) để tự đồng bộ Tunnel & nhận lệnh in USB.
 
     Nếu máy xưởng đang giữ Service Token dài hạn (`sgl_svc_...`), phiên trình duyệt 7 ngày (`sgl_sess_...`)
     sẽ không ghi đè nó trừ khi `force_replace=True`.
@@ -148,54 +153,32 @@ def save_local_admin_tokens(
         return False
     clean_wh = str(webhook_url or "").strip()
     safe_wh = clean_wh if is_valid_gas_webhook_url(clean_wh) else WEBHOOK_URL
-    tmp_path = None
     with _STATE_LOCK:
-        try:
-            existing = {}
-            if os.path.isfile(TOKEN_FILE):
-                try:
-                    with open(TOKEN_FILE, "r", encoding="utf-8") as ef:
-                        loaded = json.load(ef)
-                        if isinstance(loaded, dict):
-                            existing = loaded
-                except Exception:
-                    existing = {}
+        existing = load_token_dict(TOKEN_FILE, migrate_plaintext=False)
+        existing_auth = str(existing.get("auth_token") or "").strip()
+        if (
+            existing_auth.startswith("sgl_svc_")
+            and not new_auth.startswith("sgl_svc_")
+            and not force_replace
+        ):
+            final_auth = existing_auth
+            final_legacy = ""
+            final_wh = safe_wh if is_valid_gas_webhook_url(clean_wh) else (existing.get("webhook_url") or WEBHOOK_URL)
+        elif new_auth.startswith("sgl_svc_"):
+            final_auth = new_auth
+            final_legacy = ""
+            final_wh = safe_wh
+        else:
+            final_auth = new_auth
+            final_legacy = new_legacy
+            final_wh = safe_wh
 
-            existing_auth = str(existing.get("auth_token") or "").strip()
-            if (
-                existing_auth.startswith("sgl_svc_")
-                and not new_auth.startswith("sgl_svc_")
-                and not force_replace
-            ):
-                final_auth = existing_auth
-                final_legacy = ""
-                final_wh = safe_wh if is_valid_gas_webhook_url(clean_wh) else (existing.get("webhook_url") or WEBHOOK_URL)
-            elif new_auth.startswith("sgl_svc_"):
-                final_auth = new_auth
-                final_legacy = ""
-                final_wh = safe_wh
-            else:
-                final_auth = new_auth
-                final_legacy = new_legacy
-                final_wh = safe_wh
-
-            payload = {
-                "auth_token": final_auth,
-                "legacy_token": final_legacy,
-                "webhook_url": final_wh,
-            }
-            fd, tmp_path = tempfile.mkstemp(prefix=".sgl_tok_", suffix=".tmp", dir=BASE_DIR)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, TOKEN_FILE)
-            return True
-        except Exception:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
-            return False
+        payload = {
+            "auth_token": final_auth,
+            "legacy_token": final_legacy,
+            "webhook_url": final_wh,
+        }
+        return save_token_dict(TOKEN_FILE, payload, base_dir=BASE_DIR)
 
 
 def post_supabase_rpc(payload_obj: dict, timeout: int = 12) -> dict:
@@ -312,9 +295,9 @@ def run_supabase_print_queue_once(host_id: str, host_name: str) -> tuple:
 
         req_by = str(job.get("requested_by") or "Web")
         if ok_print:
-            print(f"  🖨️ [USB Queue] Đã in tem cho {req_by}: AnyDesk {anydesk_id} (IoT: {iot_id or '---'})")
+            _safe_print(f"  🖨️ [USB Queue] Đã in tem cho {req_by}: AnyDesk {anydesk_id} (IoT: {iot_id or '---'})")
         else:
-            print(f"  ❌ [USB Queue] Lỗi in tem {anydesk_id}: {msg_print}")
+            _safe_print(f"  ❌ [USB Queue] Lỗi in tem {anydesk_id}: {msg_print}")
 
         pending_cnt = int(hb_res.get("pending_count") or 0)
         return True, ("printed" if ok_print else "print_failed"), (0.35 if pending_cnt > 0 else 2.5)
@@ -363,8 +346,8 @@ def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
     webhook_url = tokens.get("webhook_url") or WEBHOOK_URL
 
     if not auth_token and not legacy_token:
-        print("  ℹ️ Chưa có token cục bộ (.sgl_local_token). Chỉ cần mở Web GitHub 1 lần ở máy này,")
-        print("     hệ thống sẽ tự lưu token và các lần bật sau sẽ TỰ ĐỘNG đẩy link Tunnel lên Cloud!")
+        _safe_print("  ℹ️ Chưa có token cục bộ (.sgl_local_token). Chỉ cần mở Web GitHub 1 lần ở máy này,")
+        _safe_print("     hệ thống sẽ tự lưu token và các lần bật sau sẽ TỰ ĐỘNG đẩy link Tunnel lên Cloud!")
         return False, "Chưa có token cục bộ"
 
     payload_obj = {
@@ -383,9 +366,9 @@ def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
             sb_ok = True
             with _STATE_LOCK:
                 TUNNEL_CLOUD_SYNCED = True
-            print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN SUPABASE! Web Production sẽ tự cập nhật.")
+            _safe_print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN SUPABASE! Web Production sẽ tự cập nhật.")
     except Exception as sb_err:
-        print(f"  ⚠️ Lỗi đẩy Tunnel lên Supabase: {sb_err}")
+        _safe_print(f"  ⚠️ Lỗi đẩy Tunnel lên Supabase: {sb_err}")
 
     try:
         gas_url = webhook_url if is_valid_gas_webhook_url(webhook_url) else WEBHOOK_URL
@@ -395,17 +378,17 @@ def push_tunnel_url_to_cloud(tunnel_url: str) -> tuple:
             with _STATE_LOCK:
                 TUNNEL_CLOUD_SYNCED = True
             if not sb_ok:
-                print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN CLOUD! Web GitHub Pages sẽ tự cập nhật.")
+                _safe_print("  ☁️ ĐÃ TỰ ĐỘNG ĐẨY LINK TUNNEL LÊN CLOUD! Web GitHub Pages sẽ tự cập nhật.")
             return True, "Đã đồng bộ Tunnel lên Cloud"
         if sb_ok:
             return True, "Đã đồng bộ Tunnel lên Supabase"
         msg = res.get("message", "Không rõ lỗi") if isinstance(res, dict) else str(res)
-        print(f"  ⚠️ Chưa thể tự đẩy Tunnel lên Cloud: {msg}")
+        _safe_print(f"  ⚠️ Chưa thể tự đẩy Tunnel lên Cloud: {msg}")
         return False, msg
     except Exception as e:
         if sb_ok:
             return True, "Đã đồng bộ Tunnel lên Supabase"
-        print(f"  ⚠️ Lỗi khi tự đẩy Tunnel lên Cloud: {e}")
+        _safe_print(f"  ⚠️ Lỗi khi tự đẩy Tunnel lên Cloud: {e}")
         return False, str(e)
 
 
@@ -429,6 +412,18 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             if host_only not in ("localhost", "127.0.0.1", "::1"):
                 return False
         return True
+
+    def _drain_request_body(self, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> None:
+        """Đọc bỏ body POST trước khi trả lỗi sớm để tránh Windows gửi TCP RST (WinError 10053)."""
+        try:
+            content_len = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            return
+        if 0 < content_len <= max_bytes:
+            try:
+                self.rfile.read(content_len)
+            except Exception:
+                pass
 
     def _read_json_body(self, max_bytes: int = MAX_REQUEST_BODY_BYTES):
         raw_len = self.headers.get("Content-Length", "0")
@@ -492,6 +487,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         origin = str(self.headers.get("Origin", "") or "").strip()
         if origin and not is_allowed_origin(origin):
+            self._drain_request_body()
             self._send_json_resp({"status": "error", "message": "Origin không được phép"}, status_code=403)
             return
 
@@ -499,6 +495,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
 
         if clean_path == "/api/sync_admin_token":
             if not self._is_direct_localhost_request():
+                self._drain_request_body()
                 self._send_json_resp({"status": "error", "message": "Chỉ cho phép đồng bộ token từ localhost"}, status_code=403)
                 return
             data, err_code, err_msg = self._read_json_body()
@@ -514,7 +511,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 synced = False
                 if ok:
-                    print("  🔐 ĐÃ LƯU TOKEN CỤC BỘ (.sgl_local_token) THÀNH CÔNG!")
+                    _safe_print("  🔐 ĐÃ LƯU TOKEN CỤC BỘ (.sgl_local_token) THÀNH CÔNG!")
                     with _STATE_LOCK:
                         tunnel_url = ACTIVE_TUNNEL_URL
                         already_synced = TUNNEL_CLOUD_SYNCED
@@ -537,6 +534,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
 
         if clean_path == "/api/open_anydesk":
             if not self._is_direct_localhost_request():
+                self._drain_request_body()
                 self._send_json_resp({"status": "error", "message": "Chỉ cho phép mở AnyDesk từ localhost"}, status_code=403)
                 return
             data, err_code, err_msg = self._read_json_body()
@@ -581,6 +579,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_resp(resp)
             return
 
+        self._drain_request_body()
         self.send_error(404, "Endpoint not found")
 
     def _send_json_resp(self, data: dict, status_code: int = 200):
@@ -663,31 +662,31 @@ def start_cloudflared_tunnel(port: int = PORT):
                         with _STATE_LOCK:
                             ACTIVE_TUNNEL_URL = new_url
                             TUNNEL_CLOUD_SYNCED = False
-                        print("\n" + "=" * 64)
-                        print("  ⚡ CLOUDFLARE TUNNEL DA HOAT DONG (IN TU XA QUA WEB GITHUB)")
-                        print(f"  👉 LINK HTTPS: {new_url}")
-                        print("=" * 64)
+                        _safe_print("\n" + "=" * 64)
+                        _safe_print("  ⚡ CLOUDFLARE TUNNEL DA HOAT DONG (IN TU XA QUA WEB GITHUB)")
+                        _safe_print(f"  👉 LINK HTTPS: {new_url}")
+                        _safe_print("=" * 64)
                         push_tunnel_url_to_cloud(new_url)
-                        print("")
+                        _safe_print("")
                 proc.wait()
             except Exception as exc:
-                print(f"  ⚠️ Lỗi tiến trình Cloudflare Tunnel: {exc}")
+                _safe_print(f"  ⚠️ Lỗi tiến trình Cloudflare Tunnel: {exc}")
 
             if got_url:
                 with _STATE_LOCK:
                     ACTIVE_TUNNEL_URL = ""
                     TUNNEL_CLOUD_SYNCED = False
                 delay = 15
-                print(f"  ⚠️ Cloudflare Tunnel vừa ngắt kết nối — tự kết nối lại sau {delay}s...")
+                _safe_print(f"  ⚠️ Cloudflare Tunnel vừa ngắt kết nối — tự kết nối lại sau {delay}s...")
             else:
                 delay = retry_delays[min(attempt, len(retry_delays) - 1)]
                 attempt += 1
                 if hit_rate_limit:
-                    print(f"  ⚠️ Cloudflare tạm giới hạn tạo link từ xa (HTTP 429).")
-                    print(f"     🖨️ In tem trực tiếp trên máy tính này vẫn hoạt động bình thường (127.0.0.1:{port})!")
-                    print(f"     ⏳ Sẽ tự thử tạo lại link in từ xa sau {delay} giây...")
+                    _safe_print("  ⚠️ Cloudflare tạm giới hạn tạo link từ xa (HTTP 429).")
+                    _safe_print(f"     🖨️ In tem trực tiếp trên máy tính này vẫn hoạt động bình thường (127.0.0.1:{port})!")
+                    _safe_print(f"     ⏳ Sẽ tự thử tạo lại link in từ xa sau {delay} giây...")
                 else:
-                    print(f"  ⚠️ Chưa tạo được Cloudflare Tunnel — tự thử lại sau {delay} giây...")
+                    _safe_print(f"  ⚠️ Chưa tạo được Cloudflare Tunnel — tự thử lại sau {delay} giây...")
 
             time.sleep(delay)
 

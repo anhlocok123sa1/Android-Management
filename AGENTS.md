@@ -22,13 +22,13 @@ Hệ thống quản lý hàng loạt Android Box truyền thanh thông minh (cà
 | Khu vực | Đường dẫn | Vai trò |
 | :--- | :--- | :--- |
 | **Web UI** | `web/index.html`, `web/app.js`, `web/styles.css`, `web/d11_printer.js` | Giao diện quản trị v2.1 (Dashboard, QA payroll, OTA Deploy, Task Builder, RBAC User Management, Delta sync 4s `get_device_updates`, Browser Bluetooth Print Host `AiYin D11S`). |
-| **Backend SQL** | `backend/supabase_schema.sql` | Toàn bộ bảng (`devices`, `qa_logs`, `tasks`, `templates`, `heartbeats`, `app_settings`, `app_users`, `app_sessions`, `audit_logs`, `print_hosts`, `print_jobs`), RLS và hàm `sgl_webhook`. |
+| **Backend SQL** | `backend/supabase_schema.sql` | Toàn bộ bảng (`devices`, `qa_logs`, `tasks`, `templates`, `heartbeats`, `app_settings`, `app_users`, `app_sessions`, `audit_logs`, `print_hosts`, `print_jobs`, `login_rate_limits`, `api_tokens`), RLS và hàm `sgl_webhook`. |
 | **Backend GAS** | `backend/Code.gs`, `backend/appsscript.json` | Middleware Google Apps Script (bridge Supabase, External Sheet sync, legacy APK compat). |
-| **Android Agent** | `android_agent/app/src/main/java/com/sgl/autosetup/` | `AgentService.java` (foreground service), `WebhookClient.java` (OkHttp3), `TaskExecutor.java`, `DeviceInfo.java`, `IcsUiAutomator.java`, `ApkInstallHelper.java`, `PreShipCleaner.java`, `SmartWifiHelper.java`, `BootReceiver.java`, `MainActivity.java`, `Constants.java`. |
-| **Local Server** | `web_server.py` | HTTP server cục bộ (in tem, mở AnyDesk, Cloudflare Tunnel auto-sync). |
-| **PC App (Kho)** | `main.py`, `LAM_MASS_INSTALLER_1_v2.py`, `sgl_manager/` | Tool Tkinter tại kho: `adb_engine.py`, `printer_engine.py`, `lan_monitor.py` (Web LAN Live Monitor port 8088), `webhook.py`, `config.py`, `ui_stage1.py`, `ui_dashboard.py`, `ui_stage2.py`, `ui_task_builder.py`, `ui_onboarder.py`. |
-| **Scripts & CI** | `scripts/cron_sync.py`, `.github/workflows/` | Đồng bộ định kỳ & deploy GitHub Pages (`sync-gh-pages.yml`, `sgl-cron-sync.yml`). |
-| **Tests** | `tests/*.mjs`, `tests/test_*.py` | Test hồi quy cho RBAC, QA counter/payroll, add-device reliability, print server và LAN Live Monitor. |
+| **Android Agent** | `android_agent/app/src/main/java/com/sgl/autosetup/` | `AgentService.java` (foreground service), `WebhookClient.java` (OkHttp3), `TaskExecutor.java` (HTTPS+allowlist+SHA-256), `DeviceInfo.java`, `IcsUiAutomator.java`, `ApkInstallHelper.java`, `PreShipCleaner.java`, `SmartWifiHelper.java`, `BootReceiver.java`, `MainActivity.java`, `Constants.java`. Release signing helper: `android_agent/scripts/init_release_keystore.ps1`. |
+| **Local Server** | `web_server.py` | HTTP server cục bộ (in tem, mở AnyDesk, Cloudflare Tunnel auto-sync, DPAPI token store qua `sgl_manager/token_store.py`). |
+| **PC App (Kho)** | `main.py`, `LAM_MASS_INSTALLER_1_v2.py`, `sgl_manager/` | Tool Tkinter tại kho: `adb_engine.py`, `printer_engine.py`, `token_store.py` (Windows DPAPI), `lan_monitor.py` (Web LAN Live Monitor port 8088), `webhook.py`, `config.py`, `ui_stage1.py`, `ui_dashboard.py`, `ui_stage2.py`, `ui_task_builder.py`, `ui_onboarder.py`. |
+| **Scripts & CI** | `scripts/cron_sync.py`, `.github/workflows/` | Đồng bộ định kỳ, deploy GitHub Pages & CI (`ci.yml`, `sync-gh-pages.yml`, `sgl-cron-sync.yml`). |
+| **Tests** | `tests/*.mjs`, `tests/test_*.py` | Test hồi quy cho RBAC, QA counter/payroll, add-device reliability, security group 1/2/3 (`test_security_group3.mjs`), print server/DPAPI và LAN Live Monitor. |
 | **Specs mới nhất** | `docs/superpowers/specs/` | Spec thiết kế cho RBAC (`2026-12-03`), QA Payroll (`2026-11-28`), Monthly QA Counter (`2026-11-27`), App Logo/Name (`2026-11-13`). |
 
 ### Thư mục/file nên BỎ QUA khi tìm kiếm code
@@ -64,12 +64,12 @@ node tests/test_monthly_qa_counter.mjs
 node tests/test_add_device_reliability.mjs
 node tests/test_browser_print_host.mjs
 
-# Chạy test Python (Local print server)
-python -m unittest tests/test_web_server_print.py
+# Chạy test Python trên Windows (luôn dùng py nếu python là Store stub)
+py -m unittest discover -s tests -p "test_*.py" -v
 
-# Build Android Agent APK (từ thư mục android_agent/)
+# Build & test Android Agent APK có ký release (từ thư mục android_agent/)
 cd android_agent
-.\gradlew.bat assembleRelease
+.\gradlew.bat test assembleRelease -Psgl.requireReleaseSigning=true
 ```
 
 ---

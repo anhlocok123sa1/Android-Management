@@ -5,7 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import androidx.core.content.ContextCompat;
+import android.os.Build;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,6 +24,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -32,20 +33,22 @@ import java.io.DataOutputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
 
     // =========================================================================
-    // DÁN LINK WEB APP GOOGLE SHEET CỦA BẠN VÀO GIỮA DẤU NGOẶC KÉP BÊN DƯỚI:
+    // ĐỊA CHỈ BACKEND MẶC ĐỊNH (DÙNG CHUNG TỪ Constants.WEBHOOK_URL = SUPABASE)
     // =========================================================================
-    private static final String GOOGLE_SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxqawYpW8SebK0EK21Cl7C2uw6vN3-Jr7vQIHSAbNxtwXA5H7c_lYRNhXuB7104P0NN/exec";
+    private static final String GOOGLE_SHEET_WEBHOOK_URL = Constants.WEBHOOK_URL;
 
     // Tên các file APK trên USB
     private static final String APK_ANYDESK = "02_anydesk.apk";
     private static final String APK_ADCONTROL = "03_adcontrol-aosp.apk";
     private static final String APK_RADIO_36 = "04_Audio_3.6_productionRelease.apk";
     private static final String APK_RADIO_166 = "radio.apk";
-    private static final String APK_ICS = "ics-android-box (2.0.0).apk";
+    private static final String APK_ICS = "ics-android-box-202.apk";
     private static final String ICS_PACKAGE_NAME = "com.app.ics_content_management";
 
     // Tên 4 Sheet trên Google Sheet theo đúng yêu cầu
@@ -280,7 +283,7 @@ public class MainActivity extends Activity {
         root.addView(utilRow);
 
         // =====================================================================
-        // NÚT 1-CHẠM: TẮT WIFI 4G (192.168.8.1) + TỰ XÓA APP
+        // NÚT 1-CHẠM: TẮT WIFI 4G (192.168.8.1) + DỌN RÁC & WI-FI + TỰ XÓA APP
         // =====================================================================
         btnSyncWifiAndDelete = new Button(this);
         btnSyncWifiAndDelete.setText("⚡ TẮT WIFI 4G (192.168.8.1) + TỰ XÓA 00_AUTOSETUP");
@@ -315,7 +318,11 @@ public class MainActivity extends Activity {
         // Tự động khởi động AgentService chạy ngầm để nhận lệnh từ xa
         try {
             Intent agentIntent = new Intent(this, AgentService.class);
-            ContextCompat.startForegroundService(this, agentIntent);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(agentIntent);
+            } else {
+                startService(agentIntent);
+            }
             log("🚀 Đã kích hoạt AgentService chạy nền (Heartbeat 5 phút/lần).");
         } catch (Exception e) {
             log("⚠ Không thể khởi động AgentService: " + e.getMessage());
@@ -451,16 +458,18 @@ public class MainActivity extends Activity {
     private void runDisableWifiAndSelfDelete() {
         setButtonsEnabled(false);
         log("==================================================");
-        log("⚡ [1-CHẠM] BẮT ĐẦU: TẮT WIFI 4G (192.168.8.1) -> TỰ XÓA 00_AUTOSETUP");
-        log(">>> [GIAI ĐOẠN 1/2] Đang tắt Wi-Fi 4G (192.168.8.1)...");
+        log("⚡ [1-CHẠM] BẮT ĐẦU: TẮT WIFI 4G (192.168.8.1) -> DỌN RÁC & WI-FI KHO -> TỰ XÓA 00_AUTOSETUP");
+        log(">>> [GIAI ĐOẠN 1/3] Đang tắt Wi-Fi 4G (192.168.8.1)...");
 
         runDisableSmartWifi4G(
                 () -> {
-                    log("✔ [GIAI ĐOẠN 1/2] Đã tắt Wi-Fi 4G thành công! Chờ 2.5 giây trước khi tự xóa 00_AutoSetup...");
+                    log("✔ [GIAI ĐOẠN 1/3] Đã tắt Wi-Fi 4G thành công! Chờ 2 giây trước khi dọn sạch Box...");
                     mainHandler.postDelayed(() -> new Thread(() -> {
-                        log(">>> [GIAI ĐOẠN 2/2] Đang tự xóa 00_AutoSetup...");
+                        log(">>> [GIAI ĐOẠN 2/3] Đang dọn rác QA và quên/tắt Wi-Fi nội bộ xưởng...");
+                        PreShipCleaner.runCleanup(true, true, this::runRootCommand, this::log);
+                        log(">>> [GIAI ĐOẠN 3/3] Đang dừng watchdog và tự xóa 00_AutoSetup...");
                         uninstallSelfApp();
-                    }).start(), 2500L);
+                    }).start(), 2000L);
                 },
                 () -> {
                     log("❌ [DỪNG] Tắt Wi-Fi 4G chưa hoàn tất -> GIỮ LẠI 00_AutoSetup để bạn kiểm tra!");
@@ -489,17 +498,11 @@ public class MainActivity extends Activity {
         }
         log("✔ Đã tìm thấy USB tại: " + usbDir);
 
-        // Tự động sao lưu các bộ cài từ USB vào bộ nhớ trong của Box (/sdcard/SGL_Backup_Apks)
-        // để khi sang Giai đoạn 2 (nhân viên vào AnyDesk dùng SIM) không cần cắm lại USB vẫn cài được 1.66 / ICS!
-        log("\n[Bước 3/8] Đang cài đặt AnyDesk + Radio 3.6 và tạo bản lưu dự phòng cho Giai đoạn 2...");
-        runRootCommand("mkdir -p " + LOCAL_BACKUP_DIR + " ; " +
-                "for f in \"" + APK_RADIO_36 + "\" \"" + APK_RADIO_166 + "\" \"" + APK_ICS + "\"; do " +
-                "  if [ -f \"" + usbDir + "/$f\" ]; then cp -f \"" + usbDir + "/$f\" \"" + LOCAL_BACKUP_DIR + "/$f\" 2>/dev/null; fi; " +
-                "done ; sync");
+        log("\n[Bước 3/8] Đang cài đặt AnyDesk + Radio 3.6 trực tiếp từ USB...");
 
         String[] stage1Apks = { APK_ANYDESK, APK_ADCONTROL, APK_RADIO_36 };
         for (String apk : stage1Apks) {
-            installApkFromUsbOrBackup(apk, usbDir);
+            installApkFromUsb(apk, usbDir);
         }
 
         String radio36Pkg = resolvePackageName(usbDir, APK_RADIO_36, "radio|audio|station|streamer");
@@ -586,7 +589,10 @@ public class MainActivity extends Activity {
         setStatusBanner(anydeskId, formattedMac, "");
         sendToProjectSheet(SHEET_ANDROID_MOI, anydeskId, formattedMac, "", usbDir);
 
-        log("\n[Bước 7/8] Đăng nhập tức thì Radio 3.6 (" + radioUser + " / " + radioPass + ")...");
+        log("\n[Bước 7/8] Tự động ngắt kết nối USB an toàn...");
+        safeUnmountUsbAfterInstall(usbDir);
+
+        log("\n[Bước 8/8] Đăng nhập tức thì Radio 3.6 (" + radioUser + " / " + radioPass + ")...");
         autoLoginRadioStation(radio36Pkg, radioUser, radioPass);
 
         log("🎉 HOÀN TẤT GIAI ĐOẠN 1! Mạch đã sẵn sàng chuyển sang xưởng lắp ráp.");
@@ -609,7 +615,7 @@ public class MainActivity extends Activity {
 
         // 2. Cài đặt chuẩn lại bản Radio 3.6
         log("[2/4] Đảm bảo cài đặt đúng phiên bản Radio 3.6 (" + APK_RADIO_36 + ")...");
-        installApkFromUsbOrBackup(APK_RADIO_36, usbDir);
+        installApkFromUsb(APK_RADIO_36, usbDir);
         bringAutoSetupToFront();
 
         // 3. Xuất AnyDesk & MAC ra Sheet "Radio 3.6"
@@ -618,6 +624,7 @@ public class MainActivity extends Activity {
         String mac = readFormattedMacAddress();
         setStatusBanner(anydeskId, mac, "");
         sendToProjectSheet(SHEET_RADIO_36, anydeskId, mac, "", usbDir);
+        safeUnmountUsbAfterInstall(usbDir);
 
         log("[4/4] Hoàn tất chốt dự án Radio 3.6!");
         if (autoRemoveSelf) {
@@ -644,10 +651,14 @@ public class MainActivity extends Activity {
 
         // 2. Cài đặt bản Radio 1.66 (radio.apk)
         log("[2/4] Đang cài đặt Radio 1.66 (" + APK_RADIO_166 + ")...");
-        boolean installed = installApkFromUsbOrBackup(APK_RADIO_166, usbDir);
+        ApkInstallHelper.InstallResult radio166Res = installApkFromUsbDetailed(APK_RADIO_166, usbDir);
         bringAutoSetupToFront();
-        if (!installed) {
-            log("❌ Cài đặt Radio 1.66 thất bại! Hãy kiểm tra file " + APK_RADIO_166 + " trên USB.");
+        if (!radio166Res.isSuccess()) {
+            if (radio166Res.status == ApkInstallHelper.InstallStatus.NOT_FOUND) {
+                log("❌ Không tìm thấy bộ cài " + APK_RADIO_166 + "! Hãy cắm USB chứa file " + APK_RADIO_166 + ".");
+            } else {
+                log("❌ Cài đặt Radio 1.66 thất bại! File APK bị lỗi/không trọn vẹn hoặc thiếu dung lượng (xem log phía trên).");
+            }
             setButtonsEnabled(true);
             return;
         }
@@ -658,6 +669,7 @@ public class MainActivity extends Activity {
         String mac = readFormattedMacAddress();
         setStatusBanner(anydeskId, mac, "");
         sendToProjectSheet(SHEET_RADIO_166, anydeskId, mac, "", usbDir);
+        safeUnmountUsbAfterInstall(usbDir);
 
         log("[4/4] Hoàn tất chốt dự án Radio 1.66!");
         if (autoRemoveSelf) {
@@ -686,14 +698,18 @@ public class MainActivity extends Activity {
         uninstallAppSilently(usbDir, APK_RADIO_36, "radio|audio|station|streamer");
         uninstallAppSilently(usbDir, APK_RADIO_166, "radio|audio|station|streamer");
 
-        // 2. Cài đặt ứng dụng ICS (ics-android-box (2.0.0).apk)
+        // 2. Cài đặt ứng dụng ICS (ics-android-box-202.apk)
         String checkIcsInstalled = runRootCommand("pm list packages " + ICS_PACKAGE_NAME + " 2>/dev/null");
         if (checkIcsInstalled.isEmpty()) {
             log("[2/6] Đang cài đặt ứng dụng ICS (" + APK_ICS + ")...");
-            boolean installed = installApkFromUsbOrBackup(APK_ICS, usbDir);
+            ApkInstallHelper.InstallResult icsRes = installApkFromUsbDetailed(APK_ICS, usbDir);
             bringAutoSetupToFront();
-            if (!installed) {
-                log("❌ Không tìm thấy bộ cài " + APK_ICS + "! Hãy cắm USB chứa file " + APK_ICS + ".");
+            if (!icsRes.isSuccess()) {
+                if (icsRes.status == ApkInstallHelper.InstallStatus.NOT_FOUND) {
+                    log("❌ Không tìm thấy bộ cài " + APK_ICS + "! Hãy cắm USB chứa file " + APK_ICS + ".");
+                } else {
+                    log("❌ Cài đặt " + APK_ICS + " thất bại! File APK bị lỗi/chưa chép đủ dung lượng hoặc bộ nhớ máy không đủ (xem đường dẫn & lỗi chi tiết ở trên). Hãy chép lại file " + APK_ICS + " chuẩn vào USB rồi thử lại.");
+                }
                 setButtonsEnabled(true);
                 return;
             }
@@ -701,9 +717,14 @@ public class MainActivity extends Activity {
             log("[2/6] Ứng dụng ICS (" + ICS_PACKAGE_NAME + ") đã có sẵn trên mạch.");
         }
 
-        // 3. Mở ICS 5 giây để trích xuất chính xác Mã ICS từ giao diện (idx=4, android.view.View)
-        log("[3/6] Đang mở ứng dụng ICS để lấy Mã ICS thiết bị...");
-        String icsCode = extractIcsCodeFromUi(usbDir, false);
+        // 3 & 4. Mở ICS 1 lần duy nhất -> trích xuất Mã ICS + tái sử dụng ngay XML để bấm Đăng ký thiết bị
+        log("[3/6] Đang mở ứng dụng ICS để đọc Mã ICS (tối ưu tốc độ)...");
+        String icsPkg = resolvePackageName(usbDir, APK_ICS, "ics_content_management|ics");
+        if (icsPkg.isEmpty()) {
+            icsPkg = ICS_PACKAGE_NAME;
+        }
+        DeviceInfo.IcsUiCapture icsCapture = DeviceInfo.extractIcsCodeWithUiDump(this, icsPkg, "vnpt.smartcomm.radio");
+        String icsCode = icsCapture.icsCode;
         if (icsCode.isEmpty()) {
             icsCode = DeviceInfo.extractIcsMacIfPresent(this);
         }
@@ -715,14 +736,11 @@ public class MainActivity extends Activity {
         }
         log("✔ Đã lấy được Mã ICS chuẩn: " + icsCode);
 
-        // 4. Tự động bấm đăng ký thiết bị VNPT ICS (-> | OK Bước 1 Token | OK Bước 2 Topic)
+        // 4. Tự động bấm đăng ký thiết bị VNPT ICS ngay bằng XML vừa dump (-> | OK Bước 1 Token | OK Bước 2 Topic)
         log("[4/6] Đang tự động đăng ký thiết bị trên app VNPT ICS...");
-        String icsPkg = resolvePackageName(usbDir, APK_ICS, "ics_content_management|ics");
-        if (icsPkg.isEmpty()) {
-            icsPkg = ICS_PACKAGE_NAME;
-        }
+        String resolvedIcsPkg = !icsCapture.resolvedPkg.isEmpty() ? icsCapture.resolvedPkg : icsPkg;
         IcsUiAutomator.RegistrationResult regRes = IcsUiAutomator.registerDevice(
-                this, icsPkg, "vnpt.smartcomm.radio", this::log);
+                this, resolvedIcsPkg, "vnpt.smartcomm.radio", icsCapture.uiXml, this::log);
         bringAutoSetupToFront();
         if (regRes.success) {
             log("✔ " + regRes.message);
@@ -736,6 +754,7 @@ public class MainActivity extends Activity {
         String mac = readFormattedMacAddress();
         setStatusBanner(anydeskId, mac, icsCode);
         sendToProjectSheet(SHEET_ICS, anydeskId, mac, icsCode, usbDir);
+        safeUnmountUsbAfterInstall(usbDir);
 
         log("[6/6] Hoàn tất chốt dự án VNPT ICS!");
         if (autoRemoveSelf) {
@@ -746,36 +765,56 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // HÀM DÙNG CHUNG: CÀI APK TỪ USB HOẶC TỪ BỘ NHỚ DỰ PHÒNG TRÊN MẠCH
+    // HÀM DÙNG CHUNG: CÀI APK TRỰC TIẾP TỪ USB
     // =========================================================================
-    private boolean installApkFromUsbOrBackup(String apkFileName, String usbDir) {
-        String sourcePath = "";
-        if (!usbDir.isEmpty()) {
-            String existsOnUsb = runRootCommand("if [ -f \"" + usbDir + "/" + apkFileName + "\" ]; then echo 'YES'; fi");
-            if ("YES".equals(existsOnUsb)) {
-                sourcePath = usbDir + "/" + apkFileName;
-            }
-        }
-        if (sourcePath.isEmpty()) {
-            String existsInBackup = runRootCommand("if [ -f \"" + LOCAL_BACKUP_DIR + "/" + apkFileName + "\" ]; then echo 'YES'; fi");
-            if ("YES".equals(existsInBackup)) {
-                sourcePath = LOCAL_BACKUP_DIR + "/" + apkFileName;
-                log("   (Sử dụng file dự phòng có sẵn trên mạch: " + apkFileName + ")");
-            }
-        }
-        if (sourcePath.isEmpty()) {
-            log("   ❌ Không tìm thấy file: " + apkFileName);
-            return false;
+    private boolean installApkFromUsb(String apkFileName, String usbDir) {
+        return installApkFromUsbDetailed(apkFileName, usbDir).isSuccess();
+    }
+
+    private ApkInstallHelper.InstallResult installApkFromUsbDetailed(String apkFileName, String usbDir) {
+        String rawCandidates = runRootCommand(
+                ApkInstallHelper.buildFindApkCandidatesCommand(apkFileName, usbDir)
+        );
+        java.util.List<String> candidates = ApkInstallHelper.parseCandidatePaths(rawCandidates);
+        if (candidates.isEmpty()) {
+            log("   ❌ Không tìm thấy file " + apkFileName + " trên USB!");
+            return new ApkInstallHelper.InstallResult(ApkInstallHelper.InstallStatus.NOT_FOUND, "", "File not found on USB");
         }
 
-        log("⏳ Đang cài đặt: " + apkFileName + " ...");
-        String cmd = "cp \"" + sourcePath + "\" /data/local/tmp/temp_install.apk && " +
-                "chmod 644 /data/local/tmp/temp_install.apk && " +
-                "pm install -r -g /data/local/tmp/temp_install.apk 2>&1 ; " +
-                "rm -f /data/local/tmp/temp_install.apk";
-        String res = runRootCommand(cmd);
-        log("   -> Kết quả: " + res);
-        return res.contains("Success");
+        String lastSource = "";
+        String lastError = "";
+        for (int i = 0; i < candidates.size(); i++) {
+            String sourcePath = candidates.get(i);
+            lastSource = sourcePath;
+            log("   (Nguồn USB: " + sourcePath + ")");
+
+            log("⏳ Đang cài đặt: " + apkFileName + " ...");
+            String rawRes = runRootCommand(ApkInstallHelper.buildInstallApkCommand(sourcePath));
+            long fileSize = ApkInstallHelper.parseReportedFileSize(rawRes);
+            String cleanRes = ApkInstallHelper.stripInternalMarkers(rawRes);
+
+            if (fileSize >= 0) {
+                log("   -> Kích thước file: " + ApkInstallHelper.formatFileSizeMb(fileSize) + " (" + fileSize + " bytes)");
+            }
+
+            if (cleanRes.contains("SGL_ERR_EMPTY_FILE")) {
+                lastError = "File APK rỗng (0 bytes): " + sourcePath;
+                log("   ⚠ Bỏ qua file rỗng (0 bytes): " + sourcePath);
+                continue;
+            }
+
+            log("   -> Kết quả: " + cleanRes);
+            if (cleanRes.contains("Success")) {
+                return new ApkInstallHelper.InstallResult(ApkInstallHelper.InstallStatus.SUCCESS, sourcePath, cleanRes);
+            }
+
+            lastError = cleanRes;
+            if (i + 1 < candidates.size()) {
+                log("   ⚠ Cài từ [" + sourcePath + "] thất bại -> Đang thử đường dẫn USB tiếp theo...");
+            }
+        }
+
+        return new ApkInstallHelper.InstallResult(ApkInstallHelper.InstallStatus.INSTALL_FAILED, lastSource, lastError);
     }
 
     private void uninstallAppSilently(String usbDir, String apkFileName, String fallbackRegex) {
@@ -798,23 +837,7 @@ public class MainActivity extends Activity {
         }
         String cleanAd = anydeskId != null ? anydeskId.replaceAll("[^0-9]", "").trim() : "";
 
-        // 1. Lưu file CSV dự phòng theo tên dự án trên USB (hoặc /sdcard/Download)
-        String backupDir = usbDir.isEmpty() ? "/sdcard/Download" : usbDir;
-        String safeFileName = "Danh_sach_" + sheetName.replace(" ", "_") + ".csv";
-        String csvLine = SHEET_ICS.equals(sheetName)
-                ? (cleanAd + "," + icsCode + "," + mac)
-                : (cleanAd + "," + mac);
-        String csvHeader = SHEET_ICS.equals(sheetName) ? "AnyDesk_ID,Ma_ICS,MAC" : "AnyDesk_ID,MAC";
-
-        runRootCommand(
-                "if [ ! -f \"" + backupDir + "/" + safeFileName + "\" ]; then " +
-                        "  echo '" + csvHeader + "' > \"" + backupDir + "/" + safeFileName + "\" ; " +
-                        "fi ; " +
-                        "echo \"" + csvLine + "\" >> \"" + backupDir + "/" + safeFileName + "\" ; sync"
-        );
-        log("✔ Đã lưu bản dự phòng tại: " + backupDir + "/" + safeFileName);
-
-        // 2. Bắn dữ liệu lên Google Sheet bằng OkHttp (timeout 60s + retry tự động + kiểm tra JSON)
+        // Bắn dữ liệu lên Google Sheet bằng OkHttp (timeout 60s + retry tự động + kiểm tra JSON)
         String webhookUrl = getWebhookUrl(usbDir);
         if (webhookUrl.isEmpty() || webhookUrl.contains("DAN_LINK_GOOGLE_SCRIPT")) {
             log("⚠ Bạn chưa dán link Google Apps Script (hoặc file sheet_url.txt trên USB).");
@@ -910,9 +933,12 @@ public class MainActivity extends Activity {
     private void uninstallSelfApp() {
         setButtonsEnabled(false);
         log("==================================================");
-        log("⏳ Đang xóa bộ nhớ tạm và tự động gỡ ứng dụng 00_AutoSetup khỏi mạch...");
+        log("⏳ Đang dừng watchdog, xóa bộ nhớ tạm và tự động gỡ ứng dụng 00_AutoSetup khỏi mạch...");
         String myPkg = getPackageName();
-        runRootCommand("nohup sh -c 'rm -rf " + LOCAL_BACKUP_DIR + "; input keyevent 3; sleep 1; pm uninstall " + myPkg + "' >/dev/null 2>&1 &");
+        String cleanupCmd = PreShipCleaner.buildStopWatchdogCommand()
+                + "; " + PreShipCleaner.buildTempCleanupCommand()
+                + "; input keyevent 3; sleep 1; pm uninstall " + myPkg;
+        runRootCommand("nohup sh -c '" + cleanupCmd + "' >/dev/null 2>&1 &");
     }
 
     private void setStatusBanner(String anydeskId, String mac, String icsCode) {
@@ -968,26 +994,35 @@ public class MainActivity extends Activity {
                 "3. Cài lẻ VNPT ICS (" + APK_ICS + ")"
         };
         new AlertDialog.Builder(this)
-                .setTitle("CÀI ĐẶT LẺ ỨNG DỤNG (TỪ USB / BỘ NHỚ DỰ PHÒNG)")
+                .setTitle("CÀI ĐẶT LẺ ỨNG DỤNG (TỪ USB)")
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) {
                         new Thread(() -> {
                             setButtonsEnabled(false);
-                            installApkFromUsbOrBackup(APK_RADIO_36, findUsbAppFolder());
+                            String usbDir = findUsbAppFolder();
+                            if (installApkFromUsb(APK_RADIO_36, usbDir)) {
+                                safeUnmountUsbAfterInstall(usbDir);
+                            }
                             bringAutoSetupToFront();
                             setButtonsEnabled(true);
                         }).start();
                     } else if (which == 1) {
                         new Thread(() -> {
                             setButtonsEnabled(false);
-                            installApkFromUsbOrBackup(APK_RADIO_166, findUsbAppFolder());
+                            String usbDir = findUsbAppFolder();
+                            if (installApkFromUsb(APK_RADIO_166, usbDir)) {
+                                safeUnmountUsbAfterInstall(usbDir);
+                            }
                             bringAutoSetupToFront();
                             setButtonsEnabled(true);
                         }).start();
                     } else if (which == 2) {
                         new Thread(() -> {
                             setButtonsEnabled(false);
-                            installApkFromUsbOrBackup(APK_ICS, findUsbAppFolder());
+                            String usbDir = findUsbAppFolder();
+                            if (installApkFromUsb(APK_ICS, usbDir)) {
+                                safeUnmountUsbAfterInstall(usbDir);
+                            }
                             bringAutoSetupToFront();
                             setButtonsEnabled(true);
                         }).start();
@@ -1280,32 +1315,51 @@ public class MainActivity extends Activity {
 
     private String runRootCommand(String command) {
         StringBuilder output = new StringBuilder();
+        Process process = null;
+        String marker = "EOF_SGL_MAIN_" + UUID.randomUUID().toString().replace("-", "");
+        String markerFb = marker + "_FB";
         try {
-            Process process = Runtime.getRuntime().exec("su");
-            DataOutputStream os = new DataOutputStream(process.getOutputStream());
-            os.writeBytes("if command -v nsenter >/dev/null 2>&1; then\n");
-            os.writeBytes("  nsenter -t 1 -m -- /system/bin/sh << 'EOF_SGL_CMD'\n");
-            os.writeBytes(command + "\n");
-            os.writeBytes("EOF_SGL_CMD\n");
-            os.writeBytes("  if [ $? -ne 0 ]; then\n");
-            os.writeBytes("    /system/bin/sh << 'EOF_SGL_CMD_FB'\n");
-            os.writeBytes(command + "\n");
-            os.writeBytes("EOF_SGL_CMD_FB\n");
-            os.writeBytes("  fi\n");
-            os.writeBytes("else\n");
-            os.writeBytes(command + "\n");
-            os.writeBytes("fi\n");
-            os.writeBytes("exit\n");
-            os.flush();
-
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append("\n");
+            process = new ProcessBuilder("su").redirectErrorStream(true).start();
+            try (DataOutputStream os = new DataOutputStream(process.getOutputStream())) {
+                os.writeBytes("if command -v nsenter >/dev/null 2>&1; then\n");
+                os.writeBytes("  nsenter -t 1 -m -- /system/bin/sh << '" + marker + "'\n");
+                os.writeBytes(command + "\n");
+                os.writeBytes(marker + "\n");
+                os.writeBytes("  if [ $? -ne 0 ]; then\n");
+                os.writeBytes("    /system/bin/sh << '" + markerFb + "'\n");
+                os.writeBytes(command + "\n");
+                os.writeBytes(markerFb + "\n");
+                os.writeBytes("  fi\n");
+                os.writeBytes("else\n");
+                os.writeBytes(command + "\n");
+                os.writeBytes("fi\n");
+                os.writeBytes("exit\n");
+                os.flush();
             }
-            process.waitFor();
+
+            final Process procRef = process;
+            Thread readerThread = new Thread(() -> {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(procRef.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        output.append(line).append("\n");
+                    }
+                } catch (Exception ignored) {}
+            }, "SGL-RootRead-Main");
+            readerThread.start();
+
+            boolean finished = process.waitFor(60, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                log("Cảnh báo: Lệnh Root quá thời gian chờ.");
+            }
+            readerThread.join(1000);
         } catch (Exception e) {
             log("Lỗi quyền Root: " + e.getMessage());
+        } finally {
+            if (process != null) {
+                try { process.destroy(); } catch (Exception ignored) {}
+            }
         }
         return output.toString().trim();
     }
@@ -1315,11 +1369,35 @@ public class MainActivity extends Activity {
     }
 
     private String findUsbAppFolder() {
-        String cmd = "for p in /sdcard/SGL_Backup_Apks /mnt/media_rw/* /storage/* /mnt/usb_storage/*; do " +
-                "  if [ -d \"$p/App box\" ]; then echo \"$p/App box\"; break; fi; " +
-                "  if [ -f \"$p/" + APK_ANYDESK + "\" ] || [ -f \"$p/" + APK_RADIO_36 + "\" ] || [ -f \"$p/" + APK_RADIO_166 + "\" ] || [ -f \"$p/" + APK_ICS + "\" ]; then echo \"$p\"; break; fi; " +
-                "done 2>/dev/null";
+        String cmd = ApkInstallHelper.buildFindUsbAppFolderCommand(
+                new String[]{ APK_ANYDESK, APK_RADIO_36, APK_RADIO_166, APK_ICS }
+        );
         return runRootCommand(cmd);
+    }
+
+    private void safeUnmountUsbAfterInstall(String usbDir) {
+        if (usbDir == null || usbDir.trim().isEmpty()) {
+            return;
+        }
+        String rawOut = runRootCommand(ApkInstallHelper.buildSafeUnmountUsbCommand(usbDir));
+        ApkInstallHelper.UsbUnmountResult res = ApkInstallHelper.parseUsbUnmountResult(rawOut);
+        if (res.status == ApkInstallHelper.UsbUnmountStatus.UNMOUNTED) {
+            log("✅ ĐÃ NGẮT USB AN TOÀN (" + res.detail + ") — Có thể rút USB khỏi Box ngay!");
+            runOnUiThread(() -> Toast.makeText(
+                    MainActivity.this,
+                    "Đã ngắt USB an toàn — Có thể rút USB",
+                    Toast.LENGTH_LONG
+            ).show());
+        } else if (res.status == ApkInstallHelper.UsbUnmountStatus.REMOUNTED_RO) {
+            log("🛡 ĐÃ KHÓA USB CHỈ ĐỌC (" + res.detail + ") — An toàn để rút USB!");
+            runOnUiThread(() -> Toast.makeText(
+                    MainActivity.this,
+                    "Đã khóa USB chỉ đọc — An toàn để rút USB",
+                    Toast.LENGTH_LONG
+            ).show());
+        } else if (res.status == ApkInstallHelper.UsbUnmountStatus.FAILED) {
+            log("⚠ Chưa thể tự ngắt USB (" + res.detail + "). Vui lòng đợi 3 giây hoặc ngắt USB trong Cài đặt trước khi rút.");
+        }
     }
 
     private String resolvePackageName(String usbDir, String apkFileName, String fallbackRegex) {
@@ -1327,12 +1405,12 @@ public class MainActivity extends Activity {
             String checkIcs = runRootCommand("pm list packages " + ICS_PACKAGE_NAME + " 2>/dev/null");
             if (!checkIcs.isEmpty()) return ICS_PACKAGE_NAME;
         }
-        String checkSource = !usbDir.isEmpty() ? (usbDir + "/" + apkFileName) : (LOCAL_BACKUP_DIR + "/" + apkFileName);
-        String copyRes = runRootCommand(
+        String checkSource = !usbDir.isEmpty() ? (usbDir + "/" + apkFileName) : "";
+        String copyRes = !checkSource.isEmpty() ? runRootCommand(
                 "if [ -f \"" + checkSource + "\" ]; then " +
                         "  cp \"" + checkSource + "\" /data/local/tmp/probe.apk && chmod 644 /data/local/tmp/probe.apk && echo 'COPIED'; " +
                         "fi"
-        );
+        ) : "";
         if ("COPIED".equals(copyRes)) {
             try {
                 PackageManager pm = getPackageManager();
@@ -1352,10 +1430,10 @@ public class MainActivity extends Activity {
     }
 
     private String getWebhookUrl(String usbDir) {
-        String webhookUrl = GOOGLE_SHEET_WEBHOOK_URL;
+        String webhookUrl = Constants.WEBHOOK_URL;
         if (!usbDir.isEmpty()) {
             String urlFromUsb = runRootCommand("if [ -f \"" + usbDir + "/sheet_url.txt\" ]; then head -n 1 \"" + usbDir + "/sheet_url.txt\" | tr -d '\\r\\n '; fi");
-            if (urlFromUsb.startsWith("https://script.google.com")) {
+            if (urlFromUsb.startsWith("https://")) {
                 webhookUrl = urlFromUsb;
             }
         }
@@ -1384,18 +1462,35 @@ public class MainActivity extends Activity {
         return DeviceInfo.getAnydeskId();
     }
 
+    private static String shSingleQuoteEscape(String value) {
+        if (value == null) return "";
+        return value.replace("'", "'\\''");
+    }
+
+    private static String xmlEscapeAttr(String value) {
+        if (value == null) return "";
+        return value
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
+    }
+
     private void autoLoginRadioStation(String radioPkg, String user, String pass) {
-        if (radioPkg == null || radioPkg.isEmpty()) {
+        if (radioPkg == null || radioPkg.isEmpty() || !radioPkg.matches("^[a-zA-Z0-9_.]+$")) {
             radioPkg = "vn.phitn.app.radiostation";
         }
+        String safePass = shSingleQuoteEscape(pass);
+        String safeUser = shSingleQuoteEscape(xmlEscapeAttr(user));
         String loginCmd =
-                "PASS_MD5=$(printf '%s' '" + pass + "' | md5sum | cut -d' ' -f1) ; " +
+                "PASS_MD5=$(printf '%s' '" + safePass + "' | md5sum | cut -d' ' -f1) ; " +
                 "for pkg in " + radioPkg + " vn.phitn.app.radiostation com.radiostation; do " +
                 "  am force-stop $pkg 2>/dev/null ; " +
                 "  for base in /data_mirror/data_ce/null/0/$pkg /data/user/0/$pkg /data/data/$pkg; do " +
                 "    if [ -d \"$base\" ]; then " +
                 "      mkdir -p \"$base/shared_prefs\" 2>/dev/null ; " +
-                "      printf '<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\" ?>\\n<map>\\n    <string name=\"user_info\">{&quot;username&quot;:&quot;%s&quot;,&quot;password&quot;:&quot;%s&quot;}</string>\\n</map>\\n' '" + user + "' \"$PASS_MD5\" > \"$base/shared_prefs/${pkg}_preferences.xml\" ; " +
+                "      printf '<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\" ?>\\n<map>\\n    <string name=\"user_info\">{&quot;username&quot;:&quot;%s&quot;,&quot;password&quot;:&quot;%s&quot;}</string>\\n</map>\\n' '" + safeUser + "' \"$PASS_MD5\" > \"$base/shared_prefs/${pkg}_preferences.xml\" ; " +
                 "      OWNER=$(stat -c '%u:%g' \"$base\" 2>/dev/null) ; " +
                 "      if [ -n \"$OWNER\" ]; then chown -R $OWNER \"$base/shared_prefs\" 2>/dev/null; fi ; " +
                 "      chmod 660 \"$base/shared_prefs/\"*.xml 2>/dev/null ; " +
@@ -1471,6 +1566,7 @@ public class MainActivity extends Activity {
 
         String verifyFiles = runRootCommand("ls -la \"" + usbDir + "/anydesk_config/\" 2>&1");
         log("✔ ĐÃ LƯU MẪU MẬT KHẨU ANYDESK VÀO USB:\n" + verifyFiles);
+        safeUnmountUsbAfterInstall(usbDir);
         runRootCommand("monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1");
         try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
         bringAutoSetupToFront();

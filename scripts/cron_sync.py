@@ -110,10 +110,13 @@ def load_tokens(use_local_token: bool) -> tuple[str, str]:
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         local_file = os.path.join(repo_root, ".sgl_local_token")
         if os.path.isfile(local_file):
-            with open(local_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                auth_token = str(data.get("auth_token", "")).strip()
-                legacy_token = str(data.get("legacy_token", "")).strip()
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            from sgl_manager.token_store import load_token_dict
+
+            data = load_token_dict(local_file, migrate_plaintext=True)
+            auth_token = str(data.get("auth_token", "")).strip()
+            legacy_token = str(data.get("legacy_token", "")).strip()
 
     return auth_token, legacy_token
 

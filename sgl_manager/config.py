@@ -33,7 +33,7 @@ APK_ANYDESK = "02_anydesk.apk"
 APK_ADCONTROL = "03_adcontrol-aosp.apk"
 APK_RADIO_36 = "04_Audio_3.6_productionRelease.apk"
 APK_RADIO_166 = "radio.apk"
-APK_ICS = "ics-android-box (2.0.0).apk"
+APK_ICS = "ics-android-box-202.apk"
 LOCAL_BACKUP_DIR = "/sdcard/SGL_Backup_Apks"
 
 # File log debug cho ADB và hệ thống
@@ -74,6 +74,16 @@ def get_anydesk_exe():
         return "anydesk"
     return None
 
+def _win_normal_startupinfo():
+    """Đảm bảo cửa sổ GUI (AnyDesk) luôn hiện bình thường, không kế thừa trạng thái ẩn/thu nhỏ từ tiến trình cha."""
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 1  # SW_SHOWNORMAL
+    return si
+
+
 def open_anydesk_session(ad_id: str, password: str = DEFAULT_ANYDESK_PASS, clipboard_fn=None):
     """
     Khởi chạy AnyDesk kết nối tới remote ID và tự động nạp mật khẩu unattended access qua pipe (--with-password).
@@ -109,11 +119,19 @@ def open_anydesk_session(ad_id: str, password: str = DEFAULT_ANYDESK_PASS, clipb
 
     try:
         # Khong truyen CREATE_NO_WINDOW cho ung dung GUI (AnyDesk.exe) de tranh an cua so/gian doan pipe tren Windows
+        popen_kwargs = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        si = _win_normal_startupinfo()
+        if si is not None:
+            popen_kwargs["startupinfo"] = si
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         proc = subprocess.Popen(
             [exe, clean_id, "--with-password"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            **popen_kwargs,
         )
         if proc.stdin:
             try:
@@ -136,7 +154,11 @@ def open_anydesk_file_transfer(ad_id: str):
     if not exe:
         return False, "Không tìm thấy file AnyDesk.exe trên máy tính."
     try:
-        subprocess.Popen([exe, clean_id, "--file-transfer"])
+        popen_kwargs = {}
+        si = _win_normal_startupinfo()
+        if si is not None:
+            popen_kwargs["startupinfo"] = si
+        subprocess.Popen([exe, clean_id, "--file-transfer"], **popen_kwargs)
         return True, f"Đã mở cửa sổ truyền file AnyDesk tới ID: {clean_id}"
     except Exception as e:
         return False, f"Lỗi mở truyền file AnyDesk: {e}"

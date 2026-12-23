@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import subprocess
 import threading
@@ -109,6 +110,38 @@ def render_label_15x40(anydesk_id: str, iot_id: str) -> Image.Image:
     # Xoay -90 độ để khớp hướng đẩy giấy của đầu in nhiệt (đầu in 96px x chiều dài 320px)
     return canvas.rotate(-90, expand=True)
 
+
+def render_anydesk_text_label_15x40(anydesk_id: str) -> Image.Image:
+    """
+    Vẽ con tem 15x40mm chỉ gồm dãy số AnyDesk ID (cỡ chữ lớn, in đậm, căn giữa, không mã vạch).
+    """
+    canvas_w, canvas_h = LABEL_LENGTH_PX, LABEL_WIDTH_PX  # 320 x 96
+    canvas = Image.new("L", (canvas_w, canvas_h), color=255)
+    draw = ImageDraw.Draw(canvas)
+
+    anydesk_clean = str(anydesk_id or "").replace(" ", "").strip() or "000000000"
+
+    max_w = 276  # Chừa đệm an toàn trước mép cắt nhãn (~34px ở bên phải)
+    max_h = 82
+    chosen_font = get_best_font(size=24, bold=True)
+    for sz in range(56, 18, -2):
+        f_test = get_best_font(size=sz, bold=True)
+        bbox = draw.textbbox((0, 0), anydesk_clean, font=f_test)
+        tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+        if tw <= max_w and th <= max_h:
+            chosen_font = f_test
+            break
+
+    bbox = draw.textbbox((0, 0), anydesk_clean, font=chosen_font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    x = 6 + (max_w - tw) // 2 - bbox[0]
+    y = (canvas_h - th) // 2 - bbox[1]
+    draw.text((x, y), anydesk_clean, fill=0, font=chosen_font)
+
+    return canvas.rotate(-90, expand=True)
+
 def build_d11_raster_payload(img: Image.Image, density: int = 3) -> bytes:
     """
     Đóng gói dữ liệu ảnh nhãn thành chuỗi byte nhị phân chuẩn giao thức AiYin D11S / Fichero:
@@ -120,7 +153,8 @@ def build_d11_raster_payload(img: Image.Image, density: int = 3) -> bytes:
     - Stop: 10 FF FE 45
     """
     w, h = img.size
-    assert w == LABEL_WIDTH_PX, f"Độ rộng nhãn phải là {LABEL_WIDTH_PX}px, hiện tại là {w}px"
+    if w != LABEL_WIDTH_PX:
+        raise ValueError(f"Độ rộng nhãn phải là {LABEL_WIDTH_PX}px, hiện tại là {w}px")
 
     payload = bytearray()
     # Khởi tạo thông số máy in
@@ -153,12 +187,15 @@ def build_d11_raster_payload(img: Image.Image, density: int = 3) -> bytes:
 def ensure_printer_installed(printer_name: str = PRINTER_NAME) -> bool:
     """Kiểm tra và tự động kích hoạt máy in trong Windows nếu chưa có."""
     try:
+        clean_name = str(printer_name or "").strip()
+        if not clean_name or not re.fullmatch(r"[A-Za-z0-9_ .-]+", clean_name):
+            return False
         printers = [p[2] for p in win32print.EnumPrinters(2)]
-        if printer_name in printers:
+        if clean_name in printers:
             return True
-        
+
         # Nếu chưa có -> Tự động thêm máy in vào USB001
-        cmd = f'Add-Printer -Name "{printer_name}" -DriverName "Generic / Text Only" -PortName "USB001"'
+        cmd = f'Add-Printer -Name "{clean_name}" -DriverName "Generic / Text Only" -PortName "USB001"'
         res = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True)
         return res.returncode == 0
     except Exception:
@@ -195,6 +232,34 @@ def print_box_label(anydesk_id: str, iot_id: str, printer_name: str = PRINTER_NA
             win32print.ClosePrinter(hPrinter)
 
         return True, f"Đã in tem thành công cho Box (AnyDesk: {anydesk_id} | IoT: {iot_id})"
+    except Exception as e:
+        return False, f"Lỗi khi gửi lệnh in: {str(e)}"
+
+
+def print_anydesk_only_label(anydesk_id: str, printer_name: str = PRINTER_NAME) -> Tuple[bool, str]:
+    """In tem chỉ chứa dãy số AnyDesk ID (không mã vạch) ra máy in AiYin_D11."""
+    if os.environ.get("SGL_MOCK_PRINT") == "1":
+        return True, f"[MOCK] Đã in tem số AnyDesk giả lập ({anydesk_id})"
+
+    try:
+        if not ensure_printer_installed(printer_name):
+            return False, f"Không tìm thấy máy in '{printer_name}' trên Windows và không thể tự động kết nối USB001."
+
+        img = render_anydesk_text_label_15x40(anydesk_id=anydesk_id)
+        raw_payload = build_d11_raster_payload(img)
+
+        hPrinter = win32print.OpenPrinter(printer_name)
+        try:
+            job_name = f"AnyDeskOnly_{anydesk_id}"
+            win32print.StartDocPrinter(hPrinter, 1, (job_name, None, "RAW"))
+            win32print.StartPagePrinter(hPrinter)
+            win32print.WritePrinter(hPrinter, raw_payload)
+            win32print.EndPagePrinter(hPrinter)
+            win32print.EndDocPrinter(hPrinter)
+        finally:
+            win32print.ClosePrinter(hPrinter)
+
+        return True, f"Đã in dãy số AnyDesk ({anydesk_id}) thành công"
     except Exception as e:
         return False, f"Lỗi khi gửi lệnh in: {str(e)}"
 

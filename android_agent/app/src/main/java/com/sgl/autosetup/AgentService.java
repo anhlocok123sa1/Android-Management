@@ -10,12 +10,12 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
-import androidx.core.app.NotificationCompat;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 public class AgentService extends Service {
 
@@ -25,7 +25,10 @@ public class AgentService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean initialSyncDone = false;
     private volatile String lastSyncedAnydeskId = "";
+    private volatile String lastSyncedSoftware = "";
+    private volatile String lastSyncedMacIcs = "";
     private volatile long lastHeartbeatMs = 0L;
+    private final ReentrantLock syncLock = new ReentrantLock();
     private Thread pollingThread;
     private WebhookClient webhookClient;
     private TaskExecutor taskExecutor;
@@ -63,6 +66,13 @@ public class AgentService extends Service {
         return START_STICKY;
     }
 
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w(Constants.TAG, "ForegroundService timeout reached (fgsType=" + fgsType + "), stopping cleanly.");
+        isRunning = false;
+        stopSelf(startId);
+    }
+
     private void ensureBackgroundKeepAlive() {
         new Thread(() -> {
             try {
@@ -72,7 +82,7 @@ public class AgentService extends Service {
                         "cmd appops set " + pkg + " RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
                         "cmd appops set " + pkg + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
                         "if [ ! -f /data/local/tmp/sgl_agent_wd.pid ] || ! kill -0 $(cat /data/local/tmp/sgl_agent_wd.pid 2>/dev/null) 2>/dev/null; then " +
-                        "  nohup sh -c 'echo $$ > /data/local/tmp/sgl_agent_wd.pid; while true; do sleep 180; am start-foreground-service -n " + pkg + "/.AgentService >/dev/null 2>&1 || am startservice -n " + pkg + "/.AgentService >/dev/null 2>&1; done' >/dev/null 2>&1 & " +
+                        "  nohup sh -c 'echo $$ > /data/local/tmp/sgl_agent_wd.pid; c=0; while true; do sleep 180; c=$((c+1)); if ! pidof " + pkg + " >/dev/null 2>&1 || [ $((c % 5)) -eq 0 ]; then am start-foreground-service -n " + pkg + "/.AgentService >/dev/null 2>&1 || am startservice -n " + pkg + "/.AgentService >/dev/null 2>&1; fi; done' >/dev/null 2>&1 & " +
                         "fi";
                 DeviceInfo.runRootCommand(cmd);
             } catch (Exception ignored) {}
@@ -119,6 +129,18 @@ public class AgentService extends Service {
     }
 
     private void performHeartbeatAndTaskCheck() {
+        if (!syncLock.tryLock()) {
+            Log.d(Constants.TAG, "Heartbeat/task check already in progress, skipping overlapping run.");
+            return;
+        }
+        try {
+            performHeartbeatAndTaskCheckInternal();
+        } finally {
+            syncLock.unlock();
+        }
+    }
+
+    private void performHeartbeatAndTaskCheckInternal() {
         String mac = DeviceInfo.getMac();
         String anydeskId = readAnydeskId();
 
@@ -146,24 +168,36 @@ public class AgentService extends Service {
         String appVersion = DeviceInfo.getAppVersion(this);
         String ip = DeviceInfo.getIpAddress();
         String software = DeviceInfo.detectInstalledSoftware(this);
-        String macIcs = "VNPT ICS".equals(software) ? DeviceInfo.extractIcsMacIfPresent() : "";
+        String macIcs = "VNPT ICS".equals(software) ? DeviceInfo.extractIcsMacIfPresent(this) : "";
 
-        // Ngay lần đầu tiên gửi tín hiệu (hoặc ngay khi phát hiện mã AnyDesk mới), gọi đồng bộ đầy đủ (register_device + heartbeat)
-        // để điền thẳng MAC thật vào dòng chờ CHUA_MAC_<anydesk> trên Google Sheet tức thì!
+        // Ngay lần đầu tiên gửi tín hiệu (hoặc khi phát hiện AnyDesk / phần mềm / Mã ICS mới),
+        // gọi đồng bộ đầy đủ (register_device) nếu chưa đồng bộ gần đây để tránh trùng lặp với MainActivity.
         if (mac != null && !mac.isEmpty() && !"UNKNOWN".equals(mac)) {
-            if (!initialSyncDone || (!anydeskId.isEmpty() && !anydeskId.equals(lastSyncedAnydeskId))) {
-                try {
-                    WebhookClient.SyncBoxResult syncRes = webhookClient.syncOldBoxByAnydesk(
-                            mac, anydeskId, software, macIcs, appVersion, storageMb, ramMb, ip
-                    );
-                    if (syncRes != null && syncRes.success) {
-                        initialSyncDone = true;
-                        if (!anydeskId.isEmpty()) {
-                            lastSyncedAnydeskId = anydeskId;
+            boolean adChanged = !anydeskId.isEmpty() && !anydeskId.equals(lastSyncedAnydeskId);
+            boolean softChanged = !software.isEmpty() && !software.equals(lastSyncedSoftware);
+            boolean icsChanged = !macIcs.isEmpty() && !macIcs.equals(lastSyncedMacIcs);
+
+            if (!initialSyncDone || adChanged || softChanged || icsChanged) {
+                if (DeviceInfo.isRecentlySynced(this, anydeskId, software, macIcs, 60_000L)) {
+                    initialSyncDone = true;
+                    if (!anydeskId.isEmpty()) lastSyncedAnydeskId = anydeskId;
+                    if (!software.isEmpty()) lastSyncedSoftware = software;
+                    if (!macIcs.isEmpty()) lastSyncedMacIcs = macIcs;
+                } else {
+                    try {
+                        WebhookClient.SyncBoxResult syncRes = webhookClient.syncOldBoxByAnydesk(
+                                mac, anydeskId, software, macIcs, appVersion, storageMb, ramMb, ip
+                        );
+                        if (syncRes != null && syncRes.success) {
+                            initialSyncDone = true;
+                            if (!anydeskId.isEmpty()) lastSyncedAnydeskId = anydeskId;
+                            if (!software.isEmpty()) lastSyncedSoftware = software;
+                            if (!macIcs.isEmpty()) lastSyncedMacIcs = macIcs;
+                            DeviceInfo.markSynced(this, anydeskId, software, macIcs);
                         }
+                    } catch (Exception e) {
+                        Log.w(Constants.TAG, "Initial syncOldBoxByAnydesk warning: " + e.getMessage());
                     }
-                } catch (Exception e) {
-                    Log.w(Constants.TAG, "Initial syncOldBoxByAnydesk warning: " + e.getMessage());
                 }
             }
         }
@@ -228,12 +262,16 @@ public class AgentService extends Service {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private Notification buildNotification(String contentText) {
-        return new NotificationCompat.Builder(this, Constants.NOTIFICATION_CHANNEL_ID)
+        Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? new Notification.Builder(this, Constants.NOTIFICATION_CHANNEL_ID)
+                : new Notification.Builder(this);
+        return builder
                 .setContentTitle("SGL Truyền Thanh Agent")
                 .setContentText(contentText)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(Notification.PRIORITY_LOW)
                 .setOngoing(true)
                 .build();
     }
