@@ -1140,11 +1140,44 @@ private fun AssignProjectNoteSheetContent(
             }
         }
 
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Trạng thái / lỗi IoT",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QUICK_IOT_TAGS.forEach { tag ->
+                    Surface(
+                        onClick = {
+                            if (!isSaving) {
+                                notesText = appendQuickNoteTag(notesText, tag)
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.cyan.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, palette.cyan.copy(alpha = 0.38f)),
+                        modifier = Modifier.heightIn(min = 36.dp)
+                    ) {
+                        Text(
+                            text = "+ $tag",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.cyanText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = notesText,
             onValueChange = { if (it.length <= MAX_NOTES_LENGTH) notesText = it },
             label = { Text("Ghi chú tình trạng / lỗi Box") },
-            placeholder = { Text("VD: Hỏng cổng LAN, không lên nguồn, mất tiếng...") },
+            placeholder = { Text("VD: IoT Unactive, IoT Error, hỏng cổng LAN, mất nguồn...") },
             minLines = 3,
             maxLines = 5,
             enabled = !isSaving,
@@ -1257,6 +1290,15 @@ private val QUICK_ERROR_TAGS = listOf(
     "Không lên hình",
     "Lỗi 4G/SIM",
     "Treo logo"
+)
+
+private val QUICK_IOT_TAGS = listOf(
+    "IoT Unactive",
+    "IoT Error",
+    "IoT Alarm",
+    "IoT Warning",
+    "IoT Offline",
+    "Lỗi mạch IoT"
 )
 
 private const val MAX_NOTES_LENGTH = 500
