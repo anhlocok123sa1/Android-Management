@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261223f" />
+  <link rel="stylesheet" href="styles.css?v=20261223g" />
 </head>
 <body>
 
@@ -641,22 +641,6 @@
                 aria-label="Xóa tìm kiếm"
                 hidden
               >&times;</button>
-              <button
-                type="button"
-                id="btnScanBarcodeSearch"
-                class="search-scan-btn"
-                onclick="openBarcodeScannerModal()"
-                title="Quét mã vạch bằng Camera điện thoại để tra cứu nhanh Box &amp; lỗi"
-                aria-label="Quét mã vạch"
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-                  <line x1="7" y1="8" x2="7" y2="16" stroke="currentColor" stroke-width="1.8"/>
-                  <line x1="10" y1="8" x2="10" y2="16" stroke="currentColor" stroke-width="1.2"/>
-                  <line x1="13" y1="8" x2="13" y2="16" stroke="currentColor" stroke-width="2"/>
-                  <line x1="17" y1="8" x2="17" y2="16" stroke="currentColor" stroke-width="1.6"/>
-                </svg>
-              </button>
             </div>
 
             <select id="selFilterSoftware" class="select-control" onchange="onFilterControlChange()" aria-label="Lọc theo phần mềm">
@@ -1678,48 +1662,6 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 4B: QUÉT MÃ VẠCH BẰNG CAMERA ĐIỆN THOẠI / SÚNG QUÉT             -->
-  <!-- ===================================================================== -->
-  <div class="modal-backdrop" id="modalBarcodeScanner" role="dialog" aria-modal="true" aria-labelledby="modalBarcodeScannerTitle">
-    <div class="modal-box">
-      <div class="modal-header">
-        <div class="modal-header-left">
-          <span class="modal-icon is-cyan" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-              <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-              <line x1="7" y1="8" x2="7" y2="16" stroke="currentColor" stroke-width="1.8"/>
-              <line x1="12" y1="8" x2="12" y2="16" stroke="currentColor" stroke-width="2"/>
-              <line x1="17" y1="8" x2="17" y2="16" stroke="currentColor" stroke-width="1.6"/>
-            </svg>
-          </span>
-          <h2 class="modal-title" id="modalBarcodeScannerTitle">Quét Mã Vạch Tra Cứu Box</h2>
-        </div>
-        <button type="button" class="modal-close-btn" onclick="closeBarcodeScannerModal()" aria-label="Đóng">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        </button>
-      </div>
-
-      <div class="barcode-scanner-stage">
-        <video id="videoBarcodeScanner" class="barcode-scanner-video" playsinline muted autoplay></video>
-        <div class="barcode-scanner-guide" aria-hidden="true"></div>
-      </div>
-
-      <div id="lblBarcodeScannerStatus" class="field-hint" style="margin: 8px 0;">
-        Đang mở camera... Đưa mã vạch AnyDesk / IoT vào giữa khung.
-      </div>
-
-      <form onsubmit="submitManualBarcodeScan(event)" class="barcode-manual-row">
-        <input type="text" id="txtBarcodeManualFallback" class="input-control mono" placeholder="Hoặc dùng súng quét / nhập mã AnyDesk, IoT rồi Enter..." autocomplete="off" />
-        <button type="submit" class="btn btn-primary btn-sm">Tra cứu</button>
-      </form>
-
-      <div class="modal-footer">
-        <button type="button" class="btn btn-outline" onclick="closeBarcodeScannerModal()">Đóng</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ===================================================================== -->
   <!-- MODAL 5: THỐNG KÊ SỐ LƯỢT QA THEO THÁNG (TÍNH LƯƠNG — QA_LOGS)        -->
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="modalQaStats" role="dialog" aria-modal="true" aria-labelledby="modalQaStatsTitle">
@@ -2245,6 +2187,6 @@
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="d11_printer.js?v=20261216c"></script>
-  <script src="app.js?v=20261223f"></script>
+  <script src="app.js?v=20261223g"></script>
 </body>
 </html>

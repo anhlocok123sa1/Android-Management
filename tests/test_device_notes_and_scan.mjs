@@ -152,13 +152,18 @@ async function testFrontendNotesAndScanLookup() {
     "lblModalAssignNoteHint",
     "txtEditDeviceNotes",
     "scanLookupBanner",
-    "btnScanBarcodeSearch",
     "btnClearSearch",
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `web/index.html must include #${id}`);
+  }
+
+  for (const removedId of [
+    "btnScanBarcodeSearch",
     "modalBarcodeScanner",
     "videoBarcodeScanner",
     "txtBarcodeManualFallback",
   ]) {
-    assert.ok(html.includes(`id="${id}"`), `web/index.html must include #${id}`);
+    assert.ok(!html.includes(`id="${removedId}"`), `web/index.html must NOT include removed camera scanner #${removedId}`);
   }
 
   const elements = {};
