@@ -3313,10 +3313,6 @@ async function connectAnyDesk(adId) {
 // ============================================================================
 // BARCODE / SEARCH LOOKUP CARD & CAMERA SCANNER
 // ============================================================================
-let _barcodeStream = null;
-let _barcodeScanTimer = null;
-let _barcodeScannerActive = false;
-
 function findExactScannedDevice(rawQuery, filteredList) {
   const qRaw = String(rawQuery || "").trim();
   if (!qRaw) return null;
@@ -3481,118 +3477,6 @@ function handleBarcodeScannedCode(rawCode, options = {}) {
   return true;
 }
 
-function stopBarcodeScannerStream() {
-  _barcodeScannerActive = false;
-  if (_barcodeScanTimer) {
-    clearTimeout(_barcodeScanTimer);
-    _barcodeScanTimer = null;
-  }
-  if (_barcodeStream && typeof _barcodeStream.getTracks === "function") {
-    try {
-      _barcodeStream.getTracks().forEach((t) => t.stop());
-    } catch (e) {}
-  }
-  _barcodeStream = null;
-  const videoEl = document.getElementById("videoBarcodeScanner");
-  if (videoEl) {
-    try { videoEl.srcObject = null; } catch (e) {}
-  }
-}
-
-async function openBarcodeScannerModal() {
-  const modal = document.getElementById("modalBarcodeScanner");
-  const statusEl = document.getElementById("lblBarcodeScannerStatus");
-  const manualEl = document.getElementById("txtBarcodeManualFallback");
-  const videoEl = document.getElementById("videoBarcodeScanner");
-  if (!modal) return;
-
-  if (manualEl) manualEl.value = "";
-  modal.classList.add("open");
-  stopBarcodeScannerStream();
-  _barcodeScannerActive = true;
-
-  if (typeof navigator === "undefined" || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-    if (statusEl) {
-      statusEl.textContent = "Trình duyệt chưa hỗ trợ mở camera ở trang này. Hãy dùng súng quét mã vạch hoặc nhập mã vào ô bên dưới.";
-    }
-    if (manualEl) setTimeout(() => { try { manualEl.focus(); } catch (e) {} }, 60);
-    return;
-  }
-
-  try {
-    if (statusEl) statusEl.textContent = "Đang mở camera sau... Đưa mã vạch AnyDesk / IoT vào giữa khung.";
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" } },
-      audio: false
-    });
-    if (!_barcodeScannerActive) {
-      stream.getTracks().forEach((t) => t.stop());
-      return;
-    }
-    _barcodeStream = stream;
-    if (videoEl) {
-      videoEl.srcObject = stream;
-      if (typeof videoEl.play === "function") await videoEl.play().catch(() => {});
-    }
-
-    if (typeof BarcodeDetector !== "function") {
-      if (statusEl) {
-        statusEl.textContent = "Camera đã bật nhưng trình duyệt này chưa hỗ trợ đọc mã vạch tự động (hãy dùng Chrome trên Android hoặc gõ/quét mã vào ô bên dưới).";
-      }
-      if (manualEl) setTimeout(() => { try { manualEl.focus(); } catch (e) {} }, 60);
-      return;
-    }
-
-    const detector = new BarcodeDetector({
-      formats: ["code_128", "code_39", "qr_code", "ean_13", "codabar"]
-    });
-    if (statusEl) statusEl.textContent = "📷 Đưa mã vạch AnyDesk hoặc mã IoT vào giữa khung xanh để tra cứu tự động.";
-
-    const scanFrame = async () => {
-      if (!_barcodeScannerActive || !videoEl) return;
-      try {
-        if (videoEl.readyState >= 2) {
-          const results = await detector.detect(videoEl);
-          const hit = Array.isArray(results) && results.find((r) => r && r.rawValue && String(r.rawValue).trim());
-          if (hit) {
-            const val = String(hit.rawValue).trim();
-            closeBarcodeScannerModal();
-            handleBarcodeScannedCode(val);
-            return;
-          }
-        }
-      } catch (e) {}
-      if (_barcodeScannerActive) {
-        _barcodeScanTimer = setTimeout(scanFrame, 220);
-      }
-    };
-    _barcodeScanTimer = setTimeout(scanFrame, 220);
-  } catch (err) {
-    if (statusEl) {
-      statusEl.textContent = `Không thể mở camera (${(err && err.message) || "chưa cấp quyền"}). Hãy dùng súng quét hoặc nhập mã vào ô bên dưới.`;
-    }
-    if (manualEl) setTimeout(() => { try { manualEl.focus(); } catch (e) {} }, 60);
-  }
-}
-
-function closeBarcodeScannerModal() {
-  stopBarcodeScannerStream();
-  const modal = document.getElementById("modalBarcodeScanner");
-  if (modal) modal.classList.remove("open");
-}
-
-function submitManualBarcodeScan(event) {
-  if (event && typeof event.preventDefault === "function") event.preventDefault();
-  const manualEl = document.getElementById("txtBarcodeManualFallback");
-  const val = manualEl ? manualEl.value.trim() : "";
-  if (!val) {
-    showToast("Vui lòng nhập hoặc quét mã AnyDesk / IoT!", true);
-    return false;
-  }
-  closeBarcodeScannerModal();
-  return handleBarcodeScannedCode(val);
-}
-
 // ============================================================================
 // ASSIGN PROJECT MODAL
 // ============================================================================
@@ -3666,9 +3550,6 @@ function openModal(modalId) {
 function closeModal(modalId) {
   if (modalId === "modalAddDevice" && state.isAddingDevice) {
     return; // Không cho đóng modal khi đang gửi dữ liệu lưu lên Sheet
-  }
-  if (modalId === "modalBarcodeScanner") {
-    stopBarcodeScannerStream();
   }
   const el = document.getElementById(modalId);
   if (el) el.classList.remove("open");
