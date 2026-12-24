@@ -2829,6 +2829,8 @@ function handleUpdateIotId(params) {
   var anydeskId = params.anydesk_id ? normalizeAnydeskId(params.anydesk_id) : "";
   var mac = params.mac ? String(params.mac).trim().replace(/[:\-]/g, "").toUpperCase() : "";
   var newIotId = params.iot_id !== undefined ? String(params.iot_id).trim() : "";
+  var hasNotesParam = Object.prototype.hasOwnProperty.call(params, "notes");
+  var notesParam = hasNotesParam ? String(params.notes || "").trim().slice(0, 500) : "";
 
   var lookupAnydesk = oldAnydeskId || anydeskId;
 
@@ -2857,6 +2859,7 @@ function handleUpdateIotId(params) {
     var iotColIdx = headers.indexOf("iot_id");
     var projColIdx = headers.indexOf("project");
     var qaDateColIdx = headers.indexOf("qa_date");
+    var notesColIdx = headers.indexOf("notes");
 
     if (iotColIdx === -1 || adColIdx === -1) {
       return errorResponse("Sheet Devices thiếu cột iot_id hoặc anydesk_id.");
@@ -3039,7 +3042,7 @@ function handleUpdateIotId(params) {
           project: currentProjInRow,
           qa_date: finalQaDate || "",
           source: "update_iot_id",
-          notes: ""
+          notes: hasNotesParam ? notesParam : ""
         });
       } catch (qaIotErr) {
         Logger.log("recordQaEventIfNeeded error in handleUpdateIotId: " + qaIotErr.message);
@@ -3050,8 +3053,13 @@ function handleUpdateIotId(params) {
         mac: mac || (anydeskId ? "CHUA_MAC_" + anydeskId : ""),
         anydesk_id: anydeskId,
         iot_id: newIotId,
-        project: "Kho thiết bị"
+        project: "Kho thiết bị",
+        notes: notesParam
       });
+    }
+
+    if (targetRowIdx > 0 && hasNotesParam && notesColIdx !== -1) {
+      devicesSheet.getRange(targetRowIdx, notesColIdx + 1).setValue(sanitizeSheetCell(notesParam));
     }
 
     // Nếu AnyDesk bị đổi sang mã mới, thay thế mã cũ trên tất cả các Sheet dữ liệu khác
@@ -3127,6 +3135,7 @@ function handleUpdateIotId(params) {
       old_anydesk_id: effectiveOldAd,
       anydesk_id: anydeskId || effectiveOldAd,
       iot_id: newIotId,
+      notes: hasNotesParam ? notesParam : ((sourceArrIdx >= 0 && notesColIdx !== -1) ? String(allValues[sourceArrIdx][notesColIdx] || "").trim() : ""),
       qa_date: finalQaDate || ""
     };
   } finally {
@@ -3141,6 +3150,8 @@ function handleUpdateIotId(params) {
 function handleAssignProject(params) {
   var projectName = params.project ? String(params.project).trim() : "";
   var software = params.software ? String(params.software).trim() : "";
+  var notesParam = params.notes !== undefined ? String(params.notes).trim().slice(0, 500) : "";
+  var clearNotes = params.clear_notes === true || String(params.clear_notes || "").toLowerCase() === "true";
   var targetMacs = params.target_macs;
   var actorScope = resolveGasActorForScope(params);
 
@@ -3237,6 +3248,10 @@ function handleAssignProject(params) {
           var rowAd = adColIdx !== -1 ? normalizeAnydeskId(values[i][adColIdx]) : "";
           var rowIot = iotColIdx !== -1 ? String(values[i][iotColIdx] || "").trim() : "";
           var rowNote = notesColIdx !== -1 ? String(values[i][notesColIdx] || "").trim() : "";
+          var finalNote = notesParam ? notesParam : (clearNotes ? "" : rowNote);
+          if (notesColIdx !== -1 && (notesParam || clearNotes)) {
+            devicesSheet.getRange(rowNum, notesColIdx + 1).setValue(sanitizeSheetCell(finalNote));
+          }
           var curQa = qaDateColIdx !== -1 ? normalizeQaDateValue(values[i][qaDateColIdx]) : "";
 
           var evRes = null;
@@ -3248,7 +3263,7 @@ function handleAssignProject(params) {
               project: projectName,
               qa_date: todayStr,
               source: "assign_project",
-              notes: rowNote
+              notes: finalNote
             });
             if (evRes && (evRes.action === "created" || evRes.action === "flipped_pass_to_error")) {
               qaEventsRecorded++;
@@ -3282,7 +3297,9 @@ function handleAssignProject(params) {
       qa_stamped_count: qaStampedCount,
       qa_events_recorded: qaEventsRecorded,
       project: projectName,
-      software: software
+      software: software,
+      notes: notesParam,
+      clear_notes: clearNotes
     };
   } finally {
     lock.releaseLock();

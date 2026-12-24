@@ -1213,6 +1213,10 @@ DECLARE
   v_legacy_disabled BOOLEAN := FALSE;
   v_admin_bcrypt BOOLEAN := FALSE;
   v_has_v2 BOOLEAN := FALSE;
+  v_notes TEXT := '';
+  v_has_notes BOOLEAN := FALSE;
+  v_clear_notes BOOLEAN := FALSE;
+  v_final_notes TEXT := '';
   v_cron_cnt INTEGER := 0;
   v_print_cnt INTEGER := 0;
   v_svc_row public.api_tokens%ROWTYPE;
@@ -2518,6 +2522,8 @@ BEGIN
     v_ad := public.sgl_norm_ad(payload->>'anydesk_id');
     v_mac := public.sgl_norm_mac(payload->>'mac');
     v_iot := trim(coalesce(payload->>'iot_id', ''));
+    v_has_notes := (payload ? 'notes');
+    v_notes := left(trim(coalesce(payload->>'notes', '')), 500);
 
     IF v_old_ad = '' AND v_ad = '' AND v_mac = '' THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu thông tin nhận diện thiết bị');
@@ -2586,6 +2592,11 @@ BEGIN
           v_qa_date := public.sgl_vn_date();
         END IF;
 
+        v_final_notes := CASE
+          WHEN v_has_notes THEN v_notes
+          ELSE coalesce(nullif(trim(v_target_dev.notes), ''), v_dev.notes)
+        END;
+
         UPDATE public.devices
         SET iot_id = v_iot,
             anydesk_id = v_ad,
@@ -2593,7 +2604,7 @@ BEGIN
             software = CASE WHEN coalesce(trim(software), '') IN ('', 'Chưa đồng bộ') AND coalesce(trim(v_dev.software), '') <> '' THEN v_dev.software ELSE software END,
             mac_ics = coalesce(nullif(trim(mac_ics), ''), v_dev.mac_ics),
             imei_sim = coalesce(nullif(trim(imei_sim), ''), v_dev.imei_sim),
-            notes = coalesce(nullif(trim(notes), ''), v_dev.notes),
+            notes = v_final_notes,
             qa_date = v_qa_date,
             created_at = clock_timestamp(),
             updated_at = now()
@@ -2620,9 +2631,9 @@ BEGIN
 
         PERFORM public.sgl_record_qa_event(
           v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id',
-          coalesce(nullif(trim(v_target_dev.notes), ''), v_dev.notes), v_actor_user
+          v_final_notes, v_actor_user
         );
-        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_target_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'merged', true));
+        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_target_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'notes', v_final_notes, 'merged', true));
         RETURN jsonb_build_object(
           'status', 'ok',
           'merged', true,
@@ -2633,6 +2644,7 @@ BEGIN
           'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
           'anydesk_id', v_ad,
           'iot_id', v_iot,
+          'notes', v_final_notes,
           'qa_date', v_qa_date
         );
       END IF;
@@ -2648,6 +2660,11 @@ BEGIN
           v_qa_date := public.sgl_vn_date();
         END IF;
 
+        v_final_notes := CASE
+          WHEN v_has_notes THEN v_notes
+          ELSE coalesce(nullif(trim(v_dev.notes), ''), v_target_dev.notes)
+        END;
+
         DELETE FROM public.devices WHERE mac = v_target_dev.mac;
 
         UPDATE public.devices
@@ -2656,7 +2673,7 @@ BEGIN
             project = v_final_proj,
             mac_ics = coalesce(nullif(trim(mac_ics), ''), v_target_dev.mac_ics),
             imei_sim = coalesce(nullif(trim(imei_sim), ''), v_target_dev.imei_sim),
-            notes = coalesce(nullif(trim(notes), ''), v_target_dev.notes),
+            notes = v_final_notes,
             qa_date = v_qa_date,
             updated_at = now()
         WHERE mac = v_dev.mac;
@@ -2666,8 +2683,8 @@ BEGIN
         SET anydesk_id = v_ad, iot_id = CASE WHEN v_iot <> '' THEN v_iot ELSE iot_id END, project = v_final_proj
         WHERE mac = v_dev.mac OR (v_dev.anydesk_id <> '' AND anydesk_id = v_dev.anydesk_id);
 
-        PERFORM public.sgl_record_qa_event(v_ad, v_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_dev.notes, v_actor_user);
-        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'merged', true));
+        PERFORM public.sgl_record_qa_event(v_ad, v_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_final_notes, v_actor_user);
+        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'notes', v_final_notes, 'merged', true));
         RETURN jsonb_build_object(
           'status', 'ok',
           'merged', true,
@@ -2678,6 +2695,7 @@ BEGIN
           'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
           'anydesk_id', v_ad,
           'iot_id', v_iot,
+          'notes', v_final_notes,
           'qa_date', v_qa_date
         );
       END IF;
@@ -2700,10 +2718,16 @@ BEGIN
           v_qa_date := public.sgl_vn_date();
         END IF;
 
+        v_final_notes := CASE
+          WHEN v_has_notes THEN v_notes
+          ELSE coalesce(nullif(trim(v_target_dev.notes), ''), v_dev.notes)
+        END;
+
         UPDATE public.devices
         SET iot_id = v_iot,
             anydesk_id = v_ad,
             project = v_final_proj,
+            notes = v_final_notes,
             qa_date = v_qa_date,
             created_at = clock_timestamp(),
             updated_at = now()
@@ -2715,8 +2739,8 @@ BEGIN
             updated_at = now()
         WHERE mac = v_dev.mac;
 
-        PERFORM public.sgl_record_qa_event(v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_target_dev.notes, v_actor_user);
-        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_target_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'cleared_mac', v_dev.mac));
+        PERFORM public.sgl_record_qa_event(v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_final_notes, v_actor_user);
+        PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_target_dev.mac, jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'notes', v_final_notes, 'cleared_mac', v_dev.mac));
         RETURN jsonb_build_object(
           'status', 'ok',
           'merged', true,
@@ -2728,6 +2752,7 @@ BEGIN
           'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
           'anydesk_id', v_ad,
           'iot_id', v_iot,
+          'notes', v_final_notes,
           'qa_date', v_qa_date
         );
       END IF;
@@ -2739,10 +2764,16 @@ BEGIN
         v_qa_date := public.sgl_vn_date();
       END IF;
 
+      v_final_notes := CASE
+        WHEN v_has_notes THEN v_notes
+        ELSE coalesce(v_dev.notes, '')
+      END;
+
       UPDATE public.devices
       SET iot_id = v_iot,
           anydesk_id = CASE WHEN v_ad <> '' THEN v_ad ELSE anydesk_id END,
           mac = v_final_mac,
+          notes = v_final_notes,
           qa_date = v_qa_date,
           updated_at = now()
       WHERE mac = v_dev.mac;
@@ -2758,9 +2789,9 @@ BEGIN
       PERFORM public.sgl_record_qa_event(
         coalesce(nullif(v_ad, ''), v_dev.anydesk_id),
         v_final_mac,
-        v_iot, v_dev.project, v_qa_date, 'update_iot_id', v_dev.notes, v_actor_user
+        v_iot, v_dev.project, v_qa_date, 'update_iot_id', v_final_notes, v_actor_user
       );
-      PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_final_mac, jsonb_build_object('anydesk_id', coalesce(nullif(v_ad, ''), v_dev.anydesk_id), 'iot_id', v_iot));
+      PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_final_mac, jsonb_build_object('anydesk_id', coalesce(nullif(v_ad, ''), v_dev.anydesk_id), 'iot_id', v_iot, 'notes', v_final_notes));
       RETURN jsonb_build_object(
         'status', 'ok',
         'message', 'Đã cập nhật AnyDesk & Mã IoT trên Supabase!',
@@ -2769,15 +2800,16 @@ BEGIN
         'old_anydesk_id', coalesce(nullif(v_old_ad, ''), v_dev.anydesk_id),
         'anydesk_id', coalesce(nullif(v_ad, ''), v_dev.anydesk_id),
         'iot_id', v_iot,
+        'notes', v_final_notes,
         'qa_date', v_qa_date
       );
     ELSE
       IF NOT public.sgl_project_allowed(v_allowed_projs, 'Kho thiết bị') THEN
         RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không được phép tạo thiết bị mới trong Kho thiết bị.');
       END IF;
-      v_res := public.sgl_upsert_device(coalesce(nullif(v_mac, ''), 'CHUA_MAC_' || v_ad), v_ad, jsonb_build_object('iot_id', v_iot, 'project', 'Kho thiết bị'));
-      PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_res->>'mac', jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'created', true));
-      RETURN jsonb_build_object('status', 'ok', 'message', 'Đã tạo mới & cập nhật Mã IoT!', 'mac', v_res->>'mac', 'project', v_res->>'project', 'anydesk_id', v_ad, 'iot_id', v_iot, 'qa_date', v_res->>'qa_date');
+      v_res := public.sgl_upsert_device(coalesce(nullif(v_mac, ''), 'CHUA_MAC_' || v_ad), v_ad, jsonb_build_object('iot_id', v_iot, 'project', 'Kho thiết bị', 'notes', v_notes));
+      PERFORM public.sgl_write_audit(v_actor, 'update_iot_id', v_res->>'mac', jsonb_build_object('anydesk_id', v_ad, 'iot_id', v_iot, 'notes', v_notes, 'created', true));
+      RETURN jsonb_build_object('status', 'ok', 'message', 'Đã tạo mới & cập nhật Mã IoT!', 'mac', v_res->>'mac', 'project', v_res->>'project', 'anydesk_id', v_ad, 'iot_id', v_iot, 'notes', v_notes, 'qa_date', v_res->>'qa_date');
     END IF;
   END IF;
 
@@ -2788,6 +2820,8 @@ BEGIN
     END IF;
     v_proj := trim(coalesce(payload->>'project', ''));
     v_soft := trim(coalesce(payload->>'software', ''));
+    v_notes := left(trim(coalesce(payload->>'notes', '')), 500);
+    v_clear_notes := lower(coalesce(payload->>'clear_notes', 'false')) = 'true';
     v_macs := payload->'target_macs';
     IF v_proj = '' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu project'); END IF;
     IF NOT public.sgl_project_allowed(v_allowed_projs, v_proj) THEN
@@ -2805,12 +2839,19 @@ BEGIN
         RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_dev.mac || ' thuộc dự án ngoài phạm vi quyền của bạn.');
       END IF;
 
-      v_qa_ev := public.sgl_record_qa_event(v_dev.anydesk_id, v_dev.mac, v_dev.iot_id, v_proj, v_qa_date, 'assign_project', v_dev.notes, v_actor_user);
+      v_final_notes := CASE
+        WHEN v_notes <> '' THEN v_notes
+        WHEN v_clear_notes THEN ''
+        ELSE coalesce(v_dev.notes, '')
+      END;
+
+      v_qa_ev := public.sgl_record_qa_event(v_dev.anydesk_id, v_dev.mac, v_dev.iot_id, v_proj, v_qa_date, 'assign_project', v_final_notes, v_actor_user);
       IF v_qa_ev->>'action' IN ('created', 'flipped_pass_to_error') THEN v_qa_ev_cnt := v_qa_ev_cnt + 1; END IF;
 
       UPDATE public.devices
       SET project = v_proj,
           software = CASE WHEN v_soft <> '' THEN v_soft ELSE software END,
+          notes = v_final_notes,
           qa_date = CASE
             WHEN (coalesce(qa_date, '') = '' AND public.sgl_should_auto_qa(v_proj, iot_id))
               OR (v_qa_ev->>'action' = 'created' AND coalesce(v_qa_ev->>'qa_date', '') <> '')
@@ -2826,8 +2867,8 @@ BEGIN
       v_cnt := v_cnt + 1;
     END LOOP;
 
-    PERFORM public.sgl_write_audit(v_actor, 'assign_project', v_proj, jsonb_build_object('updated_count', v_cnt, 'software', v_soft));
-    RETURN jsonb_build_object('status', 'ok', 'updated_count', v_cnt, 'qa_stamped_count', v_qa_cnt, 'qa_events_recorded', v_qa_ev_cnt, 'project', v_proj, 'software', v_soft);
+    PERFORM public.sgl_write_audit(v_actor, 'assign_project', v_proj, jsonb_build_object('updated_count', v_cnt, 'software', v_soft, 'notes', v_notes, 'clear_notes', v_clear_notes));
+    RETURN jsonb_build_object('status', 'ok', 'updated_count', v_cnt, 'qa_stamped_count', v_qa_cnt, 'qa_events_recorded', v_qa_ev_cnt, 'project', v_proj, 'software', v_soft, 'notes', v_notes, 'clear_notes', v_clear_notes);
   END IF;
 
   -- SET QA DATE (BACKFILL)

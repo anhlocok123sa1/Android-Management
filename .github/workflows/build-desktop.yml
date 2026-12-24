@@ -1,0 +1,89 @@
+name: Build Desktop App (Windows, macOS, Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'desktop-v*'
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/build-desktop.yml'
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test-desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install desktop dependencies & prepare icons
+        working-directory: desktop
+        run: |
+          npm install
+          npm run prepare-assets
+
+      - name: Run desktop unit tests
+        env:
+          SGL_REQUIRE_DESKTOP_ICONS: "1"
+        run: node tests/test_desktop_app.mjs
+
+  build-desktop:
+    needs: test-desktop
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+            artifact_name: sgl-desktop-windows
+            artifact_path: desktop/dist/*.exe
+          - os: macos-latest
+            script: dist:mac
+            artifact_name: sgl-desktop-macos
+            artifact_path: |
+              desktop/dist/*.dmg
+              desktop/dist/*.zip
+          - os: ubuntu-latest
+            script: dist:linux
+            artifact_name: sgl-desktop-linux
+            artifact_path: |
+              desktop/dist/*.AppImage
+              desktop/dist/*.deb
+    runs-on: ${{ matrix.os }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Build desktop installers (${{ matrix.script }})
+        working-directory: desktop
+        run: npm run ${{ matrix.script }}
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error

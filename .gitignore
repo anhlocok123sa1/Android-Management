@@ -51,3 +51,8 @@ bin/pocketbase/pb_data/
 .worktrees/
 .codegraph/
 
+# Desktop App (Electron)
+desktop/node_modules/
+desktop/dist/
+desktop/build/
+

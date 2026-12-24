@@ -26,6 +26,7 @@ Hệ thống quản lý hàng loạt Android Box truyền thanh thông minh (cà
 | **Backend GAS** | `backend/Code.gs`, `backend/appsscript.json` | Middleware Google Apps Script (bridge Supabase, External Sheet sync, legacy APK compat). |
 | **Android Agent** | `android_agent/app/src/main/java/com/sgl/autosetup/` | `AgentService.java` (foreground service), `WebhookClient.java` (OkHttp3), `TaskExecutor.java` (HTTPS+allowlist+SHA-256), `DeviceInfo.java`, `IcsUiAutomator.java`, `ApkInstallHelper.java`, `PreShipCleaner.java`, `SmartWifiHelper.java`, `BootReceiver.java`, `MainActivity.java`, `Constants.java`. Release signing helper: `android_agent/scripts/init_release_keystore.ps1`. |
 | **Local Server** | `web_server.py` | HTTP server cục bộ (in tem, mở AnyDesk, Cloudflare Tunnel auto-sync, DPAPI token store qua `sgl_manager/token_store.py`). |
+| **Desktop App** | `desktop/` | Ứng dụng đa nền tảng Windows/macOS/Linux (Electron) đóng gói `web/`: `src/main.js`, `src/preload.js`, `src/local-bridge.js`, `src/anydesk.js`, `src/usb-printer.js`, `scripts/prepare-assets.mjs`. |
 | **PC App (Kho)** | `main.py`, `LAM_MASS_INSTALLER_1_v2.py`, `sgl_manager/` | Tool Tkinter tại kho: `adb_engine.py`, `printer_engine.py`, `token_store.py` (Windows DPAPI), `kill_switch.py` (Phích cắm hệ thống Fail-Closed), `lan_monitor.py` (Web LAN Live Monitor port 8088), `webhook.py`, `config.py`, `ui_stage1.py`, `ui_dashboard.py`, `ui_stage2.py`, `ui_task_builder.py`, `ui_onboarder.py`. |
 | **Scripts & CI** | `scripts/cron_sync.py`, `scripts/system_kill_switch.py`, `PHICH_CAM_HE_THONG.bat`, `.github/workflows/` | Đồng bộ định kỳ, công cụ Phích cắm hệ thống 1-click trên PC, deploy GitHub Pages & CI (`ci.yml`, `sync-gh-pages.yml`, `sgl-cron-sync.yml`). |
 | **Tests** | `tests/*.mjs`, `tests/test_*.py` | Test hồi quy cho RBAC, Master Kill Switch (`test_kill_switch.mjs`/`.py`), QA counter/payroll, add-device reliability, security group 1/2/3 (`test_security_group3.mjs`), print server/DPAPI và LAN Live Monitor. |
@@ -63,6 +64,7 @@ node tests/test_qa_logs_payroll.mjs
 node tests/test_monthly_qa_counter.mjs
 node tests/test_add_device_reliability.mjs
 node tests/test_browser_print_host.mjs
+node tests/test_desktop_app.mjs
 
 # Chạy test Python trên Windows (luôn dùng py nếu python là Store stub)
 py -m unittest discover -s tests -p "test_*.py" -v

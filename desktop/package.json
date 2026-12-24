@@ -1,0 +1,113 @@
+{
+  "name": "sgl-smart-broadcast-desktop",
+  "version": "1.0.2",
+  "description": "SGL Smart Broadcast Cloud — Ứng dụng quản trị thiết bị truyền thanh đa nền tảng",
+  "main": "src/main.js",
+  "author": "SGL Smart Broadcast",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "prepare-assets": "node scripts/prepare-assets.mjs",
+    "start": "npm run prepare-assets && electron .",
+    "smoke-test": "npm run prepare-assets && electron . --smoke-test",
+    "dist:win": "npm run prepare-assets && electron-builder --win",
+    "dist:mac": "npm run prepare-assets && electron-builder --mac",
+    "dist:linux": "npm run prepare-assets && electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^34.5.8",
+    "electron-builder": "^25.1.8",
+    "png2icons": "^2.0.1"
+  },
+  "build": {
+    "appId": "com.sgl.smartbroadcast.desktop",
+    "productName": "SGL Smart Broadcast",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web",
+        "to": "web",
+        "filter": [
+          "**/*",
+          "!.DS_Store"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SGL Smart Broadcast",
+      "artifactName": "SGL-Smart-Broadcast-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "SGL-Smart-Broadcast-Portable-${version}.${ext}"
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.utilities",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "SGL-Smart-Broadcast-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "SGL-Smart-Broadcast-${version}-${arch}.${ext}"
+    }
+  }
+}

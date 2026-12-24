@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261223b" />
+  <link rel="stylesheet" href="styles.css?v=20261223f" />
 </head>
 <body>
 
@@ -632,6 +632,31 @@
                 placeholder="Tìm kiếm MAC, AnyDesk ID, Mã IoT, Mã ICS, Dự án, Ghi chú..."
                 oninput="onSearchInput()"
               />
+              <button
+                type="button"
+                id="btnClearSearch"
+                class="search-clear-btn"
+                onclick="clearSearchInput()"
+                title="Xóa từ khóa tìm kiếm"
+                aria-label="Xóa tìm kiếm"
+                hidden
+              >&times;</button>
+              <button
+                type="button"
+                id="btnScanBarcodeSearch"
+                class="search-scan-btn"
+                onclick="openBarcodeScannerModal()"
+                title="Quét mã vạch bằng Camera điện thoại để tra cứu nhanh Box &amp; lỗi"
+                aria-label="Quét mã vạch"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <line x1="7" y1="8" x2="7" y2="16" stroke="currentColor" stroke-width="1.8"/>
+                  <line x1="10" y1="8" x2="10" y2="16" stroke="currentColor" stroke-width="1.2"/>
+                  <line x1="13" y1="8" x2="13" y2="16" stroke="currentColor" stroke-width="2"/>
+                  <line x1="17" y1="8" x2="17" y2="16" stroke="currentColor" stroke-width="1.6"/>
+                </svg>
+              </button>
             </div>
 
             <select id="selFilterSoftware" class="select-control" onchange="onFilterControlChange()" aria-label="Lọc theo phần mềm">
@@ -696,6 +721,9 @@
 
         <!-- INLINE ADD/STATUS FEEDBACK BANNER -->
         <div id="lastAddResultBanner" class="inline-status-banner" role="status" aria-live="polite" hidden></div>
+
+        <!-- PROMINENT BARCODE / SEARCH LOOKUP CARD (HIỆN DỰ ÁN & GHI CHÚ LỖI KHI QUÉT/TÌM) -->
+        <div id="scanLookupBanner" class="scan-lookup-banner" role="region" aria-live="polite" aria-label="Kết quả tra cứu nhanh thiết bị" hidden></div>
 
         <!-- DEVICE TABLE (v2.1: Full-width 8-column smart-grouped table — ZERO horizontal scroll) -->
         <div class="table-container">
@@ -1423,7 +1451,7 @@
 
       <div class="form-row">
         <label for="txtModalProjectName">Chọn dự án có sẵn hoặc nhập tên Dự án mới</label>
-        <input type="text" id="txtModalProjectName" list="dlExistingProjects" class="input-control" placeholder="VD: Xã Xuyên Mộc (102 box)" />
+        <input type="text" id="txtModalProjectName" list="dlExistingProjects" class="input-control" placeholder="VD: Xã Xuyên Mộc (102 box)" oninput="onAssignProjectNameInput()" />
         <datalist id="dlExistingProjects"></datalist>
       </div>
 
@@ -1437,6 +1465,24 @@
           <option value="Radio 1.66">Radio 1.66</option>
           <option value="Radio 2.0">Radio 2.0</option>
         </select>
+      </div>
+
+      <div class="form-row">
+        <label for="txtModalAssignNotes">Ghi chú tình trạng / lỗi Box (Tùy chọn)</label>
+        <div class="note-quick-tags" aria-label="Chọn nhanh lỗi thường gặp">
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Mất nguồn')">Mất nguồn</button>
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Hỏng LAN')">Hỏng LAN</button>
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Lỗi âm thanh')">Lỗi âm thanh</button>
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Không lên hình')">Không lên hình</button>
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Lỗi 4G/SIM')">Lỗi 4G/SIM</button>
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Treo logo')">Treo logo</button>
+        </div>
+        <textarea id="txtModalAssignNotes" class="input-control" rows="3" maxlength="500" placeholder="VD: Hỏng cổng LAN, không lên nguồn, mất tiếng... (bỏ trống để giữ nguyên ghi chú cũ)"></textarea>
+        <small id="lblModalAssignNoteHint" class="field-hint assign-note-err-hint" hidden>💡 Đang chuyển sang dự án lỗi — hãy ghi rõ lỗi để khi quét mã vạch sẽ hiện ngay lý do lỗi.</small>
+        <label id="rowModalAssignClearNotes" class="printer-host-checkbox" for="chkModalAssignClearNotes" style="margin-top:6px;">
+          <input type="checkbox" id="chkModalAssignClearNotes" />
+          <span>Xóa ghi chú cũ của các box này (khi đã sửa xong và chuyển khỏi dự án lỗi)</span>
+        </label>
       </div>
 
       <div class="modal-footer">
@@ -1617,11 +1663,58 @@
         <input type="text" id="txtEditIotValue" class="input-control mono" placeholder="Nhập Mã IoT (VD: 11250, IOT-9988...)" autocomplete="off" onkeydown="if(event.key==='Enter') confirmSaveEditIot()" />
       </div>
 
+      <div class="form-row">
+        <label for="txtEditDeviceNotes">Ghi chú / Tình trạng lỗi Box</label>
+        <textarea id="txtEditDeviceNotes" class="input-control" rows="2" maxlength="500" placeholder="VD: Hỏng cổng LAN, mất nguồn, chờ thay mạch..."></textarea>
+      </div>
+
       <p class="field-hint">Nhấn <strong>Enter</strong> hoặc bấm <strong>Lưu Thay Đổi</strong> để cập nhật ngay AnyDesk và Mã IoT.</p>
 
       <div class="modal-footer">
         <button type="button" class="btn btn-outline" onclick="closeModal('modalEditIot')">Hủy</button>
         <button type="button" class="btn btn-primary" id="btnSaveEditIot" onclick="confirmSaveEditIot()">Lưu Thay Đổi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 4B: QUÉT MÃ VẠCH BẰNG CAMERA ĐIỆN THOẠI / SÚNG QUÉT             -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="modalBarcodeScanner" role="dialog" aria-modal="true" aria-labelledby="modalBarcodeScannerTitle">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-cyan" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <line x1="7" y1="8" x2="7" y2="16" stroke="currentColor" stroke-width="1.8"/>
+              <line x1="12" y1="8" x2="12" y2="16" stroke="currentColor" stroke-width="2"/>
+              <line x1="17" y1="8" x2="17" y2="16" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+          </span>
+          <h2 class="modal-title" id="modalBarcodeScannerTitle">Quét Mã Vạch Tra Cứu Box</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeBarcodeScannerModal()" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="barcode-scanner-stage">
+        <video id="videoBarcodeScanner" class="barcode-scanner-video" playsinline muted autoplay></video>
+        <div class="barcode-scanner-guide" aria-hidden="true"></div>
+      </div>
+
+      <div id="lblBarcodeScannerStatus" class="field-hint" style="margin: 8px 0;">
+        Đang mở camera... Đưa mã vạch AnyDesk / IoT vào giữa khung.
+      </div>
+
+      <form onsubmit="submitManualBarcodeScan(event)" class="barcode-manual-row">
+        <input type="text" id="txtBarcodeManualFallback" class="input-control mono" placeholder="Hoặc dùng súng quét / nhập mã AnyDesk, IoT rồi Enter..." autocomplete="off" />
+        <button type="submit" class="btn btn-primary btn-sm">Tra cứu</button>
+      </form>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeBarcodeScannerModal()">Đóng</button>
       </div>
     </div>
   </div>
@@ -2022,12 +2115,21 @@
             <button type="button" id="btnStartBleHost" class="btn btn-cyan" onclick="startBrowserPrintHost('ble')">
               Kết Nối Bluetooth BLE &amp; Bật Host
             </button>
+            <button type="button" id="btnStartUsbHost" class="btn btn-success" onclick="startBrowserPrintHost('local')" hidden>
+              Kết Nối Cáp USB &amp; Bật Host
+            </button>
           </div>
           <div class="printer-host-subnote">
             <span>Windows: chọn cổng <code>Standard Serial over Bluetooth (COMxx)</code> của D11.</span>
             <label class="printer-host-checkbox" for="chkBleShowAllDevices">
               <input type="checkbox" id="chkBleShowAllDevices" />
               <span>Hiện tất cả thiết bị BLE (nếu không thấy tên D11)</span>
+            </label>
+          </div>
+          <div id="rowAutoStartUsbCloudHost" class="printer-host-subnote" style="margin-top:8px;" hidden>
+            <label class="printer-host-checkbox" for="chkAutoStartUsbCloudHost">
+              <input type="checkbox" id="chkAutoStartUsbCloudHost" checked onchange="toggleAutoStartUsbCloudHost()" />
+              <span>Tự động bật Host Cáp USB (Supabase Cloud) khi mở ứng dụng (khuyên dùng — không cần Cloudflare Tunnel)</span>
             </label>
           </div>
         </div>
@@ -2059,10 +2161,40 @@
         </div>
       </section>
 
-      <!-- 4. Dự Phòng: Cắm Cáp USB Qua CHAY_WEB_QUAN_LY.bat / Cloudflare Tunnel -->
+      <!-- 4. Dự Phòng: Cắm Cáp USB Qua App Tích Hợp / CHAY_WEB_QUAN_LY.bat / Cloudflare Tunnel -->
       <details id="detailsUsbPrinterHost" class="printer-fallback-details">
-        <summary>Host máy in bằng cáp USB (CHAY_WEB_QUAN_LY.bat / Cloudflare Tunnel)</summary>
+        <summary>Host máy in bằng cáp USB (Tích hợp sẵn trong App / CHAY_WEB_QUAN_LY.bat / Cloudflare Tunnel)</summary>
         <form onsubmit="savePrinterHostUrl(event)" class="printer-fallback-body">
+          <div id="panelDesktopUsbServer" class="printer-host-card" style="margin: 0 0 12px;" hidden>
+            <div class="printer-host-card-head">
+              <strong class="printer-host-section-title">Máy Chủ In Cục Bộ Tích Hợp (Thay Thế .bat • Cổng 8080)</strong>
+              <span id="badgeDesktopUsbServerState" class="badge badge-offline">Đang tắt</span>
+            </div>
+            <div id="lblDesktopUsbPrinterState" class="printer-host-active-meta mono">Máy in USB: Đang kiểm tra...</div>
+            <div id="lblDesktopTunnelState" class="printer-host-active-meta mono">Cloudflare Tunnel: Đang tắt</div>
+            <div style="display:flex; flex-direction:column; gap:6px; margin: 10px 0;">
+              <label class="printer-host-checkbox" for="chkDesktopUsbEnableTunnel">
+                <input type="checkbox" id="chkDesktopUsbEnableTunnel" onchange="toggleDesktopAutoStartUsbServer()" />
+                <span>Kèm Cloudflare Tunnel (tạo link HTTPS cho trình duyệt từ xa)</span>
+              </label>
+              <label class="printer-host-checkbox" for="chkDesktopAutoStartUsbServer">
+                <input type="checkbox" id="chkDesktopAutoStartUsbServer" onchange="toggleDesktopAutoStartUsbServer()" />
+                <span>Tự động bật Máy chủ cổng 8080 khi mở ứng dụng</span>
+              </label>
+            </div>
+            <div class="printer-host-actions">
+              <button type="button" id="btnDesktopStartUsbServer" class="btn btn-success" onclick="startDesktopCompatUsbServer()">
+                Bật Máy Chủ In Cục Bộ (Cổng 8080)
+              </button>
+              <button type="button" id="btnDesktopStopUsbServer" class="btn btn-danger" onclick="stopDesktopCompatUsbServer()" hidden>
+                Tắt Máy Chủ Cổng 8080
+              </button>
+              <button type="button" id="btnDesktopRecheckUsb" class="btn btn-outline" onclick="refreshDesktopUsbServerStatus(true)">
+                Kiểm Tra Lại USB
+              </button>
+            </div>
+          </div>
+
           <div class="modal-highlight-bar is-emerald">
             <span>Trạng thái máy cục bộ:</span>
             <strong id="lblModalPrinterLocalStatus" class="mono">Đang kiểm tra...</strong>
@@ -2087,12 +2219,32 @@
     </div>
   </div>
 
+  <!-- MODAL NHẬP DỮ LIỆU DÙNG CHUNG (THAY THẾ PROMPT GỐC TRÊN ELECTRON / WEB) -->
+  <div class="modal-backdrop" id="modalInputPrompt" role="dialog" aria-modal="true" aria-labelledby="modalInputPromptTitle">
+    <div class="modal-box" style="max-width: 440px;">
+      <div class="modal-header">
+        <div class="modal-title" id="modalInputPromptTitle">Nhập thông tin</div>
+        <button type="button" class="modal-close" id="btnModalInputPromptClose" aria-label="Đóng">&times;</button>
+      </div>
+      <form id="formModalInputPrompt" autocomplete="off">
+        <p id="modalInputPromptMessage" style="margin: 0 0 12px; font-size: 13.5px; color: var(--text-muted); line-height: 1.5;"></p>
+        <div class="form-row">
+          <input type="text" id="txtModalInputPrompt" class="input-control mono" placeholder="" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" id="btnModalInputPromptCancel">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btnModalInputPromptOk">Xác nhận</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- TOAST NOTIFICATION CONTAINER (ACCESSIBLE REGION + TOP-LAYER POPOVER) -->
   <div class="toast-container" id="toastContainer" role="region" aria-label="Thông báo hệ thống" popover="manual"></div>
   <p class="visually-hidden">Thông báo trình đọc màn hình</p>
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="d11_printer.js?v=20261216c"></script>
-  <script src="app.js?v=20261223b"></script>
+  <script src="app.js?v=20261223f"></script>
 </body>
 </html>
