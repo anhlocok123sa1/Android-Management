@@ -2,6 +2,7 @@ package com.sgl.mobile.ui
 
 import android.content.SharedPreferences
 import com.sgl.mobile.data.ApiResult
+import com.sgl.mobile.data.AssignProjectResponse
 import com.sgl.mobile.data.CachedDeviceSnapshot
 import com.sgl.mobile.data.DeltaUpdatesResponse
 import com.sgl.mobile.data.DeviceCacheStore
@@ -519,6 +520,16 @@ class ScannerViewModelTest {
 
         override suspend fun getIotStatus(authToken: String, iotId: String, force: Boolean): ApiResult<CmsIotStatus> =
             ApiResult.Success(CmsIotStatus(CmsIotTone.ONLINE, "CMS IoT: Online", "OK"))
+
+        override suspend fun assignProject(
+            authToken: String,
+            targetMacs: List<String>,
+            project: String,
+            software: String,
+            notes: String,
+            clearNotes: Boolean
+        ): ApiResult<AssignProjectResponse> =
+            ApiResult.Success(AssignProjectResponse(targetMacs.size, project, software, notes, clearNotes))
     }
 
     private class ReversibleTestCipher : StringCipher {

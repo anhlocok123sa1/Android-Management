@@ -68,6 +68,17 @@ object SglNormalizer {
     }
 
     /**
+     * Returns true when [project] represents a fault/repair project (e.g. "Box lỗi", "Trả sửa", "Error").
+     */
+    fun isErrorProject(project: String?): Boolean {
+        val normalized = foldVietnameseAccents(project)
+        if (normalized.isEmpty()) return false
+        return normalized.contains("loi") ||
+            normalized.contains("tra sua") ||
+            normalized.contains("error")
+    }
+
+    /**
      * Formats storage capacity (provided in MB) as MB or GB, returning `—` for missing/invalid values.
      */
     fun formatStorage(storageMb: String?): String {

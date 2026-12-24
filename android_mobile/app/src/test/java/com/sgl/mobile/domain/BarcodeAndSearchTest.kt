@@ -257,4 +257,33 @@ class BarcodeAndSearchTest {
         assertEquals(d2, merged[1])
         assertEquals(u3, merged[2])
     }
+
+    @Test
+    fun isErrorProject_andUrlBarcodeExtractionWork() {
+        assertEquals(true, SglNormalizer.isErrorProject("Box lỗi"))
+        assertEquals(true, SglNormalizer.isErrorProject("TRẢ SỬA"))
+        assertEquals(true, SglNormalizer.isErrorProject("Hardware Error"))
+        assertEquals(false, SglNormalizer.isErrorProject("Kho thiết bị"))
+        assertEquals(false, SglNormalizer.isErrorProject(""))
+
+        val target = device(mac = "AABBCC112233", anydeskId = "1482930412", iotId = "IOT-URL-1")
+        assertEquals(
+            "1482930412",
+            BarcodeMatcher.extractScannedCode("https://anhlocok123sa1.github.io/sgl/?scan=1482930412")
+        )
+        assertEquals(
+            target,
+            BarcodeMatcher.findMatch(
+                "https://anhlocok123sa1.github.io/sgl/?q=1482930412",
+                listOf(target)
+            )
+        )
+        assertEquals(
+            target,
+            BarcodeMatcher.findMatch(
+                "https://example.com/box?code=IOT-URL-1",
+                listOf(target)
+            )
+        )
+    }
 }

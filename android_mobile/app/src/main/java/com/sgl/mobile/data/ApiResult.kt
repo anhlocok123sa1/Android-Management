@@ -25,3 +25,11 @@ data class DeltaUpdatesResponse(
     val nextCursor: String,
     val devices: List<Device>
 )
+
+data class AssignProjectResponse(
+    val updatedCount: Int,
+    val project: String,
+    val software: String,
+    val notes: String,
+    val clearNotes: Boolean
+)

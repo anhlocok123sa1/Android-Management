@@ -30,7 +30,8 @@ data class DashboardUiState(
     val lastError: String? = null,
     val isRefreshing: Boolean = false,
     val isInitialLoading: Boolean = false,
-    val username: String = ""
+    val username: String = "",
+    val canEditDevices: Boolean = false
 ) {
     private companion object {
         const val ALL_PROJECTS_LABEL = "Tất cả"
@@ -158,7 +159,8 @@ class DashboardViewModel(
             lastError = snapshot.lastError,
             isRefreshing = isRefreshing,
             isInitialLoading = isInitialLoading && snapshot.devices.isEmpty(),
-            username = session?.user?.username.orEmpty()
+            username = session?.user?.username.orEmpty(),
+            canEditDevices = "devices.edit" in session?.user?.permissions.orEmpty()
         )
     }
 

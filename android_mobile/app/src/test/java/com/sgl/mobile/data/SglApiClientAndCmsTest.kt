@@ -417,6 +417,21 @@ class SglApiClientAndCmsTest {
         val badHtmlStatus = CmsIotInterpreter.interpret("IOT-1", "<html>error</html>")
         assertEquals(CmsIotTone.ERROR, badHtmlStatus.tone)
 
+        val unactiveStatus = CmsIotInterpreter.interpret(
+            "IOT-U",
+            """{"status":"ok","configured":true,"items":{"IOT-U":{"status":0,"is_active":false,"cms_tab":"unactive"}}}"""
+        )
+        assertEquals(CmsIotTone.WARNING, unactiveStatus.tone)
+        assertEquals("CMS IoT: Unactive", unactiveStatus.shortLabel)
+
+        val disabledStatus = CmsIotInterpreter.interpret(
+            "IOT-DIS",
+            """{"status":"error","code":"CMS_IOT_DISABLED","disabled":true,"message":"Đang tạm tắt"}"""
+        )
+        assertEquals(CmsIotTone.NEUTRAL, disabledStatus.tone)
+        assertEquals("CMS IoT đang tạm tắt", disabledStatus.shortLabel)
+        assertEquals("Đang tạm tắt", disabledStatus.detail)
+
         val zeroSignal = CmsIotInterpreter.interpret(
             "IOT-Z",
             """{"items":{"IOT-Z":{"status":1,"signal":0}}}"""
@@ -542,5 +557,64 @@ class SglApiClientAndCmsTest {
         } finally {
             releaseServerLatch.countDown()
         }
+    }
+
+    @Test
+    fun assignProject_sendsNormalizedPayloadAndHandlesErrors() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "status": "ok",
+                      "updated_count": 1,
+                      "project": "Box lỗi",
+                      "software": "",
+                      "notes": "Hỏng LAN, Mất nguồn",
+                      "clear_notes": false
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val okRes = client.assignProject(
+            authToken = "sgl_sess_admin",
+            targetMacs = listOf("aa:bb:cc:11:22:33"),
+            project = "Box lỗi",
+            notes = "Hỏng LAN, Mất nguồn",
+            clearNotes = false
+        )
+        assertTrue(okRes is ApiResult.Success)
+        assertEquals(
+            AssignProjectResponse(1, "Box lỗi", "", "Hỏng LAN, Mất nguồn", false),
+            (okRes as ApiResult.Success).data
+        )
+
+        val recorded = server.takeRequest()
+        val payload = JSONObject(recorded.body.readUtf8()).getJSONObject("payload")
+        assertEquals("assign_project", payload.getString("action"))
+        assertEquals("sgl_sess_admin", payload.getString("auth_token"))
+        assertEquals("Box lỗi", payload.getString("project"))
+        assertEquals("Hỏng LAN, Mất nguồn", payload.getString("notes"))
+        assertEquals(false, payload.getBoolean("clear_notes"))
+        assertEquals("AABBCC112233", payload.getJSONArray("target_macs").getString(0))
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"status":"error","code":"FORBIDDEN","message":"Không có quyền sửa."}""")
+        )
+        val forbidden = client.assignProject("sgl_sess_viewer", listOf("AABBCC112233"), "Box lỗi")
+        assertEquals(ApiResult.Forbidden("Không có quyền sửa."), forbidden)
+        server.takeRequest()
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"status":"error","code":"SYSTEM_DISABLED","message":"Hệ thống đang khóa."}""")
+        )
+        val locked = client.assignProject("sgl_sess_admin", listOf("AABBCC112233"), "Box lỗi")
+        assertEquals(ApiResult.ApiError("SYSTEM_DISABLED", "Hệ thống đang khóa."), locked)
     }
 }

@@ -29,7 +29,13 @@ data class BoxDetailUiState(
     val errorMessage: String? = null,
     val anydeskDisplay: String = "—",
     val anydeskCopyValue: String = "",
-    val formattedStorage: String = "—"
+    val formattedStorage: String = "—",
+    val isErrorProject: Boolean = false,
+    val hasNotes: Boolean = false,
+    val canEditDevice: Boolean = false,
+    val availableProjects: List<String> = emptyList(),
+    val isSavingProjectNote: Boolean = false,
+    val saveErrorMessage: String? = null
 )
 
 class BoxDetailViewModel(
@@ -41,6 +47,9 @@ class BoxDetailViewModel(
     private val normalizedTargetMac = SglNormalizer.normalizeMac(mac)
     private var isCmsRequestInFlight = false
     private var isRefreshInFlight = false
+    private var isSavingProjectNote = false
+    private var hasSyncedOnOpen = false
+    private var saveErrorMessage: String? = null
     private var currentCmsIotStatus: CmsIotStatus? = null
 
     private val _uiState = MutableStateFlow(createInitialState())
@@ -62,6 +71,100 @@ class BoxDetailViewModel(
                 if (!canCheck) {
                     currentCmsIotStatus = NO_CMS_PERMISSION_STATUS
                 }
+                recomputeState()
+            }
+        }
+    }
+
+    fun syncLatestOnOpen() {
+        if (hasSyncedOnOpen) return
+        hasSyncedOnOpen = true
+        viewModelScope.launch {
+            try {
+                repository.syncDelta()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Non-blocking background refresh when opening a scanned box
+            }
+        }
+    }
+
+    fun clearSaveError() {
+        if (saveErrorMessage != null) {
+            saveErrorMessage = null
+            recomputeState()
+        }
+    }
+
+    fun saveProjectAndNotes(
+        project: String,
+        notes: String,
+        clearNotes: Boolean,
+        onSuccess: (String) -> Unit
+    ) {
+        if (isSavingProjectNote) return
+        val device = findTargetDevice(repository.devicesState.value.devices)
+        if (device == null) {
+            saveErrorMessage = "Không tìm thấy thiết bị để cập nhật."
+            recomputeState()
+            return
+        }
+        val cleanProject = project.trim()
+        if (cleanProject.isEmpty()) {
+            saveErrorMessage = "Vui lòng nhập hoặc chọn tên dự án."
+            recomputeState()
+            return
+        }
+        val cleanNotes = notes.trim().take(MAX_NOTES_LENGTH)
+        val effectiveClear = clearNotes && cleanNotes.isEmpty()
+
+        isSavingProjectNote = true
+        saveErrorMessage = null
+        recomputeState()
+
+        viewModelScope.launch {
+            try {
+                when (
+                    val result = repository.assignDeviceProjectAndNotes(
+                        mac = device.mac,
+                        project = cleanProject,
+                        notes = cleanNotes,
+                        clearNotes = effectiveClear
+                    )
+                ) {
+                    is ApiResult.Success -> {
+                        val savedProject = result.data.project.ifEmpty { cleanProject }
+                        val savedNotes = result.data.notes
+                        saveErrorMessage = null
+                        val message = if (savedNotes.isNotEmpty()) {
+                            "Đã lưu dự án \"$savedProject\" kèm ghi chú."
+                        } else if (result.data.clearNotes) {
+                            "Đã lưu dự án \"$savedProject\" và xóa ghi chú."
+                        } else {
+                            "Đã chuyển sang dự án \"$savedProject\"."
+                        }
+                        onSuccess(message)
+                    }
+                    is ApiResult.Forbidden -> {
+                        saveErrorMessage = result.message.ifBlank { "Bạn không có quyền chỉnh sửa thiết bị." }
+                    }
+                    is ApiResult.Unauthorized -> {
+                        saveErrorMessage = result.message.ifBlank { "Phiên đăng nhập đã hết hạn." }
+                    }
+                    is ApiResult.NetworkError -> {
+                        saveErrorMessage = result.message.ifBlank { "Lỗi kết nối mạng khi lưu." }
+                    }
+                    is ApiResult.ApiError -> {
+                        saveErrorMessage = result.message.ifBlank { "Không thể lưu thay đổi lên máy chủ." }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                saveErrorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Không thể lưu thay đổi."
+            } finally {
+                isSavingProjectNote = false
                 recomputeState()
             }
         }
@@ -167,8 +270,10 @@ class BoxDetailViewModel(
 
     private fun buildUiState(): BoxDetailUiState {
         val snapshot = repository.devicesState.value
+        val session = repository.currentSession.value
         val device = findTargetDevice(snapshot.devices)
         val canCheck = hasCheckIotPermission()
+        val canEdit = PERM_DEVICES_EDIT in session?.user?.permissions.orEmpty()
         val nowMs = clockMs()
 
         val evaluatedStatus = if (device != null) {
@@ -206,6 +311,32 @@ class BoxDetailViewModel(
             else -> null
         }
 
+        val allowedProjects = session?.user?.allowedProjects.orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val suggestedProjects = buildList {
+            if (allowedProjects.isEmpty()) {
+                add(DEFAULT_ERROR_PROJECT)
+                add(DEFAULT_WAREHOUSE_PROJECT)
+            } else {
+                addAll(allowedProjects)
+            }
+            for (d in snapshot.devices) {
+                val proj = d.project.trim()
+                if (proj.isNotEmpty()) {
+                    if (allowedProjects.isEmpty() || allowedProjects.any { it.equals(proj, ignoreCase = true) }) {
+                        add(proj)
+                    }
+                }
+            }
+        }
+            .distinctBy { SglNormalizer.foldVietnameseAccents(it) }
+            .sortedWith(
+                compareByDescending<String> { SglNormalizer.isErrorProject(it) }
+                    .thenBy { SglNormalizer.foldVietnameseAccents(it) }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it }
+            )
+
         return BoxDetailUiState(
             device = device,
             evaluatedStatus = evaluatedStatus,
@@ -219,7 +350,13 @@ class BoxDetailViewModel(
             errorMessage = errorMsg,
             anydeskDisplay = anydeskDisplay,
             anydeskCopyValue = anydeskCopyValue,
-            formattedStorage = SglNormalizer.formatStorage(device?.storageMb)
+            formattedStorage = SglNormalizer.formatStorage(device?.storageMb),
+            isErrorProject = SglNormalizer.isErrorProject(device?.project),
+            hasNotes = SglNormalizer.hasValidValue(device?.notes),
+            canEditDevice = canEdit,
+            availableProjects = suggestedProjects,
+            isSavingProjectNote = isSavingProjectNote,
+            saveErrorMessage = saveErrorMessage
         )
     }
 
@@ -235,6 +372,10 @@ class BoxDetailViewModel(
 
     private companion object {
         const val PERM_CHECK_IOT = "devices.check_iot"
+        const val PERM_DEVICES_EDIT = "devices.edit"
+        const val DEFAULT_ERROR_PROJECT = "Box lỗi"
+        const val DEFAULT_WAREHOUSE_PROJECT = "Kho thiết bị"
+        const val MAX_NOTES_LENGTH = 500
         const val MSG_NO_CMS_PERMISSION = "Tài khoản không có quyền devices.check_iot"
         val NO_CMS_PERMISSION_STATUS = CmsIotStatus(
             tone = CmsIotTone.NEUTRAL,

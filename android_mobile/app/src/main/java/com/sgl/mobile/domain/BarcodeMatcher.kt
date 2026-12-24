@@ -1,8 +1,46 @@
 package com.sgl.mobile.domain
 
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
 object BarcodeMatcher {
 
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val URL_SCAN_KEYS = listOf("q", "scan", "code")
+
+    /**
+     * Extracts a lookup code from a raw scan string. If [rawScan] is an HTTP(S) deep-link URL,
+     * returns the first non-blank query parameter among `q`, `scan`, or `code`.
+     */
+    fun extractScannedCode(rawScan: String?): String {
+        val trimmed = rawScan?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val query = runCatching { URI(trimmed).rawQuery }.getOrNull() ?: return trimmed
+        if (query.isBlank()) return trimmed
+        val params = LinkedHashMap<String, String>()
+        for (pair in query.split('&')) {
+            if (pair.isBlank()) continue
+            val sepIdx = pair.indexOf('=')
+            val rawKey = if (sepIdx >= 0) pair.substring(0, sepIdx) else pair
+            val rawValue = if (sepIdx >= 0) pair.substring(sepIdx + 1) else ""
+            val key = decodeQueryComponent(rawKey)
+            val value = decodeQueryComponent(rawValue).trim()
+            if (key.isNotEmpty() && value.isNotEmpty() && key !in params) {
+                params[key] = value
+            }
+        }
+        for (candidateKey in URL_SCAN_KEYS) {
+            val found = params[candidateKey]
+            if (!found.isNullOrBlank()) return found
+        }
+        return trimmed
+    }
 
     /**
      * Matches a scanned barcode/QR string against [devices] in priority order:
@@ -10,8 +48,8 @@ object BarcodeMatcher {
      * Rejects blank, sentinel placeholder values, and all-zero AnyDesk digit strings.
      */
     fun findMatch(rawScan: String?, devices: List<Device>): Device? {
-        if (!SglNormalizer.hasValidValue(rawScan) || devices.isEmpty()) return null
-        val scanTrimmed = rawScan!!.trim()
+        val scanTrimmed = extractScannedCode(rawScan)
+        if (!SglNormalizer.hasValidValue(scanTrimmed) || devices.isEmpty()) return null
 
         // Pass 1: AnyDesk ID (digits only, reject empty or all-zero strings)
         val scanDigits = SglNormalizer.normalizeAnydeskDigits(scanTrimmed)
@@ -55,4 +93,7 @@ object BarcodeMatcher {
         val normalized = SglNormalizer.normalizeMac(rawField)
         return normalized.isNotEmpty() && normalized == scanMac
     }
+
+    private fun decodeQueryComponent(value: String): String =
+        runCatching { URLDecoder.decode(value, StandardCharsets.UTF_8.name()) }.getOrDefault(value)
 }

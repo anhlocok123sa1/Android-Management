@@ -5,9 +5,12 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,28 +26,46 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +87,7 @@ import com.sgl.mobile.ui.theme.SglMonoTextStyle
 import com.sgl.mobile.ui.theme.toStyle
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BoxDetailScreen(
     mac: String,
@@ -75,11 +97,24 @@ fun BoxDetailScreen(
     onCheckCmsIotForce: () -> Unit,
     onTickHeartbeatEvaluation: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onSyncLatestOnOpen: () -> Unit = {},
+    onSaveProjectAndNotes: (
+        project: String,
+        notes: String,
+        clearNotes: Boolean,
+        onSuccess: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> },
+    onClearSaveError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSglPalette.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var showEditSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(mac) {
+        onSyncLatestOnOpen()
+    }
 
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -105,8 +140,13 @@ fun BoxDetailScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         BoxDetailHeader(
+            canEditDevice = uiState.canEditDevice && uiState.device != null,
             isRefreshing = uiState.isRefreshing,
             onNavigateBack = onNavigateBack,
+            onOpenEdit = {
+                onClearSaveError()
+                showEditSheet = true
+            },
             onRefreshDevice = onRefreshDevice
         )
 
@@ -133,6 +173,20 @@ fun BoxDetailScreen(
                             errorMessage = activeError
                         )
                     }
+                }
+
+                item(key = "project_and_notes_highlight") {
+                    ProjectAndNoteHighlightCard(
+                        project = device.project.ifBlank { "Kho thiết bị" },
+                        notes = device.notes,
+                        isErrorProject = uiState.isErrorProject,
+                        hasNotes = uiState.hasNotes,
+                        canEditDevice = uiState.canEditDevice,
+                        onEditClick = {
+                            onClearSaveError()
+                            showEditSheet = true
+                        }
+                    )
                 }
 
                 item(key = "status_banner") {
@@ -162,19 +216,53 @@ fun BoxDetailScreen(
                         formattedStorage = uiState.formattedStorage
                     )
                 }
-
-                item(key = "notes") {
-                    TechnicalNotesCard(notes = device.notes)
-                }
             }
+        }
+    }
+
+    val editingDevice = uiState.device
+    if (showEditSheet && uiState.canEditDevice && editingDevice != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = {
+                if (!uiState.isSavingProjectNote) {
+                    onClearSaveError()
+                    showEditSheet = false
+                }
+            },
+            sheetState = sheetState,
+            containerColor = palette.surface,
+            contentColor = palette.textPrimary
+        ) {
+            AssignProjectNoteSheetContent(
+                initialProject = editingDevice.project.ifBlank { "Kho thiết bị" },
+                initialNotes = editingDevice.notes.trim(),
+                availableProjects = uiState.availableProjects,
+                isSaving = uiState.isSavingProjectNote,
+                saveErrorMessage = uiState.saveErrorMessage,
+                onDismiss = {
+                    if (!uiState.isSavingProjectNote) {
+                        onClearSaveError()
+                        showEditSheet = false
+                    }
+                },
+                onSave = { project, notes, clearNotes ->
+                    onSaveProjectAndNotes(project, notes, clearNotes) { successMsg ->
+                        showEditSheet = false
+                        onShowMessage(successMsg)
+                    }
+                }
+            )
         }
     }
 }
 
 @Composable
 private fun BoxDetailHeader(
+    canEditDevice: Boolean,
     isRefreshing: Boolean,
     onNavigateBack: () -> Unit,
+    onOpenEdit: () -> Unit,
     onRefreshDevice: () -> Unit
 ) {
     val palette = LocalSglPalette.current
@@ -209,30 +297,61 @@ private fun BoxDetailHeader(
                 modifier = Modifier.weight(1f)
             )
 
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.elevated,
-                border = BorderStroke(1.dp, palette.controlBorder)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (canEditDevice) {
+                Surface(
+                    onClick = onOpenEdit,
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.amber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.45f)),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Visibility,
-                        contentDescription = null,
-                        tint = palette.emeraldText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "CHỈ XEM",
-                        style = SglMonoTextStyle.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = palette.emeraldText
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Chuyển dự án / Ghi chú",
+                            tint = palette.amberText,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "SỬA",
+                            style = SglMonoTextStyle.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = palette.amberText
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = palette.elevated,
+                    border = BorderStroke(1.dp, palette.controlBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = palette.emeraldText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "CHỈ XEM",
+                            style = SglMonoTextStyle.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = palette.emeraldText
+                        )
+                    }
                 }
             }
 
@@ -752,33 +871,395 @@ private fun MetricGridTile(
 }
 
 @Composable
-private fun TechnicalNotesCard(notes: String) {
+private fun ProjectAndNoteHighlightCard(
+    project: String,
+    notes: String,
+    isErrorProject: Boolean,
+    hasNotes: Boolean,
+    canEditDevice: Boolean,
+    onEditClick: () -> Unit
+) {
     val palette = LocalSglPalette.current
-    val hasNotes = SglNormalizer.hasValidValue(notes)
+    val bgColor = when {
+        isErrorProject -> palette.red.copy(alpha = 0.14f)
+        hasNotes -> palette.amber.copy(alpha = 0.12f)
+        else -> palette.surface
+    }
+    val borderColor = when {
+        isErrorProject -> palette.red.copy(alpha = 0.55f)
+        hasNotes -> palette.amber.copy(alpha = 0.45f)
+        else -> palette.border
+    }
+    val accentColor = when {
+        isErrorProject -> palette.redText
+        hasNotes -> palette.amberText
+        else -> palette.textSecondary
+    }
+    val headerIcon = when {
+        isErrorProject -> Icons.Rounded.WarningAmber
+        hasNotes -> Icons.Rounded.StickyNote2
+        else -> Icons.Rounded.Folder
+    }
+    val badgeText = if (isErrorProject) "DỰ ÁN LỖI · $project" else project
+    val noteHeading = when {
+        isErrorProject -> "GHI CHÚ LỖI"
+        hasNotes -> "Ghi chú thiết bị"
+        else -> "Ghi chú kỹ thuật"
+    }
+    val noteBody = when {
+        hasNotes -> notes.trim()
+        isErrorProject -> "Box đang ở dự án lỗi (chưa có ghi chú chi tiết)."
+        else -> "Chưa có ghi chú"
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
+        color = bgColor,
+        border = BorderStroke(if (isErrorProject) 1.5.dp else 1.dp, borderColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Ghi chú kỹ thuật",
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.textPrimary
-            )
-            Text(
-                text = if (hasNotes) notes.trim() else "Chưa có ghi chú",
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (hasNotes) palette.textPrimary else palette.textMuted
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = when {
+                        isErrorProject -> palette.red.copy(alpha = 0.18f)
+                        hasNotes -> palette.amber.copy(alpha = 0.18f)
+                        else -> palette.elevated
+                    },
+                    border = BorderStroke(1.dp, borderColor),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = headerIcon,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = noteHeading,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = accentColor
+                )
+                Text(
+                    text = noteBody,
+                    style = if (isErrorProject && hasNotes) {
+                        MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
+                    color = if (hasNotes || isErrorProject) palette.textPrimary else palette.textMuted
+                )
+            }
+
+            if (canEditDevice) {
+                Button(
+                    onClick = onEditClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isErrorProject) palette.red else palette.amber,
+                        contentColor = if (isErrorProject) MaterialTheme.colorScheme.onError else palette.ctaText
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isErrorProject) {
+                            "Cập nhật lỗi / Chuyển dự án"
+                        } else {
+                            "Chuyển dự án / Ghi chú"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AssignProjectNoteSheetContent(
+    initialProject: String,
+    initialNotes: String,
+    availableProjects: List<String>,
+    isSaving: Boolean,
+    saveErrorMessage: String?,
+    onDismiss: () -> Unit,
+    onSave: (project: String, notes: String, clearNotes: Boolean) -> Unit
+) {
+    val palette = LocalSglPalette.current
+    var projectText by remember(initialProject) { mutableStateOf(initialProject) }
+    var notesText by remember(initialNotes) { mutableStateOf(initialNotes) }
+    val targetIsErrorProject = SglNormalizer.isErrorProject(projectText)
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = palette.textPrimary,
+        unfocusedTextColor = palette.textPrimary,
+        focusedContainerColor = palette.input,
+        unfocusedContainerColor = palette.input,
+        focusedBorderColor = if (targetIsErrorProject) palette.red else palette.emerald,
+        unfocusedBorderColor = palette.controlBorder,
+        cursorColor = palette.emerald
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Chuyển dự án & Ghi chú Box",
+            style = MaterialTheme.typography.titleMedium,
+            color = palette.textPrimary
+        )
+
+        OutlinedTextField(
+            value = projectText,
+            onValueChange = { projectText = it },
+            label = { Text("Dự án") },
+            placeholder = { Text("VD: Box lỗi, Kho thiết bị, Xã Xuyên Mộc...") },
+            singleLine = true,
+            enabled = !isSaving,
+            shape = RoundedCornerShape(12.dp),
+            colors = textFieldColors,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (availableProjects.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                availableProjects.forEach { proj ->
+                    val selected = projectText.trim().equals(proj, ignoreCase = true)
+                    val isErr = SglNormalizer.isErrorProject(proj)
+                    FilterChip(
+                        selected = selected,
+                        onClick = { projectText = proj },
+                        enabled = !isSaving,
+                        modifier = Modifier.heightIn(min = 40.dp),
+                        label = {
+                            Text(
+                                text = proj,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = palette.elevated,
+                            labelColor = if (isErr) palette.redText else palette.textPrimary,
+                            selectedContainerColor = if (isErr) {
+                                palette.red.copy(alpha = 0.20f)
+                            } else {
+                                palette.emerald.copy(alpha = 0.18f)
+                            },
+                            selectedLabelColor = if (isErr) palette.redText else palette.emeraldText
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = !isSaving,
+                            selected = selected,
+                            borderColor = if (isErr) palette.red.copy(alpha = 0.40f) else palette.controlBorder,
+                            selectedBorderColor = if (isErr) palette.red else palette.emerald
+                        )
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Chọn nhanh lỗi thường gặp",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QUICK_ERROR_TAGS.forEach { tag ->
+                    Surface(
+                        onClick = {
+                            if (!isSaving) {
+                                notesText = appendQuickNoteTag(notesText, tag)
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.red.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, palette.red.copy(alpha = 0.35f)),
+                        modifier = Modifier.heightIn(min = 36.dp)
+                    ) {
+                        Text(
+                            text = "+ $tag",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.redText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = notesText,
+            onValueChange = { if (it.length <= MAX_NOTES_LENGTH) notesText = it },
+            label = { Text("Ghi chú tình trạng / lỗi Box") },
+            placeholder = { Text("VD: Hỏng cổng LAN, không lên nguồn, mất tiếng...") },
+            minLines = 3,
+            maxLines = 5,
+            enabled = !isSaving,
+            shape = RoundedCornerShape(12.dp),
+            colors = textFieldColors,
+            supportingText = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (targetIsErrorProject) {
+                            "Nên ghi rõ lỗi để khi quét tem sẽ thấy ngay."
+                        } else {
+                            "Để trống nếu muốn xóa ghi chú cũ."
+                        },
+                        color = if (targetIsErrorProject) palette.amberText else palette.textMuted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${notesText.length}/$MAX_NOTES_LENGTH",
+                        style = SglMonoTextStyle.copy(fontSize = 11.sp),
+                        color = palette.textMuted
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (!saveErrorMessage.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = palette.red.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, palette.red.copy(alpha = 0.40f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = saveErrorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.redText,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !isSaving,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, palette.controlBorder)
+            ) {
+                Text("Hủy", color = palette.textPrimary)
+            }
+
+            Button(
+                onClick = {
+                    val trimmedNotes = notesText.trim().take(MAX_NOTES_LENGTH)
+                    val shouldClear = initialNotes.isNotEmpty() && trimmedNotes.isEmpty()
+                    onSave(projectText.trim(), trimmedNotes, shouldClear)
+                },
+                enabled = !isSaving && projectText.trim().isNotEmpty(),
+                modifier = Modifier
+                    .weight(1.4f)
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (targetIsErrorProject) palette.red else palette.emerald,
+                    contentColor = if (targetIsErrorProject) MaterialTheme.colorScheme.onError else palette.ctaText
+                )
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = if (targetIsErrorProject) MaterialTheme.colorScheme.onError else palette.ctaText
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Đang lưu...")
+                } else {
+                    Text("Lưu thay đổi")
+                }
+            }
+        }
+    }
+}
+
+private fun appendQuickNoteTag(existing: String, tag: String): String {
+    val cleanTag = tag.trim()
+    if (cleanTag.isEmpty()) return existing
+    val parts = existing.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.any { it.equals(cleanTag, ignoreCase = true) }) {
+        return existing
+    }
+    val next = if (parts.isEmpty()) cleanTag else "${parts.joinToString(", ")}, $cleanTag"
+    return next.take(MAX_NOTES_LENGTH)
+}
+
+private val QUICK_ERROR_TAGS = listOf(
+    "Mất nguồn",
+    "Hỏng LAN",
+    "Lỗi âm thanh",
+    "Không lên hình",
+    "Lỗi 4G/SIM",
+    "Treo logo"
+)
+
+private const val MAX_NOTES_LENGTH = 500
 
 @Composable
 private fun BoxDetailMissingDeviceState(

@@ -457,6 +457,9 @@ fun SglMainShell(
                     onRefreshDevice = boxDetailViewModel::onRefreshDevice,
                     onCheckCmsIotForce = { boxDetailViewModel.loadCmsIot(force = true) },
                     onTickHeartbeatEvaluation = boxDetailViewModel::onTickHeartbeatEvaluation,
+                    onSyncLatestOnOpen = boxDetailViewModel::syncLatestOnOpen,
+                    onSaveProjectAndNotes = boxDetailViewModel::saveProjectAndNotes,
+                    onClearSaveError = boxDetailViewModel::clearSaveError,
                     onShowMessage = { message ->
                         coroutineScope.launch {
                             snackbarHostState.currentSnackbarData?.dismiss()

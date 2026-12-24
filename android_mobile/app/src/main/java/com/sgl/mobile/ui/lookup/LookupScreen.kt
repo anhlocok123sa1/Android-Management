@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.StickyNote2
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -551,13 +553,19 @@ private fun DeviceLookupCard(
     val anydeskFormatted = SglNormalizer.formatAnydeskGrouped(device.anydeskId)
     val hasAnydesk = SglNormalizer.hasValidValue(device.anydeskId) && anydeskFormatted.isNotEmpty()
     val normalizedMac = SglNormalizer.normalizeMac(device.mac).ifEmpty { device.mac }
+    val projectName = device.project.ifBlank { "Kho thiết bị" }
+    val isErrorProj = SglNormalizer.isErrorProject(projectName)
+    val hasNotes = SglNormalizer.hasValidValue(device.notes)
 
     val statusStyle = status.toStyle(palette)
 
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isErrorProj) palette.red.copy(alpha = 0.45f) else palette.border
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
@@ -645,14 +653,43 @@ private fun DeviceLookupCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = device.project.ifBlank { "Kho thiết bị" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                if (isErrorProj) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.red.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, palette.red.copy(alpha = 0.40f)),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = palette.redText,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = projectName,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.redText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = projectName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = relativeLastSeen,
@@ -660,6 +697,53 @@ private fun DeviceLookupCard(
                     color = palette.textSecondary,
                     maxLines = 1
                 )
+            }
+
+            if (hasNotes) {
+                val noteBg = if (isErrorProj) {
+                    palette.red.copy(alpha = 0.12f)
+                } else {
+                    palette.amber.copy(alpha = 0.12f)
+                }
+                val noteBorder = if (isErrorProj) {
+                    palette.red.copy(alpha = 0.35f)
+                } else {
+                    palette.amber.copy(alpha = 0.32f)
+                }
+                val noteColor = if (isErrorProj) palette.redText else palette.amberText
+                val noteIcon = if (isErrorProj) Icons.Rounded.WarningAmber else Icons.Rounded.StickyNote2
+                val noteDisplay = if (isErrorProj) "Lỗi: ${device.notes.trim()}" else device.notes.trim()
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = noteBg,
+                    border = BorderStroke(1.dp, noteBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = noteIcon,
+                            contentDescription = null,
+                            tint = noteColor,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(14.dp)
+                        )
+                        Text(
+                            text = noteDisplay,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = if (isErrorProj) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = noteColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }

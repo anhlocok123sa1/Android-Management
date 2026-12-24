@@ -2,6 +2,7 @@ package com.sgl.mobile.domain
 
 import org.json.JSONException
 import org.json.JSONObject
+import java.util.Locale
 
 object CmsIotInterpreter {
 
@@ -20,6 +21,17 @@ object CmsIotInterpreter {
     }
 
     internal fun interpret(iotId: String, json: JSONObject): CmsIotStatus {
+        val code = json.optPresentValue("code")?.uppercase(Locale.US).orEmpty()
+        if (json.optBoolean("disabled", false) || code == "CMS_IOT_DISABLED") {
+            val disabledMsg = json.optPresentValue("message")
+                ?: "Tính năng Check IoT (SaigonIoT CMS) đang tạm tắt."
+            return CmsIotStatus(
+                tone = CmsIotTone.NEUTRAL,
+                shortLabel = "CMS IoT đang tạm tắt",
+                detail = disabledMsg
+            )
+        }
+
         val status = if (json.isNull("status")) "" else json.optString("status", "")
         if (status.equals("error", ignoreCase = true)) {
             val errMsg = json.optPresentValue("message") ?: "Không thể kiểm tra SaigonIoT CMS."
@@ -50,9 +62,51 @@ object CmsIotInterpreter {
             )
         }
 
+        val detail = buildDetail(item)
+        val rawTab = item.optPresentValue("cms_tab")?.lowercase(Locale.US).orEmpty()
+        when (rawTab) {
+            "online" -> return CmsIotStatus(
+                tone = CmsIotTone.ONLINE,
+                shortLabel = "CMS IoT: Online",
+                detail = detail
+            )
+            "warning" -> return CmsIotStatus(
+                tone = CmsIotTone.WARNING,
+                shortLabel = "CMS IoT: Cảnh báo",
+                detail = detail
+            )
+            "error" -> return CmsIotStatus(
+                tone = CmsIotTone.ERROR,
+                shortLabel = "CMS IoT: Lỗi / Alarm",
+                detail = detail
+            )
+            "alarm" -> return CmsIotStatus(
+                tone = CmsIotTone.ERROR,
+                shortLabel = "CMS IoT: Alarm",
+                detail = detail
+            )
+            "offline" -> return CmsIotStatus(
+                tone = CmsIotTone.ERROR,
+                shortLabel = "CMS IoT: Offline",
+                detail = detail
+            )
+            "unactive" -> return CmsIotStatus(
+                tone = CmsIotTone.WARNING,
+                shortLabel = "CMS IoT: Unactive",
+                detail = detail
+            )
+        }
+
+        if (item.isExplicitlyInactive()) {
+            return CmsIotStatus(
+                tone = CmsIotTone.WARNING,
+                shortLabel = "CMS IoT: Unactive",
+                detail = detail
+            )
+        }
+
         val st = if (item.isNull("status")) -1 else item.optInt("status", -1)
         val androidSt = if (item.isNull("android_status")) -1 else item.optInt("android_status", -1)
-        val detail = buildDetail(item)
 
         return when {
             st == 1 || (st == 0 && androidSt == 1) -> CmsIotStatus(
@@ -75,6 +129,18 @@ object CmsIotInterpreter {
                 shortLabel = "CMS IoT: Offline",
                 detail = detail
             )
+        }
+    }
+
+    private fun JSONObject.isExplicitlyInactive(): Boolean {
+        if (!has("is_active") || isNull("is_active")) return false
+        val raw = opt("is_active") ?: return false
+        return when (raw) {
+            is Boolean -> !raw
+            is Number -> raw.toInt() == 0
+            else -> raw.toString().trim().let {
+                it.equals("false", ignoreCase = true) || it == "0"
+            }
         }
     }
 

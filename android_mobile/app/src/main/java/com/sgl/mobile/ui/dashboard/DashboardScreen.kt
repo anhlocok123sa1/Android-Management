@@ -95,6 +95,7 @@ fun DashboardScreen(
     ) {
         DashboardTopBar(
             username = uiState.username,
+            canEditDevices = uiState.canEditDevices,
             syncedAtLocalMs = uiState.syncedAtLocalMs,
             isOfflineStale = uiState.isOfflineStale,
             lastError = uiState.lastError,
@@ -263,6 +264,7 @@ fun DashboardScreen(
 @Composable
 private fun DashboardTopBar(
     username: String,
+    canEditDevices: Boolean,
     syncedAtLocalMs: Long?,
     isOfflineStale: Boolean,
     lastError: String?,
@@ -313,7 +315,12 @@ private fun DashboardTopBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (username.isNotBlank()) "@$username · Chỉ xem" else "Giám sát chỉ xem",
+                        text = when {
+                            username.isNotBlank() && canEditDevices -> "@$username"
+                            username.isNotBlank() -> "@$username · Chỉ xem"
+                            canEditDevices -> "Quản lý thiết bị"
+                            else -> "Giám sát chỉ xem"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -665,10 +672,14 @@ private fun ProjectHealthCard(
     onClick: () -> Unit
 ) {
     val palette = LocalSglPalette.current
+    val isErrorProj = SglNormalizer.isErrorProject(summary.project)
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isErrorProj) palette.red.copy(alpha = 0.45f) else palette.border
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
@@ -687,11 +698,28 @@ private fun ProjectHealthCard(
                 Text(
                     text = summary.project,
                     style = MaterialTheme.typography.titleSmall,
-                    color = palette.textPrimary,
+                    color = if (isErrorProj) palette.redText else palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (isErrorProj) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = palette.red.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, palette.red.copy(alpha = 0.40f))
+                    ) {
+                        Text(
+                            text = "LỖI",
+                            style = SglMonoTextStyle.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = palette.redText,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(
                     text = "${summary.online}/${summary.total}",
                     style = SglMonoTextStyle.copy(

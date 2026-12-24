@@ -3,6 +3,7 @@ package com.sgl.mobile.ui
 import android.content.SharedPreferences
 import androidx.compose.ui.graphics.Color
 import com.sgl.mobile.data.ApiResult
+import com.sgl.mobile.data.AssignProjectResponse
 import com.sgl.mobile.data.DeltaUpdatesResponse
 import com.sgl.mobile.data.DeviceCacheStore
 import com.sgl.mobile.data.DevicesSnapshot
@@ -516,6 +517,16 @@ class LoginAndShellViewModelTest {
             force: Boolean
         ): ApiResult<CmsIotStatus> =
             ApiResult.Success(CmsIotStatus(CmsIotTone.ONLINE, "CMS IoT: Online", "OK"))
+
+        override suspend fun assignProject(
+            authToken: String,
+            targetMacs: List<String>,
+            project: String,
+            software: String,
+            notes: String,
+            clearNotes: Boolean
+        ): ApiResult<AssignProjectResponse> =
+            ApiResult.Success(AssignProjectResponse(targetMacs.size, project, software, notes, clearNotes))
     }
 
     private class ReversibleTestCipher : StringCipher {

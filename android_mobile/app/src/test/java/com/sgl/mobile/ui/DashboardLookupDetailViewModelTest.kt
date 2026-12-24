@@ -2,6 +2,7 @@ package com.sgl.mobile.ui
 
 import android.content.SharedPreferences
 import com.sgl.mobile.data.ApiResult
+import com.sgl.mobile.data.AssignProjectResponse
 import com.sgl.mobile.data.CachedDeviceSnapshot
 import com.sgl.mobile.data.DeltaUpdatesResponse
 import com.sgl.mobile.data.DeviceCacheStore
@@ -541,6 +542,42 @@ class DashboardLookupDetailViewModelTest {
         assertEquals(original, restored)
     }
 
+    @Test
+    fun boxDetail_exposesErrorProjectFlagsAndSavesProjectAndNotes() = runTest(testDispatcher) {
+        val dev = sampleDevice(
+            mac = "AABBCC112233",
+            project = "Box lỗi",
+            lastSeen = RECENT_ONLINE_ISO
+        ).copy(notes = "Hỏng LAN")
+        val fakeApi = FakeSglRemoteApi().apply {
+            nextGetDevicesResult = ApiResult.Success(
+                DevicesSnapshot("2026-12-10T02:30:00Z", listOf(dev))
+            )
+        }
+        val repo = createRepository(
+            fakeApi = fakeApi,
+            permissions = setOf("devices.view", "devices.edit")
+        )
+        repo.refreshFull()
+
+        val vm = BoxDetailViewModel("AABBCC112233", repo) { FIXED_NOW_MS }
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.isErrorProject)
+        assertTrue(vm.uiState.value.hasNotes)
+        assertTrue(vm.uiState.value.canEditDevice)
+        assertTrue(vm.uiState.value.availableProjects.contains("Box lỗi"))
+
+        var toastMsg = ""
+        vm.saveProjectAndNotes("Kho thiết bị", "", clearNotes = true) { toastMsg = it }
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isErrorProject)
+        assertFalse(vm.uiState.value.hasNotes)
+        assertEquals("", vm.uiState.value.device?.notes)
+        assertTrue(toastMsg.contains("Kho thiết bị"))
+    }
+
     private fun createRepository(
         fakeApi: FakeSglRemoteApi,
         permissions: Set<String> = setOf("devices.view", "devices.check_iot"),
@@ -644,6 +681,19 @@ class DashboardLookupDetailViewModelTest {
             lastCheckedForce = force
             return nextIotStatusResult
         }
+
+        var nextAssignProjectResult: ApiResult<AssignProjectResponse>? = null
+
+        override suspend fun assignProject(
+            authToken: String,
+            targetMacs: List<String>,
+            project: String,
+            software: String,
+            notes: String,
+            clearNotes: Boolean
+        ): ApiResult<AssignProjectResponse> =
+            nextAssignProjectResult
+                ?: ApiResult.Success(AssignProjectResponse(targetMacs.size, project, software, notes, clearNotes))
     }
 
     private class ReversibleTestCipher : StringCipher {

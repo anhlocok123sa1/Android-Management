@@ -31,6 +31,14 @@ interface SglRemoteApi {
     suspend fun getDevices(authToken: String): ApiResult<DevicesSnapshot>
     suspend fun getDeviceUpdates(authToken: String, since: String): ApiResult<DeltaUpdatesResponse>
     suspend fun getIotStatus(authToken: String, iotId: String, force: Boolean): ApiResult<CmsIotStatus>
+    suspend fun assignProject(
+        authToken: String,
+        targetMacs: List<String>,
+        project: String,
+        software: String = "",
+        notes: String = "",
+        clearNotes: Boolean = false
+    ): ApiResult<AssignProjectResponse>
 }
 
 class SglApiClient(
@@ -171,6 +179,73 @@ class SglApiClient(
 
         return executeJsonRequest(gasClient, request, "GAS Bridge").flatMapSuccess { json ->
             ApiResult.Success(CmsIotInterpreter.interpret(cleanIotId, json))
+        }
+    }
+
+    /**
+     * Transfers one or more devices to [project] and optionally updates or clears their technical notes
+     * via Supabase RPC `assign_project`.
+     */
+    override suspend fun assignProject(
+        authToken: String,
+        targetMacs: List<String>,
+        project: String,
+        software: String,
+        notes: String,
+        clearNotes: Boolean
+    ): ApiResult<AssignProjectResponse> {
+        val cleanProject = project.trim()
+        if (cleanProject.isEmpty()) {
+            return ApiResult.ApiError("INVALID_PROJECT", "Vui lòng nhập tên dự án.")
+        }
+        val normalizedMacs = targetMacs
+            .map { SglNormalizer.normalizeMac(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (normalizedMacs.isEmpty()) {
+            return ApiResult.ApiError("INVALID_MAC", "Thiếu địa chỉ MAC thiết bị.")
+        }
+
+        val cleanSoftware = software.trim()
+        val cleanNotes = notes.trim().take(MAX_NOTES_LENGTH)
+        val effectiveClear = clearNotes && cleanNotes.isEmpty()
+
+        val macArray = JSONArray()
+        for (mac in normalizedMacs) {
+            macArray.put(mac)
+        }
+
+        val payload = JSONObject()
+            .put("action", "assign_project")
+            .put("auth_token", authToken)
+            .put("project", cleanProject)
+            .put("software", cleanSoftware)
+            .put("notes", cleanNotes)
+            .put("clear_notes", effectiveClear)
+            .put("target_macs", macArray)
+
+        return executeSupabaseAction(payload).flatMapSuccess { json ->
+            val responseProject = json.optSafeString("project").trim().ifEmpty { cleanProject }
+            val responseSoftware = json.optSafeString("software").trim().ifEmpty { cleanSoftware }
+            val responseNotes = if (json.has("notes") && !json.isNull("notes")) {
+                json.optSafeString("notes").trim().take(MAX_NOTES_LENGTH)
+            } else {
+                cleanNotes
+            }
+            val responseClear = if (json.has("clear_notes") && !json.isNull("clear_notes")) {
+                json.optBoolean("clear_notes", effectiveClear) && responseNotes.isEmpty()
+            } else {
+                effectiveClear
+            }
+            ApiResult.Success(
+                AssignProjectResponse(
+                    updatedCount = json.optInt("updated_count", normalizedMacs.size),
+                    project = responseProject,
+                    software = responseSoftware,
+                    notes = responseNotes,
+                    clearNotes = responseClear
+                )
+            )
         }
     }
 
@@ -380,6 +455,7 @@ class SglApiClient(
         const val USER_AGENT = "SGLMobile/1.0 (Android)"
         const val DEFAULT_PROJECT = "Kho thiết bị"
         const val DEFAULT_SOFTWARE = "Radio 3.6"
+        const val MAX_NOTES_LENGTH = 500
         const val JSON_CONTENT_TYPE = "application/json; charset=utf-8"
         val JSON_MEDIA_TYPE = JSON_CONTENT_TYPE.toMediaType()
     }

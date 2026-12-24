@@ -221,6 +221,99 @@ open class SglRepository(
         return result
     }
 
+    open suspend fun assignDeviceProjectAndNotes(
+        mac: String,
+        project: String,
+        software: String = "",
+        notes: String = "",
+        clearNotes: Boolean = false
+    ): ApiResult<AssignProjectResponse> {
+        val session = syncMutex.withLock {
+            _currentSession.value ?: return@assignDeviceProjectAndNotes unauthorizedWithoutToken()
+        }
+        if (PERM_DEVICES_EDIT !in session.user.permissions) {
+            return ApiResult.Forbidden(MSG_MISSING_EDIT_PERMISSION)
+        }
+        val cleanProject = project.trim()
+        if (cleanProject.isEmpty()) {
+            return ApiResult.ApiError("INVALID_PROJECT", "Vui lòng nhập tên dự án.")
+        }
+        if (session.user.allowedProjects.isNotEmpty() &&
+            session.user.allowedProjects.none { it.trim().equals(cleanProject, ignoreCase = true) }
+        ) {
+            return ApiResult.Forbidden("Bạn không được phép chuyển thiết bị sang dự án: $cleanProject")
+        }
+
+        val normalizedMac = com.sgl.mobile.domain.SglNormalizer.normalizeMac(mac)
+        if (normalizedMac.isEmpty()) {
+            return ApiResult.ApiError("INVALID_MAC", "Thiếu địa chỉ MAC thiết bị.")
+        }
+
+        val cleanSoftware = software.trim()
+        val cleanNotes = notes.trim().take(500)
+        val effectiveClear = clearNotes && cleanNotes.isEmpty()
+
+        val result = api.assignProject(
+            authToken = session.token,
+            targetMacs = listOf(normalizedMac),
+            project = cleanProject,
+            software = cleanSoftware,
+            notes = cleanNotes,
+            clearNotes = effectiveClear
+        )
+
+        when (result) {
+            is ApiResult.Unauthorized -> {
+                syncMutex.withLock {
+                    if (_currentSession.value?.token == session.token) {
+                        handleUnauthorized(result.message)
+                    }
+                }
+            }
+            is ApiResult.Success -> {
+                val res = result.data
+                syncMutex.withLock {
+                    if (_currentSession.value?.token == session.token) {
+                        val updatedList = _devicesState.value.devices.map { dev ->
+                            if (com.sgl.mobile.domain.SglNormalizer.normalizeMac(dev.mac) == normalizedMac) {
+                                dev.copy(
+                                    project = res.project.ifEmpty { cleanProject },
+                                    software = if (res.software.isNotEmpty()) res.software else dev.software,
+                                    notes = when {
+                                        res.notes.isNotEmpty() -> res.notes
+                                        res.clearNotes -> ""
+                                        else -> dev.notes
+                                    }
+                                )
+                            } else {
+                                dev
+                            }
+                        }
+                        val cached = withContext(ioDispatcher) { cacheStore.load() }
+                        val syncedAt = _devicesState.value.syncedAtLocalMs ?: cached?.syncedAtLocalMs ?: clockMs()
+                        withContext(ioDispatcher) {
+                            cacheStore.save(
+                                CachedDeviceSnapshot(
+                                    devices = updatedList,
+                                    serverTime = cached?.serverTime.orEmpty(),
+                                    deltaCursor = deltaCursor.ifBlank { cached?.deltaCursor.orEmpty() },
+                                    syncedAtLocalMs = syncedAt
+                                )
+                            )
+                        }
+                        _devicesState.value = _devicesState.value.copy(
+                            devices = updatedList,
+                            syncedAtLocalMs = syncedAt
+                        )
+                    }
+                }
+            }
+            else -> Unit
+        }
+
+        return result
+    }
+
     open fun recordRecentView(device: Device) {
         val (expectedEpoch, updated) = synchronized(recentMemoryLock) {
             val next = recentScanStore.buildUpdatedEntries(_recentScans.value, device)
@@ -392,8 +485,10 @@ open class SglRepository(
 
     private companion object {
         const val PERM_DEVICES_VIEW = "devices.view"
+        const val PERM_DEVICES_EDIT = "devices.edit"
         const val PERM_CHECK_IOT = "devices.check_iot"
         const val MSG_MISSING_VIEW_PERMISSION = "Tài khoản không có quyền xem thiết bị (devices.view)."
+        const val MSG_MISSING_EDIT_PERMISSION = "Tài khoản không có quyền chỉnh sửa hoặc chuyển dự án (devices.edit)."
         const val MSG_MISSING_IOT_PERMISSION = "Tài khoản không có quyền kiểm tra CMS IoT (devices.check_iot)."
         const val MSG_DEFAULT_UNAUTHORIZED = "Phiên đăng nhập đã hết hạn."
     }

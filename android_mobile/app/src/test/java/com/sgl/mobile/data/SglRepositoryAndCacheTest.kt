@@ -721,6 +721,50 @@ class SglRepositoryAndCacheTest {
         }
     }
 
+    @Test
+    fun assignDeviceProjectAndNotes_enforcesRbacAndUpdatesCache() = runTest {
+        // Without devices.edit -> Forbidden without network call
+        val prefsNoEdit = InMemorySharedPreferences()
+        val sessionStoreNoEdit = EncryptedSessionStore(prefsNoEdit, ReversibleTestCipher()).apply {
+            save(sampleSession(permissions = setOf("devices.view")), remember = true)
+        }
+        val cacheStoreNoEdit = DeviceCacheStore(File(tempFolder.root, "no_edit_cache.json"))
+        val recentStoreNoEdit = RecentScanStore(File(tempFolder.root, "no_edit_recent.json"))
+        val fakeApiNoEdit = FakeSglRemoteApi()
+        val repoNoEdit = SglRepository(fakeApiNoEdit, sessionStoreNoEdit, cacheStoreNoEdit, recentStoreNoEdit) { FIXED_NOW_MS }
+        val denied = repoNoEdit.assignDeviceProjectAndNotes("AABBCC112233", "Box lỗi", notes = "Hỏng LAN")
+        assertTrue(denied is ApiResult.Forbidden)
+        assertTrue(fakeApiNoEdit.assignProjectCalls.isEmpty())
+
+        // Allowed project + devices.edit -> updates in-memory state and persisted cache
+        val prefs = InMemorySharedPreferences()
+        val sessionStore = EncryptedSessionStore(prefs, ReversibleTestCipher()).apply {
+            save(sampleSession(permissions = setOf("devices.view", "devices.edit")), remember = true)
+        }
+        val cacheStore = DeviceCacheStore(File(tempFolder.root, "edit_cache.json"))
+        val recentStore = RecentScanStore(File(tempFolder.root, "edit_recent.json"))
+        val fakeApi = FakeSglRemoteApi().apply {
+            nextGetDevicesResult = ApiResult.Success(
+                DevicesSnapshot("2026-12-10T02:30:00Z", listOf(sampleDevice(mac = "AABBCC112233")))
+            )
+            nextAssignProjectResult = ApiResult.Success(
+                AssignProjectResponse(1, "Quảng Nam", "", "Mất nguồn", false)
+            )
+        }
+        val repo = SglRepository(fakeApi, sessionStore, cacheStore, recentStore) { FIXED_NOW_MS }
+        assertTrue(repo.refreshFull() is ApiResult.Success)
+
+        // Disallowed project outside allowedProjects -> Forbidden without network call
+        val wrongProj = repo.assignDeviceProjectAndNotes("AABBCC112233", "Hà Nội", notes = "Test")
+        assertTrue(wrongProj is ApiResult.Forbidden)
+        assertTrue(fakeApi.assignProjectCalls.isEmpty())
+
+        val ok = repo.assignDeviceProjectAndNotes("aa:bb:cc:11:22:33", "Quảng Nam", notes = "Mất nguồn")
+        assertTrue(ok is ApiResult.Success)
+        assertEquals("Mất nguồn", repo.devicesState.value.devices.first().notes)
+        assertEquals("Mất nguồn", cacheStore.load()?.devices?.first()?.notes)
+    }
+
     private data class RepoFixture(
         val repo: SglRepository,
         val sessionStore: EncryptedSessionStore,
@@ -833,6 +877,22 @@ class SglRepositoryAndCacheTest {
         override suspend fun getIotStatus(authToken: String, iotId: String, force: Boolean): ApiResult<CmsIotStatus> {
             getIotStatusCalls.add(Triple(authToken, iotId, force))
             return nextGetIotStatusResult
+        }
+
+        val assignProjectCalls = mutableListOf<Triple<String, List<String>, String>>()
+        var nextAssignProjectResult: ApiResult<AssignProjectResponse> =
+            ApiResult.Success(AssignProjectResponse(1, "Box lỗi", "", "Hỏng LAN", false))
+
+        override suspend fun assignProject(
+            authToken: String,
+            targetMacs: List<String>,
+            project: String,
+            software: String,
+            notes: String,
+            clearNotes: Boolean
+        ): ApiResult<AssignProjectResponse> {
+            assignProjectCalls.add(Triple(authToken, targetMacs, "$project|$notes|$clearNotes"))
+            return nextAssignProjectResult
         }
     }
 
