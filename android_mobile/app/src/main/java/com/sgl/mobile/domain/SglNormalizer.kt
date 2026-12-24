@@ -8,8 +8,6 @@ import java.util.Locale
 
 object SglNormalizer {
 
-    private val MAC_STRIP_REGEX = Regex("[:\\-\\s]")
-    private val NON_DIGIT_REGEX = Regex("[^0-9]")
     private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val VN_ZONE: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh")
     private val VN_FORMATTER: DateTimeFormatter =
@@ -20,17 +18,52 @@ object SglNormalizer {
     /**
      * Normalizes a MAC address to uppercase HEX with `:`, `-`, and whitespace removed.
      */
-    fun normalizeMac(raw: String?): String =
-        raw.orEmpty()
-            .trim()
-            .replace(MAC_STRIP_REGEX, "")
-            .uppercase(Locale.US)
+    fun normalizeMac(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        val len = raw.length
+        var sb: StringBuilder? = null
+        var start = 0
+        var end = len
+        while (start < end && raw[start].isWhitespace()) start++
+        while (end > start && raw[end - 1].isWhitespace()) end--
+        if (start >= end) return ""
+
+        for (i in start until end) {
+            val ch = raw[i]
+            val skip = ch == ':' || ch == '-' || ch.isWhitespace()
+            val mapped = if (ch in 'a'..'f' || ch in 'g'..'z') (ch - 32) else ch
+            if (skip) {
+                if (sb == null) {
+                    sb = StringBuilder(end - start).append(raw, start, i)
+                }
+            } else if (mapped != ch) {
+                if (sb == null) {
+                    sb = StringBuilder(end - start).append(raw, start, i)
+                }
+                sb.append(mapped)
+            } else {
+                sb?.append(ch)
+            }
+        }
+        return sb?.toString() ?: raw.substring(start, end)
+    }
 
     /**
      * Strips all non-digit characters from an AnyDesk ID for matching and clipboard copy.
      */
-    fun normalizeAnydeskDigits(raw: String?): String =
-        raw.orEmpty().replace(NON_DIGIT_REGEX, "")
+    fun normalizeAnydeskDigits(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        var sb: StringBuilder? = null
+        for (i in 0 until raw.length) {
+            val ch = raw[i]
+            if (ch in '0'..'9') {
+                sb?.append(ch)
+            } else if (sb == null) {
+                sb = StringBuilder(raw.length).append(raw, 0, i)
+            }
+        }
+        return sb?.toString() ?: raw
+    }
 
     /**
      * Formats an AnyDesk ID into space-separated groups of 3 digits from right to left.
@@ -55,10 +88,21 @@ object SglNormalizer {
 
     /**
      * Folds Vietnamese diacritics and `đ`/`Đ` to ASCII lowercase for accent-insensitive search.
+     * Uses an ASCII fast-path to bypass Unicode NFD decomposition and regex work.
      */
     fun foldVietnameseAccents(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return ""
+        var allAscii = true
+        for (i in 0 until trimmed.length) {
+            if (trimmed[i].code >= 128) {
+                allAscii = false
+                break
+            }
+        }
+        if (allAscii) {
+            return trimmed.lowercase(Locale.US)
+        }
         return Normalizer.normalize(trimmed, Normalizer.Form.NFD)
             .replace(COMBINING_MARKS_REGEX, "")
             .replace('đ', 'd')

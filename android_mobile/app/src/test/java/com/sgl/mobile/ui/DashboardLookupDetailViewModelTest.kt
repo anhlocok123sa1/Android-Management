@@ -578,6 +578,69 @@ class DashboardLookupDetailViewModelTest {
         assertTrue(toastMsg.contains("Kho thiết bị"))
     }
 
+    @Test
+    fun lookup_precomputesItemsWithUniqueKeysAndFilters1000DevicesAccurately() = runTest(testDispatcher) {
+        val devices = (0 until 1000).map { i ->
+            val hex = i.toString(16).uppercase().padStart(6, '0')
+            when (i) {
+                777 -> sampleDevice(
+                    mac = "aa:bb:cc:$hex",
+                    anydeskId = "1482930412",
+                    project = "Box lỗi",
+                    iotId = "IOT-ERR-777",
+                    lastSeen = RECENT_ONLINE_ISO
+                ).copy(notes = "Hỏng cổng LAN ngoài trời")
+                778 -> sampleDevice(
+                    mac = "AA:BB:CC:$hex",
+                    anydeskId = "111222333",
+                    project = "Đắk Lắk",
+                    iotId = "IOT-DL-778",
+                    lastSeen = RECENT_ONLINE_ISO
+                )
+                999 -> sampleDevice(
+                    mac = "AA:BB:CC:${778.toString(16).uppercase().padStart(6, '0')}",
+                    anydeskId = "444555666",
+                    project = "Kho thiết bị",
+                    iotId = "IOT-DUP-999",
+                    lastSeen = RECENT_ONLINE_ISO
+                )
+                else -> sampleDevice(
+                    mac = "AABBCC$hex",
+                    anydeskId = "${200000000 + i}",
+                    project = if (i % 2 == 0) "Hà Nội" else "Đà Nẵng",
+                    iotId = "IOT-$i",
+                    lastSeen = RECENT_ONLINE_ISO
+                )
+            }
+        }
+        val fakeApi = FakeSglRemoteApi().apply {
+            nextGetDevicesResult = ApiResult.Success(
+                DevicesSnapshot("2026-12-10T02:30:00Z", devices)
+            )
+        }
+        val repo = createRepository(fakeApi)
+        repo.refreshFull()
+        val vm = LookupViewModel(repo) { FIXED_NOW_MS }
+        advanceUntilIdle()
+
+        val allItems = vm.uiState.value.filteredItems
+        assertEquals(1000, allItems.size)
+        assertEquals(1000, allItems.map { it.macKey }.toSet().size)
+
+        vm.onQueryChange("hong cong lan")
+        val errMatches = vm.uiState.value.filteredItems
+        assertEquals(1, errMatches.size)
+        assertTrue(errMatches[0].isErrorProject)
+        assertEquals("Lỗi: Hỏng cổng LAN ngoài trời", errMatches[0].noteDisplay)
+        assertEquals("1 482 930 412", errMatches[0].anydeskFormatted)
+
+        vm.onQueryChange("1482930")
+        assertEquals(listOf("IOT-ERR-777"), vm.uiState.value.filteredItems.map { it.iotLabel })
+
+        vm.onQueryChange("dak lak")
+        assertEquals(listOf("IOT-DL-778"), vm.uiState.value.filteredItems.map { it.iotLabel })
+    }
+
     private fun createRepository(
         fakeApi: FakeSglRemoteApi,
         permissions: Set<String> = setOf("devices.view", "devices.check_iot"),

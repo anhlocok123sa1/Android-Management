@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sensors
-import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -897,7 +897,7 @@ private fun ProjectAndNoteHighlightCard(
     }
     val headerIcon = when {
         isErrorProject -> Icons.Rounded.WarningAmber
-        hasNotes -> Icons.Rounded.StickyNote2
+        hasNotes -> Icons.AutoMirrored.Rounded.StickyNote2
         else -> Icons.Rounded.Folder
     }
     val badgeText = if (isErrorProject) "DỰ ÁN LỖI · $project" else project

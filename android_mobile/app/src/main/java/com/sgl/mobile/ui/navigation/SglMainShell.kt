@@ -212,8 +212,6 @@ fun SglMainShell(
 
     val dashboardViewModel: DashboardViewModel = viewModel(factory = appContainer.viewModelFactory())
     val lookupViewModel: LookupViewModel = viewModel(factory = appContainer.viewModelFactory())
-    val dashboardUiState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
-    val lookupUiState by lookupViewModel.uiState.collectAsStateWithLifecycle()
 
     var presetCounter by rememberSaveable { mutableLongStateOf(0L) }
     var lookupPreset by rememberSaveable(stateSaver = LookupNavPresetSaver) {
@@ -386,6 +384,7 @@ fun SglMainShell(
                 .padding(innerPadding)
         ) {
             composable(SglNavDestinations.DASHBOARD) {
+                val dashboardUiState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
                 DashboardScreen(
                     uiState = dashboardUiState,
                     isDarkTheme = isDarkTheme,
@@ -399,6 +398,7 @@ fun SglMainShell(
                 )
             }
             composable(SglNavDestinations.LOOKUP) {
+                val lookupUiState by lookupViewModel.uiState.collectAsStateWithLifecycle()
                 LookupScreen(
                     uiState = lookupUiState,
                     preset = lookupPreset,

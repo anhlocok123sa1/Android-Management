@@ -24,13 +24,14 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -76,12 +76,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sgl.mobile.domain.Device
 import com.sgl.mobile.domain.DeviceStatus
-import com.sgl.mobile.domain.HeartbeatEvaluator
 import com.sgl.mobile.domain.SglNormalizer
 import com.sgl.mobile.ui.navigation.LookupNavPreset
 import com.sgl.mobile.ui.theme.LocalSglPalette
 import com.sgl.mobile.ui.theme.SglMonoTextStyle
 import com.sgl.mobile.ui.theme.toStyle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.yield
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,15 +124,22 @@ fun LookupScreen(
             val savedStatus = savedStatusName?.let { name ->
                 DeviceStatus.entries.firstOrNull { it.name == name }
             }
-            if (savedQuery != uiState.query) {
-                onQueryChange(savedQuery)
-            }
             if (savedStatus != uiState.statusFilter) {
                 onStatusSelect(savedStatus)
             }
             if (savedProject != uiState.projectFilter) {
                 onProjectSelect(savedProject)
             }
+        }
+    }
+
+    LaunchedEffect(savedQuery) {
+        if (savedQuery == uiState.query) return@LaunchedEffect
+        if (savedQuery.isEmpty()) {
+            onQueryChange("")
+        } else {
+            delay(SEARCH_DEBOUNCE_MS)
+            onQueryChange(savedQuery)
         }
     }
 
@@ -172,7 +179,6 @@ fun LookupScreen(
                     value = savedQuery,
                     onValueChange = { next ->
                         savedQuery = next
-                        onQueryChange(next)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -212,7 +218,10 @@ fun LookupScreen(
                     },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
-                        onSearch = { focusManager.clearFocus() }
+                        onSearch = {
+                            onQueryChange(savedQuery)
+                            focusManager.clearFocus()
+                        }
                     )
                 )
 
@@ -391,7 +400,7 @@ fun LookupScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${uiState.filteredDevices.size} / ${uiState.totalDevices} thiết bị",
+                        text = "${uiState.filteredItems.size} / ${uiState.totalDevices} thiết bị",
                         style = SglMonoTextStyle.copy(fontSize = 12.sp),
                         color = palette.textSecondary
                     )
@@ -422,7 +431,7 @@ fun LookupScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            if (uiState.filteredDevices.isEmpty()) {
+            if (uiState.filteredItems.isEmpty()) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp)
@@ -484,19 +493,16 @@ fun LookupScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    itemsIndexed(
-                        items = uiState.filteredDevices,
-                        key = { index, device ->
-                            val normalized = SglNormalizer.normalizeMac(device.mac)
-                            if (normalized.isNotEmpty()) "${normalized}_$index" else "row_$index"
-                        }
-                    ) { _, device ->
+                    items(
+                        items = uiState.filteredItems,
+                        key = { it.macKey },
+                        contentType = { "device_card" }
+                    ) { item ->
                         DeviceLookupCard(
-                            device = device,
-                            nowEpochMs = uiState.nowEpochMs,
+                            item = item,
                             onClick = {
                                 focusManager.clearFocus()
-                                onDeviceClick(device)
+                                onDeviceClick(item.device)
                             }
                         )
                     }
@@ -541,36 +547,23 @@ private fun StatusFilterChip(
 
 @Composable
 private fun DeviceLookupCard(
-    device: Device,
-    nowEpochMs: Long,
+    item: LookupDeviceItem,
     onClick: () -> Unit
 ) {
     val palette = LocalSglPalette.current
-    val status = HeartbeatEvaluator.evaluateStatus(device, nowEpochMs)
-    val relativeLastSeen = HeartbeatEvaluator.formatRelativeTime(device.lastSeen, nowEpochMs)
-    val hasValidIot = SglNormalizer.hasValidValue(device.iotId)
-    val iotLabel = if (hasValidIot) device.iotId.trim() else "Chưa gán IoT"
-    val anydeskFormatted = SglNormalizer.formatAnydeskGrouped(device.anydeskId)
-    val hasAnydesk = SglNormalizer.hasValidValue(device.anydeskId) && anydeskFormatted.isNotEmpty()
-    val normalizedMac = SglNormalizer.normalizeMac(device.mac).ifEmpty { device.mac }
-    val projectName = device.project.ifBlank { "Kho thiết bị" }
-    val isErrorProj = SglNormalizer.isErrorProject(projectName)
-    val hasNotes = SglNormalizer.hasValidValue(device.notes)
-
-    val statusStyle = status.toStyle(palette)
+    val statusStyle = item.status.toStyle(palette)
 
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = palette.surface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isErrorProj) palette.red.copy(alpha = 0.45f) else palette.border
+            color = if (item.isErrorProject) palette.red.copy(alpha = 0.45f) else palette.border
         ),
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -588,13 +581,13 @@ private fun DeviceLookupCard(
                         .background(statusStyle.accentColor)
                 )
                 Text(
-                    text = iotLabel,
-                    style = if (hasValidIot) {
+                    text = item.iotLabel,
+                    style = if (item.hasValidIot) {
                         SglMonoTextStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     } else {
                         MaterialTheme.typography.titleSmall
                     },
-                    color = if (hasValidIot) palette.textPrimary else palette.textMuted,
+                    color = if (item.hasValidIot) palette.textPrimary else palette.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -632,16 +625,16 @@ private fun DeviceLookupCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = if (hasAnydesk) anydeskFormatted else "Chưa có AnyDesk",
+                        text = if (item.hasAnydesk) item.anydeskFormatted else "Chưa có AnyDesk",
                         style = SglMonoTextStyle.copy(fontSize = 13.sp),
-                        color = if (hasAnydesk) palette.cyanText else palette.textMuted,
+                        color = if (item.hasAnydesk) palette.cyanText else palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = normalizedMac,
+                    text = item.normalizedMac,
                     style = SglMonoTextStyle.copy(fontSize = 11.sp),
                     color = palette.textMuted,
                     maxLines = 1
@@ -653,7 +646,7 @@ private fun DeviceLookupCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isErrorProj) {
+                if (item.isErrorProject) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = palette.red.copy(alpha = 0.14f),
@@ -672,7 +665,7 @@ private fun DeviceLookupCard(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = projectName,
+                                text = item.projectName,
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.redText,
                                 maxLines = 1,
@@ -682,7 +675,7 @@ private fun DeviceLookupCard(
                     }
                 } else {
                     Text(
-                        text = projectName,
+                        text = item.projectName,
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -692,27 +685,30 @@ private fun DeviceLookupCard(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = relativeLastSeen,
+                    text = item.relativeLastSeen,
                     style = SglMonoTextStyle.copy(fontSize = 11.sp),
                     color = palette.textSecondary,
                     maxLines = 1
                 )
             }
 
-            if (hasNotes) {
-                val noteBg = if (isErrorProj) {
+            if (item.hasNotes) {
+                val noteBg = if (item.isErrorProject) {
                     palette.red.copy(alpha = 0.12f)
                 } else {
                     palette.amber.copy(alpha = 0.12f)
                 }
-                val noteBorder = if (isErrorProj) {
+                val noteBorder = if (item.isErrorProject) {
                     palette.red.copy(alpha = 0.35f)
                 } else {
                     palette.amber.copy(alpha = 0.32f)
                 }
-                val noteColor = if (isErrorProj) palette.redText else palette.amberText
-                val noteIcon = if (isErrorProj) Icons.Rounded.WarningAmber else Icons.Rounded.StickyNote2
-                val noteDisplay = if (isErrorProj) "Lỗi: ${device.notes.trim()}" else device.notes.trim()
+                val noteColor = if (item.isErrorProject) palette.redText else palette.amberText
+                val noteIcon = if (item.isErrorProject) {
+                    Icons.Rounded.WarningAmber
+                } else {
+                    Icons.AutoMirrored.Rounded.StickyNote2
+                }
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -734,9 +730,9 @@ private fun DeviceLookupCard(
                                 .size(14.dp)
                         )
                         Text(
-                            text = noteDisplay,
+                            text = item.noteDisplay,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = if (isErrorProj) FontWeight.SemiBold else FontWeight.Medium
+                                fontWeight = if (item.isErrorProject) FontWeight.SemiBold else FontWeight.Medium
                             ),
                             color = noteColor,
                             maxLines = 2,
@@ -748,3 +744,5 @@ private fun DeviceLookupCard(
         }
     }
 }
+
+private const val SEARCH_DEBOUNCE_MS = 120L

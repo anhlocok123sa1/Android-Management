@@ -16,10 +16,19 @@ object HeartbeatEvaluator {
 
     /**
      * Parses an ISO-8601 timestamp (including UTC `Z` with microseconds or `+07:00` offsets) to epoch ms.
+     * Uses a fast-path for standard UTC `...T...Z` timestamps before falling back to regex normalization.
      */
     fun parseIsoEpochMs(iso: String?): Long? {
         if (!SglNormalizer.hasValidValue(iso)) return null
-        var normalized = iso!!.trim()
+        val trimmed = iso!!.trim()
+        if (trimmed.endsWith('Z') && trimmed.indexOf('T') > 0) {
+            try {
+                return Instant.parse(trimmed).toEpochMilli()
+            } catch (_: DateTimeParseException) {
+                // Fall through to general normalization path
+            }
+        }
+        var normalized = trimmed
         if (SPACE_TIMESTAMP_REGEX.matches(normalized)) {
             normalized = normalized.replaceFirst(WHITESPACE_RUN_REGEX, "T")
         }
@@ -43,14 +52,15 @@ object HeartbeatEvaluator {
     }
 
     /**
-     * Evaluates device status locally so devices exceeding 12 minutes without a delta update turn OFFLINE,
-     * while preserving `BUSY` regardless of timestamp age or format.
+     * Evaluates device status using a pre-parsed [lastSeenMs] epoch timestamp to avoid repeated parsing.
      */
-    fun evaluateStatus(device: Device, nowEpochMs: Long): DeviceStatus {
-        if (device.rawStatus.trim().equals("busy", ignoreCase = true)) {
-            return DeviceStatus.BUSY
-        }
-        val lastSeenMs = parseIsoEpochMs(device.lastSeen) ?: return DeviceStatus.OFFLINE
+    fun evaluateStatusFromEpochMs(
+        isBusy: Boolean,
+        lastSeenMs: Long?,
+        nowEpochMs: Long
+    ): DeviceStatus {
+        if (isBusy) return DeviceStatus.BUSY
+        if (lastSeenMs == null) return DeviceStatus.OFFLINE
         val elapsedMs = nowEpochMs - lastSeenMs
         return if (elapsedMs <= OFFLINE_THRESHOLD_MS) {
             DeviceStatus.ONLINE
@@ -60,10 +70,24 @@ object HeartbeatEvaluator {
     }
 
     /**
-     * Formats relative elapsed time from [lastSeenIso] to [nowEpochMs] in Vietnamese.
+     * Evaluates device status locally so devices exceeding 12 minutes without a delta update turn OFFLINE,
+     * while preserving `BUSY` regardless of timestamp age or format.
      */
-    fun formatRelativeTime(lastSeenIso: String?, nowEpochMs: Long): String {
-        val lastSeenMs = parseIsoEpochMs(lastSeenIso) ?: return "Chưa kết nối"
+    fun evaluateStatus(device: Device, nowEpochMs: Long): DeviceStatus {
+        val isBusy = device.rawStatus.trim().equals("busy", ignoreCase = true)
+        if (isBusy) return DeviceStatus.BUSY
+        return evaluateStatusFromEpochMs(
+            isBusy = false,
+            lastSeenMs = parseIsoEpochMs(device.lastSeen),
+            nowEpochMs = nowEpochMs
+        )
+    }
+
+    /**
+     * Formats relative elapsed time from a pre-parsed [lastSeenMs] epoch timestamp to [nowEpochMs].
+     */
+    fun formatRelativeTimeFromEpochMs(lastSeenMs: Long?, nowEpochMs: Long): String {
+        if (lastSeenMs == null) return "Chưa kết nối"
         val elapsedMs = (nowEpochMs - lastSeenMs).coerceAtLeast(0L)
         val mins = elapsedMs / 60_000L
         if (mins < 1L) return "Vừa xong"
@@ -73,4 +97,10 @@ object HeartbeatEvaluator {
         val days = hours / 24L
         return "$days ngày trước"
     }
+
+    /**
+     * Formats relative elapsed time from [lastSeenIso] to [nowEpochMs] in Vietnamese.
+     */
+    fun formatRelativeTime(lastSeenIso: String?, nowEpochMs: Long): String =
+        formatRelativeTimeFromEpochMs(parseIsoEpochMs(lastSeenIso), nowEpochMs)
 }
