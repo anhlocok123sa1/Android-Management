@@ -19,6 +19,8 @@ function isCmsIotCheckEnabled() {
 }
 const SB_WEBHOOK_STORAGE_KEY = "sgl_sb_webhook_url";
 const RECENT_DEVICES_STORAGE_KEY = "sgl_recent_devices_order_v1";
+const PRINT_HOST_IDLE_POLL_MS = 5000;
+const AUTO_START_USB_HOST_KEY = "sgl_auto_start_usb_host";
 const RECENT_DEVICES_MAX_ENTRIES = 500;
 const RECENT_DEVICES_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 ngày
 let lastRecentRank = 0;
@@ -131,6 +133,9 @@ let state = {
   syncedMergeKeys: new Set(),
   refreshSeq: 0,
   isAddingDevice: false,
+  pendingInitialSearchQuery: "",
+  assignModalSingleMode: false,
+  assignModalInitialNote: "",
   iotStatusMap: {},
   cmsIotConfigured: false,
   localTokenSynced: false,
@@ -224,6 +229,10 @@ try {
       state.printServerUrl = cleanUrl;
       localStorage.setItem("sgl_print_server_url", cleanUrl);
     }
+  }
+  const qScan = urlParams.get("q") || urlParams.get("scan") || urlParams.get("code");
+  if (qScan && qScan.trim()) {
+    state.pendingInitialSearchQuery = qScan.trim();
   }
 } catch (e) {}
 
@@ -1169,6 +1178,7 @@ function unlockApplication() {
   refreshAllData();
   if (hasPermission("devices.print_host")) {
     autoSyncLocalTunnel();
+    maybeAutoStartDesktopUsbCloudHost();
   }
   if (hasPermission("settings.manage")) {
     loadExternalSheetConfig();
@@ -1466,6 +1476,9 @@ function initDelegatedHandlers() {
           target.getAttribute("data-ad") || "",
           target.getAttribute("data-iot") || ""
         );
+        break;
+      case "clear-search":
+        clearSearchInput();
         break;
       case "load-template":
         loadTemplateIntoBuilder(target.getAttribute("data-template") || "");
@@ -2406,6 +2419,12 @@ async function refreshAllData() {
     renderDeviceTable();
     renderTemplatesUI();
 
+    if (state.pendingInitialSearchQuery && state.devices.length > 0) {
+      const pendingQ = state.pendingInitialSearchQuery;
+      state.pendingInitialSearchQuery = "";
+      handleBarcodeScannedCode(pendingQ, { silentToast: false });
+    }
+
     const nowStr = new Date().toLocaleTimeString("vi-VN");
     if (lblSync) lblSync.textContent = `Đã đồng bộ: ${nowStr} (${state.devices.length} box)`;
     if (!state.localTokenSynced && hasPermission("devices.print_host")) {
@@ -3007,6 +3026,11 @@ function renderDeviceTable() {
   state.filteredDevices = filtered;
   updateSelectedCounter();
 
+  const btnClearSearch = document.getElementById("btnClearSearch");
+  if (btnClearSearch) btnClearSearch.hidden = !q;
+
+  renderScanLookupBanner(q, filtered);
+
   const paginationEl = document.getElementById("deviceTablePagination");
 
   if (filtered.length === 0) {
@@ -3069,6 +3093,8 @@ function renderDeviceTable() {
     const safeIcs = escapeHtml(ics);
     const isPendingMac = isPlaceholderMac(mac);
     const isErrProj = isErrorStyleProject(proj);
+    const noteText = String(d.notes || "").trim();
+    const safeNote = escapeHtml(noteText);
     const isRecent = getDeviceRecentRank(d, state.sessionRecentOrder, normalizeMacKey(mac), normalizeAnydeskKey(adId)) > 0;
 
     const rowActionBtns = [
@@ -3118,7 +3144,13 @@ function renderDeviceTable() {
         <td>
           <div class="cell-stack">
             <span class="badge badge-proj${isErrProj ? ' badge-proj-err' : ''} cell-trunc" tabindex="0" title="${safeProj}">${safeProj}</span>
-            ${d.qa_date ? `<span class="qa-date-chip mono cell-trunc" title="Ngày QA: ${escapeHtml(d.qa_date)}">QA: ${escapeHtml(formatQaDateVi(d.qa_date))}</span>` : `<span class="cell-sub">—</span>`}
+            ${noteText
+              ? (canEdit
+                ? `<button type="button" class="device-note-chip${isErrProj ? ' is-error-note' : ''}" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="${escapeHtml(d.iot_id || '')}" title="Ghi chú: ${safeNote} (bấm để sửa)">${isErrProj ? "⚠️" : "📝"} ${safeNote}</button>`
+                : `<span class="device-note-chip${isErrProj ? ' is-error-note' : ''}" title="Ghi chú: ${safeNote}">${isErrProj ? "⚠️" : "📝"} ${safeNote}</span>`)
+              : ""
+            }
+            ${d.qa_date ? `<span class="qa-date-chip mono cell-trunc" title="Ngày QA: ${escapeHtml(d.qa_date)}">QA: ${escapeHtml(formatQaDateVi(d.qa_date))}</span>` : (noteText ? "" : `<span class="cell-sub">—</span>`)}
           </div>
         </td>
         <td>
@@ -3279,8 +3311,317 @@ async function connectAnyDesk(adId) {
 }
 
 // ============================================================================
+// BARCODE / SEARCH LOOKUP CARD & CAMERA SCANNER
+// ============================================================================
+let _barcodeStream = null;
+let _barcodeScanTimer = null;
+let _barcodeScannerActive = false;
+
+function findExactScannedDevice(rawQuery, filteredList) {
+  const qRaw = String(rawQuery || "").trim();
+  if (!qRaw) return null;
+  const qLower = qRaw.toLowerCase();
+  const qDigits = normalizeAnydeskKey(qRaw);
+  const qMac = normalizeMacKey(qRaw);
+
+  const isExact = (d) => {
+    if (!d) return false;
+    const dAd = normalizeAnydeskKey(d.anydesk_id);
+    const dMac = normalizeMacKey(d.mac);
+    const dIot = String(d.iot_id || d.iot || "").trim().toLowerCase();
+    const dIcs = String(d.mac_ics || "").trim().toLowerCase();
+    if (qDigits && qDigits.length >= 6 && dAd === qDigits) return true;
+    if (qMac && qMac.length >= 8 && dMac === qMac) return true;
+    if (dIot && dIot === qLower) return true;
+    if (dIcs && dIcs === qLower) return true;
+    return false;
+  };
+
+  const list = Array.isArray(filteredList) ? filteredList : [];
+  const inFiltered = list.find(isExact);
+  if (inFiltered) return { device: inFiltered, hiddenByFilter: false };
+
+  const inAll = state.devices.find(isExact);
+  if (inAll) return { device: inAll, hiddenByFilter: true };
+
+  if (list.length === 1 && qRaw.length >= 3) {
+    return { device: list[0], hiddenByFilter: false };
+  }
+  return null;
+}
+
+function renderScanLookupBanner(q, filtered) {
+  const banner = document.getElementById("scanLookupBanner");
+  if (!banner) return;
+  if (!q) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+
+  const found = findExactScannedDevice(q, filtered);
+  if (!found || !found.device) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+
+  const d = found.device;
+  const proj = String(d.project || "Kho thiết bị").trim();
+  const noteText = String(d.notes || "").trim();
+  const isErrProj = isErrorStyleProject(proj);
+  const st = evaluateDeviceStatus(d);
+  const badgeClass =
+    st.tag === "online" ? "badge-online" :
+    st.tag === "slow" ? "badge-slow" : "badge-offline";
+  const canEdit = hasPermission("devices.edit");
+
+  const safeMac = escapeHtml(d.mac || "");
+  const safeAd = escapeHtml(d.anydesk_id || "Chưa có");
+  const safeIot = escapeHtml(d.iot_id || d.iot || "—");
+  const safeProj = escapeHtml(proj);
+  const safeNote = escapeHtml(noteText);
+  const safeQa = d.qa_date ? escapeHtml(formatQaDateVi(d.qa_date)) : "";
+
+  banner.className = `scan-lookup-banner${isErrProj ? " is-error-box" : ""}`;
+  banner.hidden = false;
+
+  const noteBlockHtml = isErrProj && noteText
+    ? `<div class="scan-lookup-note">⚠️ <strong>GHI CHÚ LỖI:</strong> ${safeNote}</div>`
+    : noteText
+      ? `<div class="scan-lookup-note">📝 <strong>Ghi chú:</strong> ${safeNote}</div>`
+      : isErrProj
+        ? `<div class="scan-lookup-note is-empty">⚠️ Box đang nằm ở dự án lỗi (chưa có ghi chú chi tiết).</div>`
+        : `<div class="scan-lookup-note is-empty">📝 Ghi chú: Chưa có ghi chú.</div>`;
+
+  const hiddenHintHtml = found.hiddenByFilter
+    ? `<div class="scan-lookup-meta">ℹ️ Box này đang bị ẩn bởi bộ lọc dự án/trạng thái hiện tại — <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px; font-size:11.5px;" data-action="select-project" data-project="${safeProj}">Xem dự án ${safeProj}</button></div>`
+    : "";
+
+  const actionsHtml = [
+    canEdit ? `<button type="button" class="btn btn-amber btn-sm" data-action="quick-assign" data-mac="${safeMac}">Chuyển dự án / Ghi chú</button>` : "",
+    canEdit ? `<button type="button" class="btn btn-outline btn-sm" data-action="edit-iot" data-mac="${safeMac}" data-ad="${escapeHtml(d.anydesk_id || '')}" data-iot="${escapeHtml(d.iot_id || '')}">Sửa chi tiết</button>` : "",
+    `<button type="button" class="btn btn-outline btn-sm" data-action="clear-search">Xóa tìm kiếm</button>`
+  ].filter(Boolean).join("");
+
+  banner.innerHTML = `
+    <div class="scan-lookup-head">
+      <div class="scan-lookup-title">
+        <span class="mono">AnyDesk: ${safeAd}</span>
+        <span class="badge badge-proj${isErrProj ? " badge-proj-err" : ""}">${safeProj}</span>
+        <span class="badge ${badgeClass}">${escapeHtml(st.label)}</span>
+      </div>
+      <div class="scan-lookup-meta mono">IoT: ${safeIot} • MAC: ${safeMac}${safeQa ? ` • QA: ${safeQa}` : ""}</div>
+    </div>
+    ${hiddenHintHtml}
+    ${noteBlockHtml}
+    <div class="scan-lookup-actions">${actionsHtml}</div>
+  `;
+}
+
+function clearSearchInput() {
+  const searchEl = document.getElementById("txtSearch");
+  if (searchEl) searchEl.value = "";
+  const btnClear = document.getElementById("btnClearSearch");
+  if (btnClear) btnClear.hidden = true;
+  state.currentPage = 1;
+  renderDeviceTable();
+}
+
+function extractScannedCode(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      const param = u.searchParams.get("q") || u.searchParams.get("scan") || u.searchParams.get("code");
+      if (param && param.trim()) return param.trim();
+    } catch (e) {}
+  }
+  return trimmed;
+}
+
+function handleBarcodeScannedCode(rawCode, options = {}) {
+  const code = extractScannedCode(rawCode);
+  if (!code) return false;
+
+  const selProj = document.getElementById("selFilterProject");
+  if (selProj) selProj.value = "ALL";
+  if (typeof setProjectFilter === "function") {
+    try { setProjectFilter("ALL"); } catch (e) {}
+  }
+  const selSoft = document.getElementById("selFilterSoftware");
+  if (selSoft) selSoft.value = "ALL";
+  const selStat = document.getElementById("selFilterStatus");
+  if (selStat) selStat.value = "ALL";
+
+  const searchEl = document.getElementById("txtSearch");
+  if (searchEl) searchEl.value = code;
+  state.currentPage = 1;
+  renderDeviceTable();
+
+  if (!options.silentToast) {
+    const found = findExactScannedDevice(code, state.filteredDevices);
+    if (found && found.device) {
+      const d = found.device;
+      const proj = String(d.project || "Kho thiết bị").trim();
+      const note = String(d.notes || "").trim();
+      const label = d.anydesk_id || d.iot_id || d.mac;
+      if (isErrorStyleProject(proj)) {
+        showToast(`⚠️ Box ${label} (${proj})${note ? `: ${note}` : " — chưa có ghi chú lỗi"}`, true);
+      } else if (note) {
+        showToast(`📝 Box ${label} (${proj}): ${note}`);
+      } else {
+        showToast(`📦 Đã tìm thấy Box ${label} — Dự án: ${proj}`);
+      }
+    } else {
+      showToast(`⚠️ Không tìm thấy Box khớp mã "${code}"`, true);
+    }
+  }
+  return true;
+}
+
+function stopBarcodeScannerStream() {
+  _barcodeScannerActive = false;
+  if (_barcodeScanTimer) {
+    clearTimeout(_barcodeScanTimer);
+    _barcodeScanTimer = null;
+  }
+  if (_barcodeStream && typeof _barcodeStream.getTracks === "function") {
+    try {
+      _barcodeStream.getTracks().forEach((t) => t.stop());
+    } catch (e) {}
+  }
+  _barcodeStream = null;
+  const videoEl = document.getElementById("videoBarcodeScanner");
+  if (videoEl) {
+    try { videoEl.srcObject = null; } catch (e) {}
+  }
+}
+
+async function openBarcodeScannerModal() {
+  const modal = document.getElementById("modalBarcodeScanner");
+  const statusEl = document.getElementById("lblBarcodeScannerStatus");
+  const manualEl = document.getElementById("txtBarcodeManualFallback");
+  const videoEl = document.getElementById("videoBarcodeScanner");
+  if (!modal) return;
+
+  if (manualEl) manualEl.value = "";
+  modal.classList.add("open");
+  stopBarcodeScannerStream();
+  _barcodeScannerActive = true;
+
+  if (typeof navigator === "undefined" || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    if (statusEl) {
+      statusEl.textContent = "Trình duyệt chưa hỗ trợ mở camera ở trang này. Hãy dùng súng quét mã vạch hoặc nhập mã vào ô bên dưới.";
+    }
+    if (manualEl) setTimeout(() => { try { manualEl.focus(); } catch (e) {} }, 60);
+    return;
+  }
+
+  try {
+    if (statusEl) statusEl.textContent = "Đang mở camera sau... Đưa mã vạch AnyDesk / IoT vào giữa khung.";
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false
+    });
+    if (!_barcodeScannerActive) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    _barcodeStream = stream;
+    if (videoEl) {
+      videoEl.srcObject = stream;
+      if (typeof videoEl.play === "function") await videoEl.play().catch(() => {});
+    }
+
+    if (typeof BarcodeDetector !== "function") {
+      if (statusEl) {
+        statusEl.textContent = "Camera đã bật nhưng trình duyệt này chưa hỗ trợ đọc mã vạch tự động (hãy dùng Chrome trên Android hoặc gõ/quét mã vào ô bên dưới).";
+      }
+      if (manualEl) setTimeout(() => { try { manualEl.focus(); } catch (e) {} }, 60);
+      return;
+    }
+
+    const detector = new BarcodeDetector({
+      formats: ["code_128", "code_39", "qr_code", "ean_13", "codabar"]
+    });
+    if (statusEl) statusEl.textContent = "📷 Đưa mã vạch AnyDesk hoặc mã IoT vào giữa khung xanh để tra cứu tự động.";
+
+    const scanFrame = async () => {
+      if (!_barcodeScannerActive || !videoEl) return;
+      try {
+        if (videoEl.readyState >= 2) {
+          const results = await detector.detect(videoEl);
+          const hit = Array.isArray(results) && results.find((r) => r && r.rawValue && String(r.rawValue).trim());
+          if (hit) {
+            const val = String(hit.rawValue).trim();
+            closeBarcodeScannerModal();
+            handleBarcodeScannedCode(val);
+            return;
+          }
+        }
+      } catch (e) {}
+      if (_barcodeScannerActive) {
+        _barcodeScanTimer = setTimeout(scanFrame, 220);
+      }
+    };
+    _barcodeScanTimer = setTimeout(scanFrame, 220);
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = `Không thể mở camera (${(err && err.message) || "chưa cấp quyền"}). Hãy dùng súng quét hoặc nhập mã vào ô bên dưới.`;
+    }
+    if (manualEl) setTimeout(() => { try { manualEl.focus(); } catch (e) {} }, 60);
+  }
+}
+
+function closeBarcodeScannerModal() {
+  stopBarcodeScannerStream();
+  const modal = document.getElementById("modalBarcodeScanner");
+  if (modal) modal.classList.remove("open");
+}
+
+function submitManualBarcodeScan(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  const manualEl = document.getElementById("txtBarcodeManualFallback");
+  const val = manualEl ? manualEl.value.trim() : "";
+  if (!val) {
+    showToast("Vui lòng nhập hoặc quét mã AnyDesk / IoT!", true);
+    return false;
+  }
+  closeBarcodeScannerModal();
+  return handleBarcodeScannedCode(val);
+}
+
+// ============================================================================
 // ASSIGN PROJECT MODAL
 // ============================================================================
+function onAssignProjectNameInput() {
+  const projInput = document.getElementById("txtModalProjectName");
+  const hintEl = document.getElementById("lblModalAssignNoteHint");
+  if (!hintEl) return;
+  const val = projInput ? projInput.value.trim() : "";
+  hintEl.hidden = !isErrorStyleProject(val);
+}
+
+function appendAssignNoteTag(tagText) {
+  const noteEl = document.getElementById("txtModalAssignNotes");
+  if (!noteEl) return;
+  const cleanTag = String(tagText || "").trim();
+  if (!cleanTag) return;
+  const parts = String(noteEl.value || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!parts.some((p) => p.toLowerCase() === cleanTag.toLowerCase())) {
+    parts.push(cleanTag);
+  }
+  noteEl.value = parts.join(", ");
+  const clearEl = document.getElementById("chkModalAssignClearNotes");
+  if (clearEl) clearEl.checked = false;
+  if (typeof noteEl.focus === "function") noteEl.focus();
+}
+
 function openAssignProjectModal() {
   if (!requirePermission("devices.edit")) return;
   if (state.selectedMacs.size === 0) {
@@ -3288,6 +3629,23 @@ function openAssignProjectModal() {
     return;
   }
   document.getElementById("lblModalAssignCount").textContent = `${state.selectedMacs.size} thiết bị`;
+  const clearEl = document.getElementById("chkModalAssignClearNotes");
+  if (clearEl) clearEl.checked = false;
+
+  const noteEl = document.getElementById("txtModalAssignNotes");
+  if (state.selectedMacs.size === 1) {
+    const onlyMac = String(Array.from(state.selectedMacs)[0] || "").trim().toUpperCase();
+    const dev = state.devices.find((d) => String(d.mac || "").trim().toUpperCase() === onlyMac);
+    const curNote = dev ? String(dev.notes || "").trim() : "";
+    if (noteEl) noteEl.value = curNote;
+    state.assignModalSingleMode = true;
+    state.assignModalInitialNote = curNote;
+  } else {
+    if (noteEl) noteEl.value = "";
+    state.assignModalSingleMode = false;
+    state.assignModalInitialNote = "";
+  }
+  onAssignProjectNameInput();
   document.getElementById("modalAssignProject").classList.add("open");
 }
 
@@ -3309,6 +3667,9 @@ function closeModal(modalId) {
   if (modalId === "modalAddDevice" && state.isAddingDevice) {
     return; // Không cho đóng modal khi đang gửi dữ liệu lưu lên Sheet
   }
+  if (modalId === "modalBarcodeScanner") {
+    stopBarcodeScannerStream();
+  }
   const el = document.getElementById(modalId);
   if (el) el.classList.remove("open");
 }
@@ -3317,12 +3678,22 @@ async function confirmAssignProject() {
   if (!requirePermission("devices.edit")) return;
   const projName = (document.getElementById("txtModalProjectName").value || "").trim();
   const software = document.getElementById("selModalSoftware").value;
+  const noteEl = document.getElementById("txtModalAssignNotes");
+  const noteVal = noteEl ? noteEl.value.trim().slice(0, 500) : "";
+  const clearEl = document.getElementById("chkModalAssignClearNotes");
+  let clearNotes = Boolean(
+    (clearEl && clearEl.checked)
+    || (state.assignModalSingleMode && state.assignModalInitialNote && !noteVal)
+  );
+  if (noteVal) clearNotes = false;
+
   if (!projName) {
     showToast("Vui lòng nhập tên Dự án!", true);
     return;
   }
 
   const macs = Array.from(state.selectedMacs);
+  const macUpperSet = new Set(macs.map((m) => String(m || "").trim().toUpperCase()));
   // Ghi nhớ trạng thái & dự án cũ trước khi chuyển để tự động gỡ khỏi tab dự án cũ trên Google Sheet ngoài
   const moveSnapshots = macs.map(m => {
     const mUpper = String(m || "").trim().toUpperCase();
@@ -3346,18 +3717,30 @@ async function confirmAssignProject() {
       action: "assign_project",
       project: projName,
       software: software,
+      notes: noteVal,
+      clear_notes: clearNotes,
       target_macs: macs
     });
     if (res && res.status === "ok") {
+      state.devices.forEach((d) => {
+        const dMac = String(d.mac || "").trim().toUpperCase();
+        if (macUpperSet.has(dMac)) {
+          d.project = projName;
+          if (software) d.software = software;
+          if (noteVal) d.notes = noteVal;
+          else if (clearNotes) d.notes = "";
+        }
+      });
       moveSnapshots.forEach(snap => {
         markDeviceAsRecentlyAdded({ mac: snap.mac, anydesk_id: snap.anydesk_id }, { persist: false });
       });
       savePersistedRecentOrder();
       state.currentPage = 1;
-      showToast(`✔ Đã cập nhật ${macs.length} thiết bị vào dự án '${projName}'!`);
+      showToast(`✔ Đã cập nhật ${macs.length} thiết bị vào dự án '${projName}'${noteVal ? ` (Ghi chú: ${noteVal})` : ""}!`);
       if (projName && projName !== "ALL") {
         setProjectFilter(projName);
       }
+      renderDeviceTable();
       refreshAllData();
 
       // Tự động cập nhật sang Google Sheet ngoài (gỡ khỏi tab dự án cũ -> ghi sang tab dự án mới)
@@ -3400,6 +3783,18 @@ function openEditIotModal(mac, anydeskId, currentIot) {
   document.getElementById("txtEditAnydeskValue").value = cleanAd;
   document.getElementById("txtEditIotValue").value = cleanIot;
 
+  const notesEl = document.getElementById("txtEditDeviceNotes");
+  if (notesEl) {
+    const cleanMacKey = normalizeMacKey(cleanMac);
+    const cleanAdKey = normalizeAnydeskKey(cleanAd);
+    const matched = state.devices.find((d) =>
+      (cleanMacKey && !isPlaceholderMac(cleanMacKey) && normalizeMacKey(d.mac) === cleanMacKey)
+      || (cleanAdKey && normalizeAnydeskKey(d.anydesk_id) === cleanAdKey)
+      || (cleanMacKey && normalizeMacKey(d.mac) === cleanMacKey)
+    );
+    notesEl.value = matched ? String(matched.notes || "") : "";
+  }
+
   const devTitle = cleanMac && !isPlaceholderMac(cleanMac)
     ? cleanMac
     : (cleanAd ? `Box (Chưa MAC - AnyDesk: ${cleanAd})` : "--");
@@ -3425,6 +3820,9 @@ async function confirmSaveEditIot() {
   const oldAnydeskId = (document.getElementById("hidEditIotOldAnydesk").value || "").trim();
   const newAnydeskId = (document.getElementById("txtEditAnydeskValue").value || "").replace(/[\s\-]/g, "").trim();
   const newIot = (document.getElementById("txtEditIotValue").value || "").trim();
+  const editNotesEl = document.getElementById("txtEditDeviceNotes");
+  const hasEditNotes = Boolean(editNotesEl);
+  const newNotes = hasEditNotes ? String(editNotesEl.value || "").trim().slice(0, 500) : "";
 
   if (!oldAnydeskId && !mac && !newAnydeskId) {
     showToast("Không tìm thấy thông tin thiết bị để lưu!", true);
@@ -3455,13 +3853,17 @@ async function confirmSaveEditIot() {
   const prevProjBefore = prevDevSnapshot ? String(prevDevSnapshot.project || "Kho thiết bị").trim() : "Kho thiết bị";
 
   try {
-    const res = await apiPost({
+    const editPayload = {
       action: "update_iot_id",
       mac: mac,
       old_anydesk_id: oldAnydeskId,
       anydesk_id: newAnydeskId,
       iot_id: newIot
-    });
+    };
+    if (hasEditNotes) {
+      editPayload.notes = newNotes;
+    }
+    const res = await apiPost(editPayload);
 
     if (res && res.status === "ok") {
       const finalMac = normalizeMacKey(res.mac || (newAnydeskId && isPlaceholderMac(cleanMacBefore) ? ("CHUA_MAC_" + newAnydeskId) : cleanMacBefore));
@@ -3509,6 +3911,7 @@ async function confirmSaveEditIot() {
         const oldTargetMac = String(updatedTarget.mac || "").trim();
         updatedTarget.iot_id = newIot;
         updatedTarget.iot = newIot;
+        if (hasEditNotes) updatedTarget.notes = newNotes;
         if (res.qa_date) updatedTarget.qa_date = res.qa_date;
         if (finalProj) updatedTarget.project = finalProj;
         if (finalAd) updatedTarget.anydesk_id = finalAd;
@@ -4574,6 +4977,146 @@ async function waitForPrintJobs(jobIds, timeoutMs = 20000, pollIntervalMs = 700)
   return { allFinished: false, jobs: lastJobs };
 }
 
+function openInputPromptModal(options = {}) {
+  const title = String(options.title || "Nhập thông tin");
+  const message = String(options.message || "");
+  const placeholder = String(options.placeholder || "");
+  const defaultValue = String(options.defaultValue || "");
+
+  const modal = document.getElementById("modalInputPrompt");
+  const form = document.getElementById("formModalInputPrompt");
+  const titleEl = document.getElementById("modalInputPromptTitle");
+  const msgEl = document.getElementById("modalInputPromptMessage");
+  const inputEl = document.getElementById("txtModalInputPrompt");
+  const okBtn = document.getElementById("btnModalInputPromptOk");
+  const cancelBtn = document.getElementById("btnModalInputPromptCancel");
+  const closeBtn = document.getElementById("btnModalInputPromptClose");
+
+  if (!modal || !inputEl || !okBtn || !cancelBtn) {
+    return Promise.resolve(typeof prompt === "function" ? prompt(message, defaultValue) : null);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    inputEl.placeholder = placeholder;
+    inputEl.value = defaultValue;
+    modal.classList.add("open");
+
+    const cleanup = () => {
+      modal.classList.remove("open");
+      if (form && typeof form.removeEventListener === "function") {
+        form.removeEventListener("submit", onSubmit);
+      }
+      if (typeof okBtn.removeEventListener === "function") okBtn.removeEventListener("click", onOkClick);
+      if (typeof cancelBtn.removeEventListener === "function") cancelBtn.removeEventListener("click", onCancel);
+      if (closeBtn && typeof closeBtn.removeEventListener === "function") closeBtn.removeEventListener("click", onCancel);
+      if (typeof modal.removeEventListener === "function") modal.removeEventListener("click", onBackdrop);
+      if (typeof document.removeEventListener === "function") document.removeEventListener("keydown", onKeydown);
+    };
+
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const onSubmit = (evt) => {
+      if (evt && typeof evt.preventDefault === "function") evt.preventDefault();
+      finish(inputEl.value);
+    };
+    const onOkClick = (evt) => {
+      if (form) return;
+      if (evt && typeof evt.preventDefault === "function") evt.preventDefault();
+      finish(inputEl.value);
+    };
+    const onCancel = () => finish(null);
+    const onBackdrop = (evt) => {
+      if (evt && evt.target === modal) finish(null);
+    };
+    const onKeydown = (evt) => {
+      if (evt && evt.key === "Escape") finish(null);
+    };
+
+    if (form && typeof form.addEventListener === "function") {
+      form.addEventListener("submit", onSubmit);
+    }
+    if (typeof okBtn.addEventListener === "function") okBtn.addEventListener("click", onOkClick);
+    if (typeof cancelBtn.addEventListener === "function") cancelBtn.addEventListener("click", onCancel);
+    if (closeBtn && typeof closeBtn.addEventListener === "function") closeBtn.addEventListener("click", onCancel);
+    if (typeof modal.addEventListener === "function") modal.addEventListener("click", onBackdrop);
+    if (typeof document.addEventListener === "function") document.addEventListener("keydown", onKeydown);
+
+    if (typeof setTimeout === "function") {
+      setTimeout(() => {
+        try {
+          if (typeof inputEl.focus === "function") inputEl.focus();
+          if (typeof inputEl.select === "function") inputEl.select();
+        } catch (e) {}
+      }, 20);
+    }
+  });
+}
+
+function isRunningInDesktopApp() {
+  return Boolean(typeof window !== "undefined" && window.sglDesktop && window.sglDesktop.isDesktop);
+}
+
+function buildLocalRasterBase64(anydeskId, iotId, labelType = "box_15x40", densityOverride = null) {
+  try {
+    if (
+      typeof SglD11Printer === "undefined"
+      || typeof SglD11Printer.buildLabelPayload !== "function"
+      || typeof document === "undefined"
+      || typeof document.createElement !== "function"
+      || typeof btoa !== "function"
+    ) {
+      return "";
+    }
+    const rawDensity = densityOverride !== null && densityOverride !== undefined
+      ? densityOverride
+      : ((state.browserPrintHost && state.browserPrintHost.density) || 3);
+    const density = Math.max(1, Math.min(5, Math.round(Number(rawDensity) || 3)));
+    const bytes = SglD11Printer.buildLabelPayload(anydeskId, iotId, { labelType, density });
+    if (!bytes || !bytes.length) return "";
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  } catch (e) {
+    return "";
+  }
+}
+
+async function printViaDesktopUsbEndpoint(anydeskId, iotId, options = {}) {
+  const sess = getStoredAuthSession();
+  const labelType = options.labelType || "box_15x40";
+  const density = options.density || (state.browserPrintHost && state.browserPrintHost.density) || 3;
+  const rasterB64 = buildLocalRasterBase64(anydeskId, iotId, labelType, density);
+  const bodyObj = {
+    anydesk_id: String(anydeskId || "").trim(),
+    iot_id: String(iotId || "").trim(),
+    label_type: labelType,
+    auth_token: (sess && sess.token) || ""
+  };
+  if (rasterB64) {
+    bodyObj.raster_base64 = rasterB64;
+  }
+  const resp = await fetch("/api/print_label", {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(bodyObj)
+  });
+  const result = await resp.json();
+  if (!result || result.status !== "ok") {
+    throw new Error((result && result.message) || "Không thể in qua cáp USB cục bộ");
+  }
+  return result;
+}
+
 async function printDeviceLabel(anydeskId, iotId) {
   if (!requirePermission("devices.print")) return false;
   const adClean = String(anydeskId || "").trim();
@@ -4584,7 +5127,12 @@ async function printDeviceLabel(anydeskId, iotId) {
 
   let finalIot = String(iotId || "").trim();
   if (!finalIot || finalIot === "-" || finalIot === "undefined" || finalIot === "null") {
-    const userVal = prompt(`Box AnyDesk: ${adClean}\nNhập Mã IoT để in lên tem (VD: 11250):`, "");
+    const userVal = await openInputPromptModal({
+      title: "Nhập Mã IoT Để In Tem",
+      message: `Box AnyDesk: ${adClean} — Nhập Mã IoT để in lên tem (VD: 11250):`,
+      placeholder: "VD: 11250",
+      defaultValue: ""
+    });
     if (userVal === null) return false;
     finalIot = userVal.trim();
     if (finalIot) {
@@ -4618,8 +5166,25 @@ async function printDeviceLabel(anydeskId, iotId) {
     }
   }
 
-  // ƯU TIÊN 1: Chính tab trình duyệt này đang làm Host máy in Bluetooth trực tiếp
+  // ƯU TIÊN 1: Chính máy này đang làm Host máy in (Cáp USB Desktop hoặc Bluetooth trực tiếp)
   const hs = state.browserPrintHost;
+  if (hs && hs.active && hs.transport === "local") {
+    showToast(`⏳ Đang in trực tiếp qua cáp USB: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+    try {
+      await printViaDesktopUsbEndpoint(adClean, finalIot, {
+        labelType: "box_15x40",
+        density: hs.density || 3
+      });
+      hs.printedCount += 1;
+      renderBrowserPrintHostUI();
+      showToast(`🖨️ In tem thành công cho Box ${adClean} (Cáp USB trực tiếp)!`);
+      return true;
+    } catch (err) {
+      const msg = (err && err.message) ? err.message : String(err);
+      showToast(`❌ Lỗi máy in USB: ${msg}`, true);
+      return false;
+    }
+  }
   if (hs && hs.active && typeof SglD11Printer !== "undefined" && SglD11Printer.isConnected()) {
     showToast(`⏳ Đang in trực tiếp qua Bluetooth: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
     try {
@@ -4649,24 +5214,41 @@ async function printDeviceLabel(anydeskId, iotId) {
     auth_token: sess?.token || ""
   });
 
-  // ƯU TIÊN 1.5: Đang mở trực tiếp từ localhost (CHAY_WEB_QUAN_LY.bat) -> giữ luồng USB cục bộ chuẩn
+  // ƯU TIÊN 1.5: Đang mở trực tiếp từ localhost (CHAY_WEB_QUAN_LY.bat hoặc Desktop App) -> ưu tiên USB cục bộ
   if (isLocalPage) {
+    const localRasterB64 = buildLocalRasterBase64(adClean, finalIot, "box_15x40");
+    const localBodyObj = {
+      anydesk_id: adClean,
+      iot_id: finalIot,
+      auth_token: sess?.token || ""
+    };
+    if (localRasterB64) {
+      localBodyObj.raster_base64 = localRasterB64;
+    }
     showToast(`⏳ Đang gửi lệnh in tem qua máy in USB cục bộ: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+    let noLocalUsbPrinter = false;
     try {
       const resp = await fetch("/api/print_label", {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: printPayload
+        body: JSON.stringify(localBodyObj)
       });
       const result = await resp.json();
       if (result.status === "ok") {
         showToast(`🖨️ In tem thành công cho Box ${adClean}!`);
         return true;
       }
-      showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
-      return false;
+      if (result && result.code === "NO_LOCAL_USB_PRINTER") {
+        noLocalUsbPrinter = true;
+      } else {
+        showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
+        return false;
+      }
     } catch (err) {
       showToast(`❌ Không thể kết nối máy in cục bộ: ${err.message}`, true);
+      return false;
+    }
+    if (!noLocalUsbPrinter) {
       return false;
     }
   }
@@ -4843,14 +5425,21 @@ async function printSelectedDevices() {
   }
 
   const hs = state.browserPrintHost;
-  const isLocalBrowserHost = !!(hs && hs.active && typeof SglD11Printer !== "undefined" && SglD11Printer.isConnected());
+  const isLocalUsbHost = !!(hs && hs.active && hs.transport === "local");
+  const isLocalBrowserHost = isLocalUsbHost || !!(hs && hs.active && typeof SglD11Printer !== "undefined" && SglD11Printer.isConnected());
   const isLocalPage = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isDesktopWithoutLocalUsb = Boolean(
+    typeof window !== "undefined"
+    && window.sglDesktop
+    && window.sglDesktop.isDesktop
+    && !(state.browserPrintHost && state.browserPrintHost.localUsbRunning)
+  );
   const validItems = selectedList.filter(d => {
     const ad = String(d.anydesk_id || "").trim();
     return ad && ad !== "Chưa có";
   });
 
-  if (!isLocalBrowserHost && !isLocalPage && isUsingSupabaseBackend() && validItems.length > 0) {
+  if (!isLocalBrowserHost && (!isLocalPage || isDesktopWithoutLocalUsb) && isUsingSupabaseBackend() && validItems.length > 0) {
     try {
       const batchItems = validItems.slice(0, 100).map(d => ({
         anydesk_id: String(d.anydesk_id || "").trim(),
@@ -5131,14 +5720,27 @@ async function refreshPrinterHostLocalStatus() {
       if (!resp.ok) continue;
       const info = await resp.json();
       const tUrl = String(info.tunnel_url || "").trim();
-      statusEl.textContent = tUrl
-        ? `Đang chạy Tunnel: ${tUrl}`
-        : "Đang chạy máy in cục bộ (chưa có Cloudflare Tunnel)";
+      const isDesktopMode = Boolean(info && info.desktop_mode);
+      const compatRunning = Boolean(info && info.compat_server_running);
+      const localUsbAvail = isDesktopMode ? Boolean(info.local_usb_available) : true;
+      if (tUrl) {
+        statusEl.textContent = compatRunning
+          ? `Đang chạy Máy chủ tích hợp (cổng 8080) • Tunnel: ${tUrl}`
+          : `Đang chạy Tunnel: ${tUrl}`;
+      } else if (compatRunning) {
+        statusEl.textContent = "Đang chạy Máy chủ tích hợp (cổng 8080) — chưa có link Cloudflare Tunnel";
+      } else if (isDesktopMode && localUsbAvail) {
+        statusEl.textContent = "Desktop App — Máy in USB cục bộ đã sẵn sàng";
+      } else if (isDesktopMode) {
+        statusEl.textContent = "Desktop App — Không cắm máy in USB (tự động dùng Bluetooth / Cloud)";
+      } else {
+        statusEl.textContent = "Đang chạy máy in cục bộ (chưa có Cloudflare Tunnel)";
+      }
       if (state.browserPrintHost) {
-        state.browserPrintHost.localUsbRunning = true;
+        state.browserPrintHost.localUsbRunning = localUsbAvail;
       }
       const usbDetails = document.getElementById("detailsUsbPrinterHost");
-      if (usbDetails) usbDetails.open = true;
+      if (usbDetails && (!isDesktopMode || tUrl || localUsbAvail || compatRunning)) usbDetails.open = true;
       renderBrowserPrintHostUI();
       return;
     } catch (e) {}
@@ -5265,8 +5867,19 @@ function renderBrowserPrintHostUI() {
 
   const detailsEl = document.getElementById("lblBrowserHostDetails");
   if (detailsEl && hs.active) {
-    const modeLabel = hs.transport === "ble" ? "Bluetooth BLE" : "Bluetooth COM";
+    const modeLabel = hs.transport === "ble"
+      ? "Bluetooth BLE"
+      : hs.transport === "local"
+        ? "Cáp USB (PC)"
+        : "Bluetooth COM";
     detailsEl.textContent = `Máy in: ${hs.printerLabel || "AiYin D11S"} • Kết nối: ${modeLabel} • Đã in phiên này: ${hs.printedCount} tem`;
+  }
+
+  const inDesktop = isRunningInDesktopApp();
+  const btnUsb = document.getElementById("btnStartUsbHost");
+  if (btnUsb) {
+    btnUsb.hidden = !inDesktop;
+    btnUsb.disabled = false;
   }
 
   const hasPrinterMod = typeof SglD11Printer !== "undefined";
@@ -5278,10 +5891,81 @@ function renderBrowserPrintHostUI() {
   if (btnSerial) btnSerial.disabled = !serialOk;
   if (btnBle) btnBle.disabled = !bleOk;
 
+  const panelDeskUsb = document.getElementById("panelDesktopUsbServer");
+  const rowAutoUsbCloud = document.getElementById("rowAutoStartUsbCloudHost");
+  if (rowAutoUsbCloud) {
+    rowAutoUsbCloud.hidden = !inDesktop;
+    const chkAutoUsbCloud = document.getElementById("chkAutoStartUsbCloudHost");
+    if (chkAutoUsbCloud && inDesktop) {
+      chkAutoUsbCloud.checked = getAutoStartUsbCloudHostPref();
+    }
+  }
+  if (panelDeskUsb) {
+    panelDeskUsb.hidden = !inDesktop;
+    if (inDesktop) {
+      const ds = hs.desktopUsbServer || null;
+      const cs = (ds && ds.compat_server) || null;
+      const csRunning = Boolean(cs && cs.running);
+      const badgeEl = document.getElementById("badgeDesktopUsbServerState");
+      if (badgeEl) {
+        if (csRunning) {
+          badgeEl.textContent = `Đang chạy (:${cs.port || 8080})`;
+          badgeEl.className = "badge badge-online";
+        } else if (cs && cs.external_running) {
+          badgeEl.textContent = "Đang chạy (.bat ngoài)";
+          badgeEl.className = "badge badge-busy";
+        } else {
+          badgeEl.textContent = "Đang tắt";
+          badgeEl.className = "badge badge-offline";
+        }
+      }
+      const usbStateEl = document.getElementById("lblDesktopUsbPrinterState");
+      if (usbStateEl) {
+        if (!ds) {
+          usbStateEl.textContent = "Máy in USB: Đang kiểm tra...";
+        } else if (ds.local_usb_available) {
+          usbStateEl.textContent = `Máy in USB: 🟢 Đã phát hiện (${ds.printer_name || "AiYin_D11"})`;
+        } else {
+          usbStateEl.textContent = `Máy in USB: ⚪ Chưa cắm (${ds.printer_name || "AiYin_D11"})`;
+        }
+      }
+      const tunEl = document.getElementById("lblDesktopTunnelState");
+      if (tunEl) {
+        if (cs && cs.tunnel_url) {
+          const syncTag = cs.cloud_synced ? " • Đã đồng bộ Cloud" : " • Chưa đồng bộ Cloud";
+          tunEl.textContent = `Cloudflare Tunnel: 🟢 ${cs.tunnel_url}${syncTag}`;
+        } else if (cs && cs.tunnel_status === "starting") {
+          tunEl.textContent = "Cloudflare Tunnel: ⏳ Đang tạo link HTTPS...";
+        } else if (cs && cs.tunnel_status === "binary_missing" && cs.tunnel_enabled) {
+          tunEl.textContent = "Cloudflare Tunnel: ℹ️ Không tìm thấy cloudflared (vẫn in qua Supabase Cloud bình thường)";
+        } else if (cs && cs.tunnel_status === "retrying") {
+          tunEl.textContent = `Cloudflare Tunnel: ⚠️ ${cs.last_error || "Đang thử kết nối lại..."}`;
+        } else if (cs && cs.external_running && cs.external_tunnel_url) {
+          tunEl.textContent = `Cloudflare Tunnel (.bat): 🟢 ${cs.external_tunnel_url}`;
+        } else {
+          tunEl.textContent = "Cloudflare Tunnel: Đang tắt (không cần dùng khi bật Host Cáp USB qua Supabase Cloud)";
+        }
+      }
+      const btnStartSrv = document.getElementById("btnDesktopStartUsbServer");
+      const btnStopSrv = document.getElementById("btnDesktopStopUsbServer");
+      if (btnStartSrv) btnStartSrv.hidden = csRunning;
+      if (btnStopSrv) btnStopSrv.hidden = !csRunning;
+
+      const chkTun = document.getElementById("chkDesktopUsbEnableTunnel");
+      if (chkTun && cs && typeof cs.enable_tunnel === "boolean") {
+        chkTun.checked = cs.enable_tunnel;
+      }
+      const chkAuto = document.getElementById("chkDesktopAutoStartUsbServer");
+      if (chkAuto && cs && typeof cs.auto_start === "boolean") {
+        chkAuto.checked = cs.auto_start;
+      }
+    }
+  }
+
   const compatBox = document.getElementById("boxBrowserHostCompatWarning");
   const compatTxt = document.getElementById("lblBrowserHostCompatText");
   if (compatBox && compatTxt) {
-    if (hasPrinterMod && !serialOk && !bleOk) {
+    if (hasPrinterMod && !serialOk && !bleOk && !inDesktop) {
       compatTxt.textContent = "Trình duyệt hiện tại không hỗ trợ Web Serial hoặc Web Bluetooth. Hãy mở trang Web bằng Chrome hoặc Microsoft Edge qua HTTPS (hoặc localhost).";
       compatBox.hidden = false;
     } else {
@@ -5294,7 +5978,8 @@ function renderBrowserPrintHostUI() {
     const hasUsbTunnel = !!(state.printServerUrl && state.printServerUrl.trim());
     const hasUsbFallback = !!(hs.localUsbRunning || hasUsbTunnel);
     if (hs.active) {
-      summaryEl.textContent = `🟢 Máy này đang làm HOST Bluetooth (${hs.hostName || getDefaultBrowserHostName()})`;
+      const hostKindLabel = hs.transport === "local" ? "Cáp USB" : "Bluetooth";
+      summaryEl.textContent = `🟢 Máy này đang làm HOST ${hostKindLabel} (${hs.hostName || getDefaultBrowserHostName()})`;
     } else if (!isUsingSupabaseBackend()) {
       summaryEl.textContent = hasUsbFallback
         ? "🟢 Host USB / Google Sheet Bridge đang sẵn sàng"
@@ -5390,7 +6075,7 @@ function startPrintHostWorkerTicker() {
     return;
   }
   try {
-    const workerCode = "let t=null;self.onmessage=e=>{if(e.data==='start'){if(t)clearInterval(t);t=setInterval(()=>self.postMessage('tick'),2500);}else if(e.data==='stop'){if(t){clearInterval(t);t=null;}}};";
+    const workerCode = `let t=null;self.onmessage=e=>{if(e.data==='start'){if(t)clearInterval(t);t=setInterval(()=>self.postMessage('tick'),${PRINT_HOST_IDLE_POLL_MS});}else if(e.data==='stop'){if(t){clearInterval(t);t=null;}}};`;
     const blob = new Blob([workerCode], { type: "application/javascript" });
     const url = URL.createObjectURL(blob);
     const worker = new Worker(url);
@@ -5425,7 +6110,7 @@ async function pollBrowserPrintHostTick() {
     return;
   }
 
-  if (typeof SglD11Printer !== "undefined" && !SglD11Printer.isConnected()) {
+  if (hs.transport !== "local" && typeof SglD11Printer !== "undefined" && !SglD11Printer.isConnected()) {
     await stopBrowserPrintHost(true, "Kết nối Bluetooth tới máy in đã bị ngắt.");
     return;
   }
@@ -5438,7 +6123,7 @@ async function pollBrowserPrintHostTick() {
   }
 
   hs.busy = true;
-  let nextDelayMs = 2500;
+  let nextDelayMs = PRINT_HOST_IDLE_POLL_MS;
   let hasMorePending = false;
   try {
     const hbRes = await apiPost({
@@ -5459,10 +6144,17 @@ async function pollBrowserPrintHostTick() {
       const job = hbRes.job;
       if (job && job.job_id) {
         try {
-          await SglD11Printer.printLabel(job.anydesk_id, job.iot_id || "", {
-            labelType: job.label_type || "box_15x40",
-            density: hs.density || 3
-          });
+          if (hs.transport === "local") {
+            await printViaDesktopUsbEndpoint(job.anydesk_id, job.iot_id || "", {
+              labelType: job.label_type || "box_15x40",
+              density: hs.density || 3
+            });
+          } else {
+            await SglD11Printer.printLabel(job.anydesk_id, job.iot_id || "", {
+              labelType: job.label_type || "box_15x40",
+              density: hs.density || 3
+            });
+          }
           hs.printedCount += 1;
           await apiPost({
             action: "complete_print_job",
@@ -5484,7 +6176,7 @@ async function pollBrowserPrintHostTick() {
             error_message: msg
           }, { timeoutMs: 12000 }).catch(() => {});
           showToast(`❌ Lỗi in lệnh ${job.anydesk_id}: ${msg}`, true);
-          if (typeof SglD11Printer !== "undefined" && !SglD11Printer.isConnected()) {
+          if (hs.transport !== "local" && typeof SglD11Printer !== "undefined" && !SglD11Printer.isConnected()) {
             await stopBrowserPrintHost(true, `Máy in Bluetooth vừa mất kết nối (${msg})`);
             return;
           }
@@ -5505,7 +6197,7 @@ async function pollBrowserPrintHostTick() {
     if (err && /UNAUTHORIZED/i.test(String(err.message || ""))) {
       return;
     }
-    nextDelayMs = 4000;
+    nextDelayMs = 6000;
   } finally {
     hs.busy = false;
     if (hs.active) {
@@ -5516,12 +6208,47 @@ async function pollBrowserPrintHostTick() {
   }
 }
 
-async function startBrowserPrintHost(mode = "serial") {
-  if (!requirePermission("devices.print_host")) return false;
-  if (typeof SglD11Printer === "undefined") {
-    showToast("❌ Không tìm thấy module máy in SglD11Printer.", true);
+function getAutoStartUsbCloudHostPref() {
+  try {
+    return localStorage.getItem(AUTO_START_USB_HOST_KEY) !== "0";
+  } catch (e) {
+    return true;
+  }
+}
+
+function toggleAutoStartUsbCloudHost() {
+  const chk = document.getElementById("chkAutoStartUsbCloudHost");
+  const enabled = chk ? Boolean(chk.checked) : true;
+  try {
+    localStorage.setItem(AUTO_START_USB_HOST_KEY, enabled ? "1" : "0");
+  } catch (e) {}
+  showToast(enabled
+    ? "✅ Đã bật tự động khởi chạy Host Cáp USB (Supabase Cloud) khi mở app."
+    : "ℹ️ Đã tắt tự động khởi chạy Host Cáp USB khi mở app.");
+  return enabled;
+}
+
+async function maybeAutoStartDesktopUsbCloudHost() {
+  if (
+    !isRunningInDesktopApp()
+    || !isUsingSupabaseBackend()
+    || !hasPermission("devices.print_host")
+    || !getAutoStartUsbCloudHostPref()
+    || !state.browserPrintHost
+    || state.browserPrintHost.active
+  ) {
     return false;
   }
+  try {
+    return await startBrowserPrintHost("local", { silentIfNoUsb: true });
+  } catch (e) {
+    return false;
+  }
+}
+
+async function startBrowserPrintHost(mode = "serial", options = {}) {
+  if (!requirePermission("devices.print_host")) return false;
+  const silentIfNoUsb = Boolean(options && options.silentIfNoUsb);
 
   // Đọc input đồng bộ TRƯỚC khi mở hộp thoại trình duyệt để giữ nguyên user gesture
   const hostInput = document.getElementById("txtBrowserHostName");
@@ -5533,6 +6260,66 @@ async function startBrowserPrintHost(mode = "serial") {
 
   localStorage.setItem("sgl_printer_host_name", chosenHostName);
   localStorage.setItem("sgl_printer_density", String(chosenDensity));
+
+  if (mode === "local") {
+    if (!isRunningInDesktopApp()) {
+      if (!silentIfNoUsb) {
+        showToast("⚠️ Chế độ Host Cáp USB trực tiếp chỉ khả dụng trong App Desktop.", true);
+      }
+      return false;
+    }
+    const btnUsb = document.getElementById("btnStartUsbHost");
+    if (btnUsb) btnUsb.disabled = true;
+    try {
+      const resp = await fetch("/api/desktop_info?refresh_usb=1");
+      const info = await resp.json();
+      if (!info || info.status !== "ok" || !info.local_usb_available) {
+        if (state.browserPrintHost) {
+          state.browserPrintHost.desktopUsbServer = (info && info.status === "ok") ? info : state.browserPrintHost.desktopUsbServer;
+          state.browserPrintHost.localUsbRunning = false;
+        }
+        renderBrowserPrintHostUI();
+        if (!silentIfNoUsb) {
+          showToast("⚠️ Chưa phát hiện máy in USB AiYin_D11 trên máy này. Hãy cắm cáp USB rồi thử lại.", true);
+        }
+        return false;
+      }
+      const hs = state.browserPrintHost;
+      hs.active = true;
+      hs.hostId = `usb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      hs.hostName = chosenHostName;
+      hs.transport = "local";
+      hs.printerLabel = `${info.printer_name || "AiYin_D11"} (USB PC)`;
+      hs.density = chosenDensity;
+      hs.printedCount = 0;
+      hs.busy = false;
+      hs.localUsbRunning = true;
+      hs.desktopUsbServer = info;
+
+      bindPrintHostLifecycleEvents();
+      requestPrintHostWakeLock();
+      if (window.sglDesktop && typeof window.sglDesktop.setPrintHostActive === "function") {
+        window.sglDesktop.setPrintHostActive(true);
+      }
+      renderBrowserPrintHostUI();
+      showToast(`🖨️ Máy này đã bật Host Cáp USB (${hs.printerLabel})!`);
+
+      if (isUsingSupabaseBackend()) {
+        startPrintHostWorkerTicker();
+        pollBrowserPrintHostTick();
+      }
+      return true;
+    } catch (err) {
+      renderBrowserPrintHostUI();
+      showToast(`❌ Không thể kiểm tra máy in USB cục bộ: ${(err && err.message) || err}`, true);
+      return false;
+    }
+  }
+
+  if (typeof SglD11Printer === "undefined") {
+    showToast("❌ Không tìm thấy module máy in SglD11Printer.", true);
+    return false;
+  }
 
   const btnSerial = document.getElementById("btnStartSerialHost");
   const btnBle = document.getElementById("btnStartBleHost");
@@ -5569,6 +6356,9 @@ async function startBrowserPrintHost(mode = "serial") {
 
   bindPrintHostLifecycleEvents();
   requestPrintHostWakeLock();
+  if (typeof window !== "undefined" && window.sglDesktop && typeof window.sglDesktop.setPrintHostActive === "function") {
+    window.sglDesktop.setPrintHostActive(true);
+  }
   renderBrowserPrintHostUI();
   showToast(`🖨️ Máy này đã bật Host máy in (${hs.printerLabel})!`);
 
@@ -5620,6 +6410,9 @@ async function stopBrowserPrintHost(silent = false, reason = "") {
   hs.hostId = "";
   hs.transport = "";
   hs.printerLabel = "";
+  if (typeof window !== "undefined" && window.sglDesktop && typeof window.sglDesktop.setPrintHostActive === "function") {
+    window.sglDesktop.setPrintHostActive(false);
+  }
   renderBrowserPrintHostUI();
 
   await releasePrintHostWakeLock();
@@ -5642,12 +6435,26 @@ async function stopBrowserPrintHost(silent = false, reason = "") {
 async function testBrowserPrintLabel() {
   if (!requirePermission("devices.print_host")) return false;
   const hs = state.browserPrintHost;
+  const densityEl = document.getElementById("selBrowserPrintDensity");
+  const chosenDensity = Math.max(1, Math.min(5, parseInt((densityEl && densityEl.value) || (hs && hs.density) || "3", 10) || 3));
+  if (hs && hs.active && hs.transport === "local") {
+    hs.density = chosenDensity;
+    localStorage.setItem("sgl_printer_density", String(chosenDensity));
+    try {
+      await printViaDesktopUsbEndpoint("123456789", "TEST", { labelType: "box_15x40", density: chosenDensity });
+      hs.printedCount += 1;
+      renderBrowserPrintHostUI();
+      showToast("🖨️ Đã bắn lệnh in thử 1 tem mẫu qua cáp USB!");
+      return true;
+    } catch (err) {
+      showToast(`❌ Lỗi in thử USB: ${(err && err.message) || err}`, true);
+      return false;
+    }
+  }
   if (!hs || !hs.active || typeof SglD11Printer === "undefined" || !SglD11Printer.isConnected()) {
-    showToast("⚠️ Vui lòng kết nối máy in Bluetooth trước khi in thử.", true);
+    showToast("⚠️ Vui lòng kết nối máy in Bluetooth hoặc Cáp USB trước khi in thử.", true);
     return false;
   }
-  const densityEl = document.getElementById("selBrowserPrintDensity");
-  const chosenDensity = Math.max(1, Math.min(5, parseInt((densityEl && densityEl.value) || hs.density || "3", 10) || 3));
   hs.density = chosenDensity;
   localStorage.setItem("sgl_printer_density", String(chosenDensity));
 
@@ -5663,6 +6470,123 @@ async function testBrowserPrintLabel() {
     if (!SglD11Printer.isConnected()) {
       stopBrowserPrintHost(true, `Máy in Bluetooth mất kết nối (${msg})`);
     }
+    return false;
+  }
+}
+
+async function refreshDesktopUsbServerStatus(forceUsb = false) {
+  if (!isRunningInDesktopApp()) return null;
+  try {
+    const resp = await fetch(forceUsb ? "/api/desktop_info?refresh_usb=1" : "/api/desktop_info");
+    if (!resp.ok) return null;
+    const info = await resp.json();
+    if (info && info.status === "ok" && state.browserPrintHost) {
+      state.browserPrintHost.desktopUsbServer = info;
+      state.browserPrintHost.localUsbRunning = Boolean(info.local_usb_available);
+      const cs = info.compat_server || null;
+      const tUrl = String((cs && cs.tunnel_url) || "").trim().replace(/\/+$/, "");
+      if (tUrl && tUrl.startsWith("http") && tUrl !== state.printServerUrl) {
+        state.printServerUrl = tUrl;
+        localStorage.setItem("sgl_print_server_url", tUrl);
+        const inp = document.getElementById("txtModalPrinterHostUrl");
+        if (inp) inp.value = tUrl;
+        const settingsInp = document.getElementById("txtPrintServerUrl");
+        if (settingsInp) settingsInp.value = tUrl;
+      }
+      renderBrowserPrintHostUI();
+      if (forceUsb) {
+        showToast(info.local_usb_available
+          ? `🟢 Đã phát hiện máy in USB (${info.printer_name || "AiYin_D11"})`
+          : "⚪ Chưa phát hiện máy in USB cục bộ.");
+      }
+      return info;
+    }
+  } catch (e) {}
+  return null;
+}
+
+async function startDesktopCompatUsbServer() {
+  if (!requirePermission("devices.print_host") || !isRunningInDesktopApp()) return false;
+  const chkTun = document.getElementById("chkDesktopUsbEnableTunnel");
+  const enableTunnel = chkTun ? Boolean(chkTun.checked) : true;
+  const btn = document.getElementById("btnDesktopStartUsbServer");
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch("/api/usb_server_control", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "start", enable_tunnel: enableTunnel })
+    });
+    const res = await resp.json();
+    if (state.browserPrintHost) {
+      state.browserPrintHost.desktopUsbServer = res;
+      state.browserPrintHost.localUsbRunning = Boolean(res.local_usb_available);
+    }
+    renderBrowserPrintHostUI();
+    showToast(res.message || (res.status === "ok" ? "✅ Đã bật Máy chủ in cổng 8080!" : "❌ Không thể bật máy chủ"), res.status !== "ok");
+    if (res.status === "ok" && enableTunnel) {
+      setTimeout(() => refreshDesktopUsbServerStatus(false), 4000);
+      setTimeout(() => refreshDesktopUsbServerStatus(false), 10000);
+    }
+    await refreshPrinterHostLocalStatus();
+    return res.status === "ok";
+  } catch (err) {
+    showToast(`❌ Lỗi bật máy chủ cổng 8080: ${(err && err.message) || err}`, true);
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function stopDesktopCompatUsbServer() {
+  if (!requirePermission("devices.print_host") || !isRunningInDesktopApp()) return false;
+  try {
+    const resp = await fetch("/api/usb_server_control", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "stop" })
+    });
+    const res = await resp.json();
+    if (state.browserPrintHost) {
+      state.browserPrintHost.desktopUsbServer = res;
+      state.browserPrintHost.localUsbRunning = Boolean(res.local_usb_available);
+    }
+    renderBrowserPrintHostUI();
+    showToast("🛑 Đã tắt Máy chủ in cổng 8080 tích hợp.");
+    await refreshPrinterHostLocalStatus();
+    return true;
+  } catch (err) {
+    showToast(`❌ Lỗi tắt máy chủ cổng 8080: ${(err && err.message) || err}`, true);
+    return false;
+  }
+}
+
+async function toggleDesktopAutoStartUsbServer() {
+  if (!isRunningInDesktopApp()) return false;
+  const chkAuto = document.getElementById("chkDesktopAutoStartUsbServer");
+  const chkTun = document.getElementById("chkDesktopUsbEnableTunnel");
+  const autoStart = Boolean(chkAuto && chkAuto.checked);
+  const enableTunnel = chkTun ? Boolean(chkTun.checked) : true;
+  try {
+    const resp = await fetch("/api/usb_server_control", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "set_auto_start",
+        auto_start: autoStart,
+        enable_tunnel: enableTunnel
+      })
+    });
+    const res = await resp.json();
+    if (state.browserPrintHost) {
+      state.browserPrintHost.desktopUsbServer = res;
+    }
+    renderBrowserPrintHostUI();
+    if (res && res.status === "ok") {
+      showToast(res.message || "Đã lưu tùy chọn Máy chủ cổng 8080");
+    }
+    return Boolean(res && res.status === "ok");
+  } catch (e) {
     return false;
   }
 }
@@ -5685,6 +6609,9 @@ function openPrinterHostModal() {
   renderBrowserPrintHostUI();
   refreshCloudPrintHostStatus(true);
   refreshPrinterHostLocalStatus();
+  if (isRunningInDesktopApp()) {
+    refreshDesktopUsbServerStatus(false);
+  }
 }
 
 async function syncPrinterHostFromLocal() {
