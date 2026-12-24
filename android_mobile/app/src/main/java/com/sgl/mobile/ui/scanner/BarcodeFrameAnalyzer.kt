@@ -1,6 +1,7 @@
 package com.sgl.mobile.ui.scanner
 
 import android.graphics.Rect
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -183,10 +184,14 @@ class BarcodeFrameAnalyzer(
                         uprightHeight = uprightHeight
                     )
                 }
+                .addOnFailureListener { e ->
+                    runCatching { Log.e(TAG, "ML Kit barcode scan failed", e) }
+                }
                 .addOnCompleteListener {
                     imageProxy.close()
                 }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            runCatching { Log.e(TAG, "BarcodeFrameAnalyzer analyze failed", e) }
             imageProxy.close()
         }
     }
@@ -212,5 +217,9 @@ class BarcodeFrameAnalyzer(
         if (scannerDelegate.isInitialized()) {
             runCatching { scanner.close() }
         }
+    }
+
+    private companion object {
+        const val TAG = "SglBarcodeScanner"
     }
 }
