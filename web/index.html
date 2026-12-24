@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261223g" />
+  <link rel="stylesheet" href="styles.css?v=20261223h" />
 </head>
 <body>
 
@@ -662,7 +662,7 @@
           <div class="action-bar-split">
             <div class="action-group">
               <span id="lblSelectedCount" class="selected-counter mono">Đã chọn: 0</span>
-              <button type="button" class="btn btn-cyan btn-sm" id="btnCheckSelectedIot" data-perm="devices.check_iot" hidden disabled onclick="checkSelectedIotStatuses()" title="Tính năng Check IoT đang tạm tắt để phối hợp bên CMS kiểm tra lỗi server">
+              <button type="button" class="btn btn-cyan btn-sm" id="btnCheckSelectedIot" data-perm="devices.check_iot" onclick="checkSelectedIotStatuses()" title="Chỉ kiểm tra trạng thái CMS IoT cho các Box đã tick chọn (tối đa 20 box/lần)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>
                 <span>Check IoT</span>
               </button>
@@ -1037,9 +1037,9 @@
             <div class="panel-card">
               <div class="panel-header">
                 <div class="panel-title">Kết nối SaigonIoT CMS (cmsiot.saigoniot.vn)</div>
-                <span id="lblCmsIotStatus" class="badge badge-slow">⏸️ Đang tạm tắt</span>
+                <span id="lblCmsIotStatus" class="badge badge-slow">Chưa cấu hình</span>
               </div>
-              <div id="cmsIotPausedNotice" class="info-strip" style="margin-bottom:10px; color:var(--accent-amber);">
+              <div id="cmsIotPausedNotice" class="info-strip" style="margin-bottom:10px; color:var(--accent-amber);" hidden>
                 <span>⏸️ Tính năng Check IoT (cmsiot.saigoniot.vn) đang <strong>tạm tắt</strong> để phối hợp bên dev CMS kiểm tra lỗi tràn bộ nhớ server. Toàn bộ yêu cầu gọi sang CMS đã bị chặn.</span>
               </div>
               <p class="panel-desc">
@@ -1049,16 +1049,16 @@
               <div class="form-grid-2">
                 <div class="form-row">
                   <label for="txtCmsIotUser">Tài khoản SaigonIoT CMS</label>
-                  <input type="text" id="txtCmsIotUser" class="input-control mono" placeholder="Nhập tài khoản CMS IoT" autocomplete="off" disabled />
+                  <input type="text" id="txtCmsIotUser" class="input-control mono" placeholder="Nhập tài khoản CMS IoT" autocomplete="off" />
                 </div>
                 <div class="form-row">
                   <label for="txtCmsIotPass">Mật khẩu SaigonIoT CMS</label>
-                  <input type="password" id="txtCmsIotPass" class="input-control mono" placeholder="Nhập mật khẩu CMS IoT" autocomplete="new-password" disabled />
+                  <input type="password" id="txtCmsIotPass" class="input-control mono" placeholder="Nhập mật khẩu CMS IoT" autocomplete="new-password" />
                 </div>
               </div>
 
               <div class="panel-actions-row">
-                <button type="button" class="btn btn-cyan" id="btnSaveCmsIot" disabled onclick="saveCmsIotConfig()">Lưu &amp; Kiểm Tra Kết Nối IoT</button>
+                <button type="button" class="btn btn-cyan" id="btnSaveCmsIot" onclick="saveCmsIotConfig()">Lưu &amp; Kiểm Tra Kết Nối IoT</button>
               </div>
             </div>
           </div>
@@ -1453,7 +1453,8 @@
 
       <div class="form-row">
         <label for="txtModalAssignNotes">Ghi chú tình trạng / lỗi Box (Tùy chọn)</label>
-        <div class="note-quick-tags" aria-label="Chọn nhanh lỗi thường gặp">
+        <div class="note-quick-tags" aria-label="Chọn nhanh lỗi Box thường gặp">
+          <span class="note-quick-group-label">Lỗi Box:</span>
           <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Mất nguồn')">Mất nguồn</button>
           <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Hỏng LAN')">Hỏng LAN</button>
           <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Lỗi âm thanh')">Lỗi âm thanh</button>
@@ -1461,7 +1462,16 @@
           <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Lỗi 4G/SIM')">Lỗi 4G/SIM</button>
           <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Treo logo')">Treo logo</button>
         </div>
-        <textarea id="txtModalAssignNotes" class="input-control" rows="3" maxlength="500" placeholder="VD: Hỏng cổng LAN, không lên nguồn, mất tiếng... (bỏ trống để giữ nguyên ghi chú cũ)"></textarea>
+        <div class="note-quick-tags" aria-label="Chọn nhanh trạng thái và lỗi IoT">
+          <span class="note-quick-group-label">Lỗi IoT:</span>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Unactive')">IoT Unactive</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Error')">IoT Error</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Alarm')">IoT Alarm</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Warning')">IoT Warning</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Offline')">IoT Offline</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('Lỗi mạch IoT')">Lỗi mạch IoT</button>
+        </div>
+        <textarea id="txtModalAssignNotes" class="input-control" rows="3" maxlength="500" placeholder="VD: IoT Unactive, IoT Error, hỏng cổng LAN, mất nguồn... (bỏ trống để giữ nguyên ghi chú cũ)"></textarea>
         <small id="lblModalAssignNoteHint" class="field-hint assign-note-err-hint" hidden>💡 Đang chuyển sang dự án lỗi — hãy ghi rõ lỗi để khi quét mã vạch sẽ hiện ngay lý do lỗi.</small>
         <label id="rowModalAssignClearNotes" class="printer-host-checkbox" for="chkModalAssignClearNotes" style="margin-top:6px;">
           <input type="checkbox" id="chkModalAssignClearNotes" />
@@ -1503,7 +1513,7 @@
             <label for="txtAddIot">Mã IoT (Mạch IoT)</label>
             <div class="inline-input-group">
               <input type="text" id="txtAddIot" name="iot_id" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 11738" />
-              <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" data-perm="devices.check_iot" hidden disabled onclick="lookupSingleIotInModal()" title="Tính năng Check IoT đang tạm tắt để phối hợp bên CMS kiểm tra lỗi server">
+              <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" data-perm="devices.check_iot" onclick="lookupSingleIotInModal()" title="Tra cứu nhanh trạng thái từ cmsiot.saigoniot.vn">
                 Tra CMS
               </button>
             </div>
@@ -1649,7 +1659,17 @@
 
       <div class="form-row">
         <label for="txtEditDeviceNotes">Ghi chú / Tình trạng lỗi Box</label>
-        <textarea id="txtEditDeviceNotes" class="input-control" rows="2" maxlength="500" placeholder="VD: Hỏng cổng LAN, mất nguồn, chờ thay mạch..."></textarea>
+        <div class="note-quick-tags" aria-label="Chọn nhanh trạng thái và lỗi IoT hoặc Box">
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Unactive', 'txtEditDeviceNotes')">IoT Unactive</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Error', 'txtEditDeviceNotes')">IoT Error</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Alarm', 'txtEditDeviceNotes')">IoT Alarm</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Warning', 'txtEditDeviceNotes')">IoT Warning</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('IoT Offline', 'txtEditDeviceNotes')">IoT Offline</button>
+          <button type="button" class="note-quick-tag is-iot" onclick="appendAssignNoteTag('Lỗi mạch IoT', 'txtEditDeviceNotes')">Lỗi mạch IoT</button>
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Mất nguồn', 'txtEditDeviceNotes')">Mất nguồn</button>
+          <button type="button" class="note-quick-tag" onclick="appendAssignNoteTag('Hỏng LAN', 'txtEditDeviceNotes')">Hỏng LAN</button>
+        </div>
+        <textarea id="txtEditDeviceNotes" class="input-control" rows="2" maxlength="500" placeholder="VD: IoT Unactive, IoT Error, hỏng cổng LAN, mất nguồn..."></textarea>
       </div>
 
       <p class="field-hint">Nhấn <strong>Enter</strong> hoặc bấm <strong>Lưu Thay Đổi</strong> để cập nhật ngay AnyDesk và Mã IoT.</p>
@@ -2187,6 +2207,6 @@
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="d11_printer.js?v=20261216c"></script>
-  <script src="app.js?v=20261223g"></script>
+  <script src="app.js?v=20261223i"></script>
 </body>
 </html>

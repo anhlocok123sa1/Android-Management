@@ -166,6 +166,14 @@ async function testFrontendNotesAndScanLookup() {
     assert.ok(!html.includes(`id="${removedId}"`), `web/index.html must NOT include removed camera scanner #${removedId}`);
   }
 
+  const assignModalStart = html.indexOf('id="modalAssignProject"');
+  const assignModalEnd = html.indexOf('id="modalAddDevice"');
+  assert.ok(assignModalStart !== -1 && assignModalEnd > assignModalStart, "Must locate #modalAssignProject block");
+  const assignModalHtml = html.slice(assignModalStart, assignModalEnd);
+  for (const iotTag of ["IoT Unactive", "IoT Error", "IoT Alarm", "IoT Warning", "IoT Offline", "Lỗi mạch IoT"]) {
+    assert.ok(assignModalHtml.includes(iotTag), `#modalAssignProject must include IoT quick tag "${iotTag}"`);
+  }
+
   const elements = {};
   const makeEl = (id) => {
     if (!elements[id]) {
@@ -326,6 +334,20 @@ async function testFrontendNotesAndScanLookup() {
   sandbox.appendAssignNoteTag("Hỏng cổng LAN");
   sandbox.appendAssignNoteTag("mất tiếng");
   assert.equal(makeEl("txtModalAssignNotes").value, "Hỏng cổng LAN, mất tiếng");
+
+  // 2b. IoT quick-note tags dedupe case-insensitively and work on secondary textarea (#txtEditDeviceNotes)
+  sandbox.appendAssignNoteTag("IoT Unactive");
+  sandbox.appendAssignNoteTag("iot unactive");
+  sandbox.appendAssignNoteTag("IoT Alarm");
+  assert.equal(makeEl("txtModalAssignNotes").value, "Hỏng cổng LAN, mất tiếng, IoT Unactive, IoT Alarm");
+
+  makeEl("txtEditDeviceNotes").value = "";
+  sandbox.appendAssignNoteTag("IoT Error", "txtEditDeviceNotes");
+  sandbox.appendAssignNoteTag("iot error", "txtEditDeviceNotes");
+  assert.equal(makeEl("txtEditDeviceNotes").value, "IoT Error");
+
+  // Reset to original fault note for subsequent assign_project assertion
+  makeEl("txtModalAssignNotes").value = "Hỏng cổng LAN, mất tiếng";
 
   await sandbox.confirmAssignProject();
   const assignCall = apiCalls.find((c) => c.action === "assign_project");

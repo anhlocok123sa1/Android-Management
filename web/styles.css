@@ -2330,8 +2330,16 @@ button.device-note-chip.is-error-note:hover {
 .note-quick-tags {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   margin-bottom: 8px;
+}
+
+.note-quick-group-label {
+  min-width: 52px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
 }
 
 .note-quick-tag {
@@ -2350,6 +2358,18 @@ button.device-note-chip.is-error-note:hover {
 .note-quick-tag:hover {
   border-color: color-mix(in srgb, #f43f5e 55%, transparent);
   background: color-mix(in srgb, #f43f5e 12%, transparent);
+  color: var(--text-primary);
+}
+
+.note-quick-tag.is-iot {
+  color: var(--accent-cyan-text);
+  border-color: color-mix(in srgb, var(--accent-cyan) 35%, transparent);
+  background: color-mix(in srgb, var(--accent-cyan) 8%, transparent);
+}
+
+.note-quick-tag.is-iot:hover {
+  border-color: color-mix(in srgb, var(--accent-cyan) 65%, transparent);
+  background: color-mix(in srgb, var(--accent-cyan) 18%, transparent);
   color: var(--text-primary);
 }
 

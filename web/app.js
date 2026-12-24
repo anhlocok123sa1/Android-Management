@@ -9,9 +9,9 @@ const DEFAULT_SUPABASE_DASHBOARD_URL = "https://supabase.com/dashboard/project/e
 const DEFAULT_GAS_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxqawYpW8SebK0EK21Cl7C2uw6vN3-Jr7vQIHSAbNxtwXA5H7c_lYRNhXuB7104P0NN/exec";
 const DEFAULT_WEBHOOK_URL = DEFAULT_SUPABASE_WEBHOOK;
 const DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1-7ZrYTDnoL68BNB7D9QQWxhDGcGNXW3VVfdedAtejAg/edit";
-// Tạm tắt tính năng Check IoT (cmsiot.saigoniot.vn) để phối hợp bên CMS kiểm tra lỗi tràn bộ nhớ server.
-// Đổi thành true (kèm CMSIOT_FEATURE_ENABLED = true trong backend/Code.gs) để bật lại.
-var CMSIOT_CHECK_ENABLED = false;
+// Bật tính năng Check IoT (cmsiot.saigoniot.vn) theo nhu cầu (không tự động quét hàng loạt).
+// Đổi thành false (kèm CMSIOT_FEATURE_ENABLED = false trong backend/Code.gs) nếu cần tạm tắt lại.
+var CMSIOT_CHECK_ENABLED = true;
 const CMSIOT_DISABLED_MESSAGE = "⏸️ Tính năng Check IoT (SaigonIoT CMS) đang tạm tắt để phối hợp bên CMS kiểm tra lỗi server.";
 
 function isCmsIotCheckEnabled() {
@@ -3488,8 +3488,9 @@ function onAssignProjectNameInput() {
   hintEl.hidden = !isErrorStyleProject(val);
 }
 
-function appendAssignNoteTag(tagText) {
-  const noteEl = document.getElementById("txtModalAssignNotes");
+function appendAssignNoteTag(tagText, targetInputId = "txtModalAssignNotes") {
+  const inputId = targetInputId || "txtModalAssignNotes";
+  const noteEl = document.getElementById(inputId);
   if (!noteEl) return;
   const cleanTag = String(tagText || "").trim();
   if (!cleanTag) return;
@@ -3500,9 +3501,11 @@ function appendAssignNoteTag(tagText) {
   if (!parts.some((p) => p.toLowerCase() === cleanTag.toLowerCase())) {
     parts.push(cleanTag);
   }
-  noteEl.value = parts.join(", ");
-  const clearEl = document.getElementById("chkModalAssignClearNotes");
-  if (clearEl) clearEl.checked = false;
+  noteEl.value = parts.join(", ").slice(0, 500);
+  if (inputId === "txtModalAssignNotes") {
+    const clearEl = document.getElementById("chkModalAssignClearNotes");
+    if (clearEl) clearEl.checked = false;
+  }
   if (typeof noteEl.focus === "function") noteEl.focus();
 }
 

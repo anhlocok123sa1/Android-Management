@@ -6255,9 +6255,9 @@ function handleBoxExternalSync(params) {
 // SAIGONIOT CMS INTEGRATION (ON-DEMAND ONLY — MAX 20 BOXES PER CLICK)
 // ==============================================================================
 
-// Tạm tắt hoàn toàn mọi kết nối ra cmsiot.saigoniot.vn để bên dev CMS kiểm tra lỗi tràn bộ nhớ server.
-// Đổi thành true (kèm CMSIOT_CHECK_ENABLED = true trong web/app.js) khi cần bật lại.
-var CMSIOT_FEATURE_ENABLED = false;
+// Bật tính năng Check IoT (cmsiot.saigoniot.vn) theo nhu cầu (chỉ kiểm tra thủ công tối đa 20 box/lần).
+// Đổi thành false (kèm CMSIOT_CHECK_ENABLED = false trong web/app.js) nếu cần tạm tắt lại.
+var CMSIOT_FEATURE_ENABLED = true;
 var CMSIOT_DISABLED_MESSAGE = "Tính năng Check IoT (SaigonIoT CMS) đang tạm tắt để phối hợp bên CMS kiểm tra lỗi server.";
 
 var CMSIOT_API_BASE = "https://cmsiot.saigoniot.vn:444/api";
