@@ -181,9 +181,12 @@ let searchDebounceTimer = null;
 let deltaIntervalId = null;
 let visibilityListenerBound = false;
 let printHostUnloadBound = false;
+const QA_LOGS_PAGE_SIZE = 200;
 let lastProjectOptionsSig = "";
 let lastRenderedTableState = null;
 let lastPrintHostIdleSig = "";
+let qaLogsVisibleLimit = QA_LOGS_PAGE_SIZE;
+let lastQaLogsMonthKey = "";
 const deviceMetaCache = new WeakMap();
 
 function isUsingSupabaseBackend() {
@@ -1190,7 +1193,7 @@ function unlockApplication() {
     loadCmsIotConfigStatus();
   }
   if (syncIntervalId) clearInterval(syncIntervalId);
-  // Tối ưu băng thông cho Supabase Free (5GB/tháng): đồng bộ đầy đủ 5 phút/lần + delta siêu nhẹ mỗi 4 giây
+  // Tối ưu băng thông cho Supabase Free (5GB/tháng): đồng bộ đầy đủ 5 phút/lần + delta siêu nhẹ mỗi 10 giây
   const syncPeriodMs = isUsingSupabaseBackend() ? 300000 : 30000;
   syncIntervalId = setInterval(() => {
     if (typeof document !== "undefined" && document.hidden) return;
@@ -1201,7 +1204,7 @@ function unlockApplication() {
   deltaIntervalId = setInterval(() => {
     if (typeof document !== "undefined" && document.hidden) return;
     pollDeltaDeviceUpdates();
-  }, 4000);
+  }, 10000);
 
   if (!visibilityListenerBound && typeof document !== "undefined") {
     visibilityListenerBound = true;
@@ -1385,6 +1388,8 @@ function handleLogout(customMsg) {
   lastProjectOptionsSig = "";
   lastRenderedTableState = null;
   lastPrintHostIdleSig = "";
+  qaLogsVisibleLimit = QA_LOGS_PAGE_SIZE;
+  lastQaLogsMonthKey = "";
   state.qaLogs = [];
   state.qaLogsLoaded = false;
   if (state.qaLogsLoadedMonths && typeof state.qaLogsLoadedMonths.clear === "function") {
@@ -1497,6 +1502,10 @@ function initDelegatedHandlers() {
         break;
       case "delete-qa-log":
         deleteQaLogEntry(target.getAttribute("data-log-id") || "", target);
+        break;
+      case "qa-logs-more":
+        qaLogsVisibleLimit += QA_LOGS_PAGE_SIZE;
+        renderQaStatsModal();
         break;
       case "backfill-qa-project":
         backfillProjectQaDate(target.getAttribute("data-project") || "", target);
@@ -3030,8 +3039,11 @@ function setDeviceTablePage(page) {
   if (tableScroll) tableScroll.scrollTop = 0;
 }
 
+const MAX_DEVICE_PAGE_SIZE = 500;
+
 function setDevicePageSize(size) {
-  state.pageSize = parseInt(size, 10) || 0;
+  const parsed = parseInt(size, 10) || MAX_DEVICE_PAGE_SIZE;
+  state.pageSize = Math.min(MAX_DEVICE_PAGE_SIZE, Math.max(50, parsed));
   state.currentPage = 1;
   renderDeviceTable();
 }
@@ -3149,7 +3161,7 @@ function renderDeviceTable(options = {}) {
   }
 
   const totalItems = entries.length;
-  const pageSize = state.pageSize > 0 ? state.pageSize : totalItems;
+  const pageSize = state.pageSize > 0 ? Math.min(state.pageSize, MAX_DEVICE_PAGE_SIZE) : MAX_DEVICE_PAGE_SIZE;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   if (state.currentPage > totalPages) state.currentPage = totalPages;
   if (state.currentPage < 1) state.currentPage = 1;
@@ -3173,7 +3185,9 @@ function renderDeviceTable(options = {}) {
   const rowHtmls = [];
   const rowVisualKeys = [];
   const rowLastSeens = [];
+  const rowRelTimes = [];
   const REL_TITLE_SENTINEL = "__SGL_REL_TITLE__";
+  const REL_TIME_SENTINEL = "__SGL_REL_TIME__";
 
   pageEntries.forEach((entry, pageOffset) => {
     const idx = startIdx + pageOffset;
@@ -3225,7 +3239,8 @@ function renderDeviceTable(options = {}) {
           <div class="cell-stack">
             <span class="badge ${badgeClass}">${st.label}</span>
             <span class="cell-sub js-rel-time" title="`;
-    const rowTail = `">${safeRelTime}</span>
+    const rowMid = `">`;
+    const rowTail = `</span>
           </div>
         </td>
         <td>
@@ -3288,9 +3303,10 @@ function renderDeviceTable(options = {}) {
     `;
 
     rowKeys.push(meta.normMac || meta.normAd || String(idx));
-    rowHtmls.push(rowHead + lastSeenTitleEsc + rowTail);
-    rowVisualKeys.push(rowHead + REL_TITLE_SENTINEL + rowTail);
+    rowHtmls.push(rowHead + lastSeenTitleEsc + rowMid + safeRelTime + rowTail);
+    rowVisualKeys.push(rowHead + REL_TITLE_SENTINEL + rowMid + REL_TIME_SENTINEL + rowTail);
     rowLastSeens.push(d.last_seen || "");
+    rowRelTimes.push(relTime);
   });
 
   const html = rowHtmls.join("");
@@ -3304,7 +3320,7 @@ function renderDeviceTable(options = {}) {
             <option value="50" ${state.pageSize === 50 ? "selected" : ""}>50</option>
             <option value="100" ${state.pageSize === 100 ? "selected" : ""}>100</option>
             <option value="200" ${state.pageSize === 200 ? "selected" : ""}>200</option>
-            <option value="0" ${state.pageSize === 0 ? "selected" : ""}>Tất cả</option>
+            <option value="500" ${state.pageSize === 500 ? "selected" : ""}>500</option>
           </select>
         </label>
         <button type="button" class="btn btn-outline btn-sm" onclick="setDeviceTablePage(${state.currentPage - 1})" ${state.currentPage <= 1 ? "disabled" : ""}>◀ Trước</button>
@@ -3339,13 +3355,20 @@ function renderDeviceTable(options = {}) {
   if (canDiffRows) {
     for (let i = 0; i < rowKeys.length; i++) {
       if (rowVisualKeys[i] === prev.rowVisualKeys[i]) {
-        if (rowLastSeens[i] !== prev.rowLastSeens[i]) {
+        const titleChanged = rowLastSeens[i] !== prev.rowLastSeens[i];
+        const relChanged = !prev.rowRelTimes || rowRelTimes[i] !== prev.rowRelTimes[i];
+        if (titleChanged || relChanged) {
           const rowEl = tbody.children[i];
           const relEl = rowEl && typeof rowEl.querySelector === "function"
             ? rowEl.querySelector(".js-rel-time")
             : null;
-          if (relEl && typeof relEl.setAttribute === "function") {
-            relEl.setAttribute("title", rowLastSeens[i]);
+          if (relEl) {
+            if (titleChanged && typeof relEl.setAttribute === "function") {
+              relEl.setAttribute("title", rowLastSeens[i]);
+            }
+            if (relChanged) {
+              relEl.textContent = rowRelTimes[i];
+            }
           }
         }
       } else {
@@ -3371,6 +3394,7 @@ function renderDeviceTable(options = {}) {
     rowKeys,
     rowVisualKeys,
     rowLastSeens,
+    rowRelTimes,
     paginationEl,
     paginationHtml
   };
@@ -3800,7 +3824,6 @@ async function confirmAssignProject() {
         setProjectFilter(projName);
       }
       renderDeviceTable();
-      refreshAllData();
 
       // Tự động cập nhật sang Google Sheet ngoài (gỡ khỏi tab dự án cũ -> ghi sang tab dự án mới)
       if (moveSnapshots.length > 0) {
@@ -4020,9 +4043,6 @@ async function confirmSaveEditIot() {
           }
         }).catch(() => {});
       }
-
-      // Đồng bộ nền từ Cloud để đảm bảo state + lastDeltaSyncTs nhất quán tuyệt đối
-      refreshAllData();
     } else {
       showToast(`❌ Lỗi: ${(res && res.message) || "Không thể cập nhật thiết bị"}`, true);
     }
@@ -4374,9 +4394,6 @@ async function confirmAddDevice() {
         `<strong>✅ ${actionVerb} thành công Box AnyDesk <code>${escapeHtml(confirmedAd || confirmedMac)}</code></strong>${iotLabel} · Dự án: <strong>${escapeHtml(confirmedProj)}</strong> · ${macLabel}.${qaRoundBadge} <span style="opacity:0.9;">(Đang hiển thị ngay ở dòng #1 bên dưới)</span>${extWarn}`
       );
       showToast(`✔ ${actionVerb} AnyDesk ${confirmedAd || confirmedMac} (${confirmedProj}) lên Google Sheet!`);
-
-      // Đồng bộ lại nền từ Cloud để đảm bảo nhất quán tuyệt đối
-      refreshAllData();
 
       // Nếu đang dùng Supabase, tự động đẩy ngầm sang Google Sheet ngoài (nếu đã bật tự động)
       if (isUsingSupabaseBackend()) {
@@ -6353,7 +6370,7 @@ async function startBrowserPrintHost(mode = "serial", options = {}) {
     const btnUsb = document.getElementById("btnStartUsbHost");
     if (btnUsb) btnUsb.disabled = true;
     try {
-      const resp = await fetch("/api/desktop_info?refresh_usb=1");
+      const resp = await fetch(silentIfNoUsb ? "/api/desktop_info" : "/api/desktop_info?refresh_usb=1");
       const info = await resp.json();
       if (!info || info.status !== "ok" || !info.local_usb_available) {
         if (state.browserPrintHost) {
@@ -7850,6 +7867,7 @@ function openQaStatsModal() {
   if (inp && !inp.value) {
     inp.value = getCurrentVietnamMonth();
   }
+  qaLogsVisibleLimit = QA_LOGS_PAGE_SIZE;
   switchQaModalTab("summary");
   renderQaStatsModal();
   const modal = document.getElementById("modalQaStats");
@@ -7865,6 +7883,7 @@ function shiftQaStatsMonth(delta) {
   const nextY = dt.getUTCFullYear();
   const nextM = String(dt.getUTCMonth() + 1).padStart(2, "0");
   inp.value = `${nextY}-${nextM}`;
+  qaLogsVisibleLimit = QA_LOGS_PAGE_SIZE;
   renderQaStatsModal();
 }
 
@@ -7910,6 +7929,10 @@ function renderQaStatsModal() {
   const inp = document.getElementById("inpQaStatsMonth");
   const monthKey = (inp && /^\d{4}-\d{2}$/.test(inp.value)) ? inp.value : getCurrentVietnamMonth();
   if (inp && inp.value !== monthKey) inp.value = monthKey;
+  if (monthKey !== lastQaLogsMonthKey) {
+    qaLogsVisibleLimit = QA_LOGS_PAGE_SIZE;
+    lastQaLogsMonthKey = monthKey;
+  }
 
   if (isUsingSupabaseBackend() && !state.qaLogsAllLoaded && state.qaLogsLoadedMonths && state.qaLogsLoadedMonths.size > 0 && !state.qaLogsLoadedMonths.has(monthKey)) {
     ensureQaLogsMonthLoaded(monthKey);
@@ -7995,7 +8018,8 @@ function renderQaStatsModal() {
         </tr>
       `;
     } else {
-      logsTbody.innerHTML = stats.matchedLogs.map(l => {
+      const visibleLogs = stats.matchedLogs.slice(0, qaLogsVisibleLimit);
+      let logsHtml = visibleLogs.map(l => {
         const isErr = String(l.result || "").toUpperCase() === "ERROR" || isErrorProjectName(l.project);
         const resBadge = isErr
           ? `<span class="badge badge-offline">⚠️ Lỗi</span>`
@@ -8019,6 +8043,20 @@ function renderQaStatsModal() {
           </tr>
         `;
       }).join("");
+      if (stats.matchedLogs.length > visibleLogs.length) {
+        const remaining = stats.matchedLogs.length - visibleLogs.length;
+        const nextBatch = Math.min(QA_LOGS_PAGE_SIZE, remaining);
+        logsHtml += `
+          <tr>
+            <td colspan="${canQaManage ? 8 : 7}" style="text-align:center; padding:12px;">
+              <button type="button" class="btn btn-outline btn-sm" data-action="qa-logs-more">
+                Xem thêm (+${nextBatch} / còn ${remaining} lượt)
+              </button>
+            </td>
+          </tr>
+        `;
+      }
+      logsTbody.innerHTML = logsHtml;
     }
   }
 
