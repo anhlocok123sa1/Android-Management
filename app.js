@@ -144,6 +144,7 @@ let state = {
   lastDeltaSyncTs: "",
   deltaSupported: true,
   deltaBusy: false,
+  dashboardTableDirty: false,
   currentUser: null,
   usersList: [],
   auditLogs: [],
@@ -180,6 +181,10 @@ let searchDebounceTimer = null;
 let deltaIntervalId = null;
 let visibilityListenerBound = false;
 let printHostUnloadBound = false;
+let lastProjectOptionsSig = "";
+let lastRenderedTableState = null;
+let lastPrintHostIdleSig = "";
+const deviceMetaCache = new WeakMap();
 
 function isUsingSupabaseBackend() {
   const u = String(state.webhookUrl || "");
@@ -1376,6 +1381,10 @@ function handleLogout(customMsg) {
   state.iotStatusMap = {};
   state.lastDeltaSyncTs = "";
   state.localTokenSynced = false;
+  state.dashboardTableDirty = false;
+  lastProjectOptionsSig = "";
+  lastRenderedTableState = null;
+  lastPrintHostIdleSig = "";
   state.qaLogs = [];
   state.qaLogsLoaded = false;
   if (state.qaLogsLoadedMonths && typeof state.qaLogsLoadedMonths.clear === "function") {
@@ -2335,6 +2344,9 @@ function switchTab(tabId) {
     loadTasksQueue();
   } else if (tabId === "tab-users") {
     refreshUsersAndAuditTab();
+  } else if (tabId === "tab-dashboard" && state.dashboardTableDirty) {
+    state.dashboardTableDirty = false;
+    renderDeviceTable();
   }
 }
 
@@ -2473,7 +2485,16 @@ async function pollDeltaDeviceUpdates() {
 
     const newIcsAlerts = [];
     let anyChanged = false;
+    let structureChanged = false;
     let needFullRefresh = false;
+
+    const macToIdx = new Map();
+    const adToIdx = new Map();
+    for (let i = 0; i < state.devices.length; i++) {
+      const m = getDeviceMeta(state.devices[i]);
+      if (m.normMac && !macToIdx.has(m.normMac)) macToIdx.set(m.normMac, i);
+      if (m.normAd && !adToIdx.has(m.normAd)) adToIdx.set(m.normAd, i);
+    }
 
     for (const upd of updates) {
       const uMac = normalizeMacKey(upd.mac);
@@ -2483,29 +2504,43 @@ async function pollDeltaDeviceUpdates() {
       const uProj = String(upd.project || "Kho thiết bị").trim();
 
       let matchIdx = -1;
-      for (let i = 0; i < state.devices.length; i++) {
-        const d = state.devices[i];
-        const dMac = normalizeMacKey(d.mac);
-        const dAd = normalizeAnydeskKey(d.anydesk_id);
-        if ((uMac && dMac === uMac) || (uAd && dAd && dAd === uAd)) {
-          matchIdx = i;
-          break;
-        }
+      if (uMac && macToIdx.has(uMac)) {
+        matchIdx = macToIdx.get(uMac);
+      } else if (uAd && adToIdx.has(uAd)) {
+        matchIdx = adToIdx.get(uAd);
       }
 
       if (matchIdx >= 0) {
         const oldDev = state.devices[matchIdx];
         const oldIcs = String(oldDev.mac_ics || "").trim();
         const oldMac = String(oldDev.mac || "").trim();
+        const oldNormMac = normalizeMacKey(oldMac);
+        const oldNormAd = normalizeAnydeskKey(oldDev.anydesk_id);
+        const oldProj = String(oldDev.project || "Kho thiết bị").trim();
+        const oldIot = String(oldDev.iot_id || "").trim();
+        const oldQa = String(oldDev.qa_date || "").trim();
 
         // Bảo toàn trạng thái checkbox nếu box vừa nâng từ CHUA_MAC_ lên MAC thật
-        if (oldMac && uMac && normalizeMacKey(oldMac) !== uMac && state.selectedMacs.has(oldMac)) {
+        if (oldMac && uMac && oldNormMac !== uMac && state.selectedMacs.has(oldMac)) {
           state.selectedMacs.delete(oldMac);
           state.selectedMacs.add(upd.mac || uMac);
         }
 
+        if (
+          (uMac && oldNormMac !== uMac) ||
+          (uAd && oldNormAd !== uAd) ||
+          (upd.project !== undefined && uProj !== oldProj) ||
+          (upd.iot_id !== undefined && uIot !== oldIot) ||
+          (upd.qa_date !== undefined && String(upd.qa_date || "").trim() !== oldQa)
+        ) {
+          structureChanged = true;
+        }
+
         upd._rawIndex = oldDev._rawIndex !== undefined ? oldDev._rawIndex : matchIdx;
         state.devices[matchIdx] = Object.assign({}, oldDev, upd);
+        const updatedMeta = getDeviceMeta(state.devices[matchIdx]);
+        if (updatedMeta.normMac && !macToIdx.has(updatedMeta.normMac)) macToIdx.set(updatedMeta.normMac, matchIdx);
+        if (updatedMeta.normAd && !adToIdx.has(updatedMeta.normAd)) adToIdx.set(updatedMeta.normAd, matchIdx);
         anyChanged = true;
 
         if (uIcs && uIcs !== oldIcs) {
@@ -2514,18 +2549,22 @@ async function pollDeltaDeviceUpdates() {
       } else {
         // Nếu có dòng chờ CHUA_MAC_ cũ cùng IoT & Dự án (do tab khác vừa đổi AnyDesk/xóa dòng chờ),
         // đồng bộ lại toàn bộ danh sách thay vì chèn thêm dòng trùng!
-        const hasStalePlaceholderSameIot = uIot && state.devices.some(d =>
-          isPlaceholderMac(d.mac) &&
-          String(d.iot_id || "").trim() === uIot &&
-          String(d.project || "Kho thiết bị").trim() === uProj
-        );
+        const hasStalePlaceholderSameIot = uIot && state.devices.some(d => {
+          const dm = getDeviceMeta(d);
+          return dm.isPending && dm.iotRaw === uIot && dm.proj === uProj;
+        });
         if (hasStalePlaceholderSameIot) {
           needFullRefresh = true;
           continue;
         }
         upd._rawIndex = state.devices.length;
+        const newIdx = state.devices.length;
         state.devices.push(upd);
+        const newMeta = getDeviceMeta(upd);
+        if (newMeta.normMac && !macToIdx.has(newMeta.normMac)) macToIdx.set(newMeta.normMac, newIdx);
+        if (newMeta.normAd && !adToIdx.has(newMeta.normAd)) adToIdx.set(newMeta.normAd, newIdx);
         anyChanged = true;
+        structureChanged = true;
         if (uIcs) {
           newIcsAlerts.push({ ad: uAd || uMac, proj: upd.project || "", ics: uIcs });
         }
@@ -2538,9 +2577,11 @@ async function pollDeltaDeviceUpdates() {
     }
 
     if (anyChanged) {
-      state.devices = mergeDuplicateAnydeskRows(state.devices);
-      updateProjectFiltersAndPills();
-      renderDeviceTable();
+      if (structureChanged) {
+        state.devices = mergeDuplicateAnydeskRows(state.devices);
+      }
+      updateProjectFiltersAndPills({ skipQa: !structureChanged });
+      renderDeviceTable({ fromBackgroundDelta: true });
 
       const lblSync = document.getElementById("lblLastSync");
       if (lblSync) {
@@ -2562,14 +2603,70 @@ async function pollDeltaDeviceUpdates() {
   }
 }
 
-function getDiffMinutes(lastSeenStr) {
+function getDeviceMeta(d) {
+  if (!d || typeof d !== "object") {
+    return {
+      macRaw: "", adRaw: "", iotRaw: "", projRaw: "", softRaw: "", icsRaw: "", notesRaw: "", lastSeenRaw: "", qaRaw: "",
+      normMac: "", normAd: "", isPending: true, proj: "Kho thiết bị", isErrProj: false, soft: "Radio 3.6", softLower: "radio 3.6",
+      lastSeenMs: NaN, searchHay: "", qaDateFormatted: ""
+    };
+  }
+  const macRaw = d.mac || "";
+  const adRaw = d.anydesk_id || "";
+  const iotRaw = String(d.iot_id || d.iot || "").trim();
+  const projRaw = d.project || "";
+  const softRaw = d.software || "";
+  const icsRaw = d.mac_ics || "";
+  const notesRaw = d.notes || "";
+  const lastSeenRaw = d.last_seen || "";
+  const qaRaw = d.qa_date || "";
+
+  const cached = deviceMetaCache.get(d);
+  if (
+    cached &&
+    cached.macRaw === macRaw &&
+    cached.adRaw === adRaw &&
+    cached.iotRaw === iotRaw &&
+    cached.projRaw === projRaw &&
+    cached.softRaw === softRaw &&
+    cached.icsRaw === icsRaw &&
+    cached.notesRaw === notesRaw &&
+    cached.lastSeenRaw === lastSeenRaw &&
+    cached.qaRaw === qaRaw
+  ) {
+    return cached;
+  }
+
+  const normMac = normalizeMacKey(macRaw);
+  const normAd = normalizeAnydeskKey(adRaw);
+  const isPending = isPlaceholderMac(normMac);
+  const proj = String(projRaw || "Kho thiết bị").trim() || "Kho thiết bị";
+  const isErrProj = isErrorStyleProject(proj);
+  const soft = String(softRaw || "Radio 3.6").trim() || "Radio 3.6";
+  const softLower = soft.toLowerCase();
+  const lastSeenMs = (!lastSeenRaw || lastSeenRaw === "Chưa có" || lastSeenRaw === "None")
+    ? NaN
+    : Date.parse(lastSeenRaw);
+  const searchHay = `${macRaw} ${adRaw} ${iotRaw} ${proj} ${soft} ${icsRaw} ${notesRaw}`.toLowerCase();
+  const qaDateFormatted = qaRaw ? formatQaDateVi(qaRaw) : "";
+
+  const meta = {
+    macRaw, adRaw, iotRaw, projRaw, softRaw, icsRaw, notesRaw, lastSeenRaw, qaRaw,
+    normMac, normAd, isPending, proj, isErrProj, soft, softLower,
+    lastSeenMs, searchHay, qaDateFormatted
+  };
+  deviceMetaCache.set(d, meta);
+  return meta;
+}
+
+function getDiffMinutes(lastSeenStr, nowMsOpt) {
   if (!lastSeenStr || lastSeenStr === "Chưa có" || lastSeenStr === "None") {
     return 999999;
   }
   const ts = Date.parse(lastSeenStr);
   if (isNaN(ts)) return 999999;
-  const diffMs = Date.now() - ts;
-  return Math.max(0, diffMs / 60000);
+  const nowMs = nowMsOpt !== undefined ? nowMsOpt : Date.now();
+  return Math.max(0, (nowMs - ts) / 60000);
 }
 
 function isPlaceholderMac(mac) {
@@ -2672,8 +2769,11 @@ function mergeDuplicateAnydeskRows(rawDevices) {
   return uniqueList;
 }
 
-function evaluateDeviceStatus(dev) {
-  const mins = getDiffMinutes(dev.last_seen);
+function evaluateDeviceStatus(dev, nowMsOpt) {
+  const meta = getDeviceMeta(dev);
+  const mins = isNaN(meta.lastSeenMs)
+    ? 999999
+    : Math.max(0, ((nowMsOpt !== undefined ? nowMsOpt : Date.now()) - meta.lastSeenMs) / 60000);
   if (mins <= 8) {
     return { tag: "online", label: "🟢 Online", mins };
   } else if (mins <= 12) {
@@ -2836,17 +2936,19 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
   });
 }
 
-function updateProjectFiltersAndPills() {
+function updateProjectFiltersAndPills(options = {}) {
   const projCounts = {};
   let cntOnline = 0;
   let cntSlow = 0;
   let cntOffline = 0;
+  const nowMs = Date.now();
 
   state.devices.forEach(d => {
-    const p = (d.project || "Kho thiết bị").trim();
+    const meta = getDeviceMeta(d);
+    const p = meta.proj;
     projCounts[p] = (projCounts[p] || 0) + 1;
 
-    const st = evaluateDeviceStatus(d);
+    const st = evaluateDeviceStatus(d, nowMs);
     if (st.tag === "online") cntOnline++;
     else if (st.tag === "slow") cntSlow++;
     else cntOffline++;
@@ -2863,33 +2965,40 @@ function updateProjectFiltersAndPills() {
   document.getElementById("kpiSlow").textContent = cntSlow;
   document.getElementById("kpiOffline").textContent = cntOffline;
   document.getElementById("kpiProjects").textContent = projects.length;
-  updateQaMonthKpi();
+  if (!(options && options.skipQa)) {
+    updateQaMonthKpi();
+  }
 
-  // Sync hidden native select for backward compatibility
+  // Sync hidden native select for backward compatibility (skip full DOM rebuild when counts unchanged)
   const selProj = document.getElementById("selFilterProject");
   const currentVal = selProj.value || "ALL";
-  selProj.innerHTML = `<option value="ALL">Dự án: Tất cả (${state.devices.length})</option>`;
-  projects.forEach(p => {
-    const opt = document.createElement("option");
-    opt.value = p;
-    opt.textContent = `${p} (${projCounts[p]})`;
-    selProj.appendChild(opt);
-  });
+  const projSig = projects.map(p => `${p}\0${projCounts[p]}`).join("\n") + `\0TOTAL:${state.devices.length}`;
+  const needRebuildOptions = projSig !== lastProjectOptionsSig || !selProj.options || selProj.options.length <= 1;
+  if (needRebuildOptions) {
+    selProj.innerHTML = `<option value="ALL">Dự án: Tất cả (${state.devices.length})</option>`;
+    projects.forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p;
+      opt.textContent = `${p} (${projCounts[p]})`;
+      selProj.appendChild(opt);
+    });
+
+    // Update Datalist in Modals
+    const dl = document.getElementById("dlExistingProjects");
+    if (dl) {
+      dl.innerHTML = "";
+      projects.forEach(p => {
+        const opt = document.createElement("option");
+        opt.value = p;
+        dl.appendChild(opt);
+      });
+    }
+    lastProjectOptionsSig = projSig;
+  }
   if (projects.includes(currentVal)) {
     selProj.value = currentVal;
   } else {
     selProj.value = "ALL";
-  }
-
-  // Update Datalist in Modals
-  const dl = document.getElementById("dlExistingProjects");
-  if (dl) {
-    dl.innerHTML = "";
-    projects.forEach(p => {
-      const opt = document.createElement("option");
-      opt.value = p;
-      dl.appendChild(opt);
-    });
   }
 
   // Update Searchable Project Combobox (v2.1)
@@ -2906,7 +3015,7 @@ function onSearchInput() {
   searchDebounceTimer = setTimeout(() => {
     state.currentPage = 1;
     renderDeviceTable();
-  }, 180);
+  }, 120);
 }
 
 function onFilterControlChange() {
@@ -2931,13 +3040,13 @@ function setProjectFilter(projName) {
   const sel = document.getElementById("selFilterProject");
   sel.value = projName;
   state.currentPage = 1;
-  updateProjectFiltersAndPills();
+  updateProjectFiltersAndPills({ skipQa: true });
   renderDeviceTable();
 }
 
 function onProjectSelectChange() {
   state.currentPage = 1;
-  updateProjectFiltersAndPills();
+  updateProjectFiltersAndPills({ skipQa: true });
   renderDeviceTable();
 }
 
@@ -2947,82 +3056,75 @@ function setStatusFilter(statusTag) {
   renderDeviceTable();
 }
 
-function renderDeviceTable() {
+function renderDeviceTable(options = {}) {
+  if (options && options.fromBackgroundDelta === true) {
+    const tabDash = document.getElementById("tab-dashboard");
+    if (tabDash && tabDash.classList && typeof tabDash.classList.contains === "function" && !tabDash.classList.contains("active")) {
+      state.dashboardTableDirty = true;
+      return;
+    }
+  }
+
   const q = (document.getElementById("txtSearch").value || "").trim().toLowerCase();
-  const fProj = document.getElementById("selFilterProject").value;
+  const selProjEl = document.getElementById("selFilterProject");
+  const fProj = selProjEl ? selProjEl.value : "ALL";
   const fSoft = document.getElementById("selFilterSoftware").value;
+  const fSoftLower = fSoft !== "ALL" ? fSoft.toLowerCase() : "";
   const fStat = document.getElementById("selFilterStatus").value;
 
   const tbody = document.getElementById("deviceTableBody");
+  const nowMs = Date.now();
+  const statusRankMap = { online: 0, slow: 1, offline: 2 };
+  const entries = [];
 
-  const filtered = state.devices.filter(d => {
-    const proj = (d.project || "Kho thiết bị").trim();
-    const soft = (d.software || "Radio 3.6").trim();
-    const st = evaluateDeviceStatus(d);
+  for (let i = 0; i < state.devices.length; i++) {
+    const d = state.devices[i];
+    const meta = getDeviceMeta(d);
+    if (fProj !== "ALL" && meta.proj !== fProj) continue;
+    if (fSoft !== "ALL" && !meta.softLower.includes(fSoftLower)) continue;
+    const st = evaluateDeviceStatus(d, nowMs);
+    if (fStat !== "ALL" && st.tag !== fStat) continue;
+    if (q && !meta.searchHay.includes(q)) continue;
 
-    if (fProj !== "ALL" && proj !== fProj) return false;
-    if (fSoft !== "ALL" && !soft.toLowerCase().includes(fSoft.toLowerCase())) return false;
-    if (fStat !== "ALL" && st.tag !== fStat) return false;
+    entries.push({
+      d,
+      meta,
+      st,
+      stRank: statusRankMap[st.tag] !== undefined ? statusRankMap[st.tag] : 2,
+      sessRank: getDeviceRecentRank(d, state.sessionRecentOrder, meta.normMac, meta.normAd),
+      savedRank: getDeviceRecentRank(d, state.persistedRecentOrder, meta.normMac, meta.normAd),
+      rawIdx: d._rawIndex ?? 0
+    });
+  }
 
-    if (q) {
-      const hay = `${d.mac} ${d.anydesk_id} ${d.iot_id || ""} ${proj} ${soft} ${d.mac_ics || ""} ${d.notes || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  // Sắp xếp: Box vừa thêm mới / chuyển từ Kho thiết bị luôn ở TRÊN ĐẦU TABLE theo đúng thứ tự vừa thao tác
-  const curProj = document.getElementById("selFilterProject") ? document.getElementById("selFilterProject").value : "ALL";
-  filtered.sort((a, b) => {
-    const aMac = normalizeMacKey(a.mac);
-    const bMac = normalizeMacKey(b.mac);
-    const aAd = normalizeAnydeskKey(a.anydesk_id);
-    const bAd = normalizeAnydeskKey(b.anydesk_id);
-
+  // Sắp xếp: chỉ dùng các trường số/boolean đã tính sẵn trong entries — không parse lại ngày giờ hay regex trong sort
+  const curProj = fProj;
+  entries.sort((a, b) => {
     // 1. Ưu tiên số 1: Box vừa được thêm mới / đổi dự án / sửa trong phiên này
-    //    Luôn xếp MỚI NHẤT lên trên cùng (bất kể đã có MAC từ Kho thiết bị hay CHUA_MAC_)
-    const aSessRank = getDeviceRecentRank(a, state.sessionRecentOrder, aMac, aAd);
-    const bSessRank = getDeviceRecentRank(b, state.sessionRecentOrder, bMac, bAd);
-    if (aSessRank !== bSessRank) {
-      return bSessRank - aSessRank;
-    }
+    if (a.sessRank !== b.sessRank) return b.sessRank - a.sessRank;
 
     // 2. Ưu tiên số 2: Box đang chờ (placeholder MAC: CHUA_MAC_...) luôn xếp trên các box cũ
-    const aPending = isPlaceholderMac(aMac);
-    const bPending = isPlaceholderMac(bMac);
-    if (aPending && !bPending) return -1;
-    if (!aPending && bPending) return 1;
+    if (a.meta.isPending !== b.meta.isPending) return a.meta.isPending ? -1 : 1;
 
-    // Thứ tự đã thêm gần đây được lưu qua các lần tải lại trang (localStorage)
-    const aSavedRank = getDeviceRecentRank(a, state.persistedRecentOrder, aMac, aAd);
-    const bSavedRank = getDeviceRecentRank(b, state.persistedRecentOrder, bMac, bAd);
-
-    // Thứ tự thêm vào hệ thống (box mới thêm có _rawIndex cao hơn -> xếp trên)
-    const orderDiff = (b._rawIndex ?? 0) - (a._rawIndex ?? 0);
-
-    if (aPending && bPending) {
-      if (aSavedRank !== bSavedRank) return bSavedRank - aSavedRank;
+    const orderDiff = b.rawIdx - a.rawIdx;
+    if (a.meta.isPending && b.meta.isPending) {
+      if (a.savedRank !== b.savedRank) return b.savedRank - a.savedRank;
       return orderDiff;
     }
 
     // 3. Nếu đang xem một Dự Án cụ thể: xếp box mới thêm/chuyển vào dự án lên đầu table (kể cả sau khi F5)
     if (curProj !== "ALL") {
-      if (aSavedRank !== bSavedRank) return bSavedRank - aSavedRank;
+      if (a.savedRank !== b.savedRank) return b.savedRank - a.savedRank;
       return orderDiff;
     }
 
     // 4. Nếu xem "TẤT CẢ" dự án: Ưu tiên Online -> Chậm -> Offline. Trong cùng nhóm, box mới nhất lên đầu
-    const stA = evaluateDeviceStatus(a);
-    const stB = evaluateDeviceStatus(b);
-    if (stA.tag !== stB.tag) {
-      const rank = { online: 0, slow: 1, offline: 2 };
-      return rank[stA.tag] - rank[stB.tag];
-    }
-
-    if (aSavedRank !== bSavedRank) return bSavedRank - aSavedRank;
+    if (a.stRank !== b.stRank) return a.stRank - b.stRank;
+    if (a.savedRank !== b.savedRank) return b.savedRank - a.savedRank;
     return orderDiff;
   });
 
+  const filtered = entries.map(e => e.d);
   state.filteredDevices = filtered;
   updateSelectedCounter();
 
@@ -3042,17 +3144,18 @@ function renderDeviceTable() {
       </tr>
     `;
     if (paginationEl) paginationEl.innerHTML = "";
+    lastRenderedTableState = null;
     return;
   }
 
-  const totalItems = filtered.length;
+  const totalItems = entries.length;
   const pageSize = state.pageSize > 0 ? state.pageSize : totalItems;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   if (state.currentPage > totalPages) state.currentPage = totalPages;
   if (state.currentPage < 1) state.currentPage = 1;
   const startIdx = (state.currentPage - 1) * pageSize;
   const endIdx = Math.min(totalItems, startIdx + pageSize);
-  const pageItems = filtered.slice(startIdx, endIdx);
+  const pageEntries = entries.slice(startIdx, endIdx);
 
   const icCheckIot = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="20" r="1.4" fill="currentColor"/></svg>`;
   const icEdit = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" stroke="currentColor" stroke-width="1.8"/></svg>`;
@@ -3066,18 +3169,23 @@ function renderDeviceTable() {
   const canAnydesk = hasPermission("devices.anydesk");
   const canPrint = hasPermission("devices.print");
 
-  let html = "";
-  pageItems.forEach((d, pageOffset) => {
+  const rowKeys = [];
+  const rowHtmls = [];
+  const rowVisualKeys = [];
+  const rowLastSeens = [];
+  const REL_TITLE_SENTINEL = "__SGL_REL_TITLE__";
+
+  pageEntries.forEach((entry, pageOffset) => {
     const idx = startIdx + pageOffset;
-    const mac = d.mac || "";
-    const adId = d.anydesk_id || "";
+    const { d, meta, st, sessRank } = entry;
+    const mac = meta.macRaw;
+    const adId = meta.adRaw;
     const iotId = d.iot_id || d.iot || "-";
-    const proj = d.project || "Kho thiết bị";
-    const soft = d.software || "Radio 3.6";
-    const ics = d.mac_ics || "-";
+    const proj = meta.proj;
+    const soft = meta.soft;
+    const ics = meta.icsRaw || "-";
     const storage = d.storage_mb ? `${d.storage_mb} MB` : "—";
     const task = d.task_id || "idle";
-    const st = evaluateDeviceStatus(d);
     const relTime = formatRelativeTime(d.last_seen, st.mins);
     const isChecked = state.selectedMacs.has(mac);
 
@@ -3091,11 +3199,13 @@ function renderDeviceTable() {
     const safeProj = escapeHtml(proj);
     const safeSoft = escapeHtml(soft);
     const safeIcs = escapeHtml(ics);
-    const isPendingMac = isPlaceholderMac(mac);
-    const isErrProj = isErrorStyleProject(proj);
-    const noteText = String(d.notes || "").trim();
+    const isPendingMac = meta.isPending;
+    const isErrProj = meta.isErrProj;
+    const noteText = String(meta.notesRaw || "").trim();
     const safeNote = escapeHtml(noteText);
-    const isRecent = getDeviceRecentRank(d, state.sessionRecentOrder, normalizeMacKey(mac), normalizeAnydeskKey(adId)) > 0;
+    const isRecent = sessRank > 0;
+    const lastSeenTitleEsc = escapeHtml(d.last_seen || "");
+    const safeRelTime = escapeHtml(relTime);
 
     const rowActionBtns = [
       canAnydesk ? `<button type="button" class="btn btn-primary btn-sm" data-action="connect-anydesk" data-ad="${safeAd}" title="Mở AnyDesk &amp; tự nạp mật khẩu">${icMonitor}<span>AnyDesk</span></button>` : "",
@@ -3103,7 +3213,7 @@ function renderDeviceTable() {
       canPrint ? `<button type="button" class="btn btn-success btn-sm" data-action="print-label" data-ad="${safeAd}" data-iot="${safeIot}" title="In tem dán vỏ Box (AiYin D11S)">${icPrint}<span>In Tem</span></button>` : ""
     ].filter(Boolean).join("");
 
-    html += `
+    const rowHead = `
       <tr class="${isChecked ? 'selected-row' : ''} ${isRecent ? 'newly-added-row' : ''}">
         <td>
           <span class="td-chk-wrap">
@@ -3114,7 +3224,8 @@ function renderDeviceTable() {
         <td>
           <div class="cell-stack">
             <span class="badge ${badgeClass}">${st.label}</span>
-            <span class="cell-sub" title="${escapeHtml(d.last_seen || '')}">${escapeHtml(relTime)}</span>
+            <span class="cell-sub js-rel-time" title="`;
+    const rowTail = `">${safeRelTime}</span>
           </div>
         </td>
         <td>
@@ -3150,7 +3261,7 @@ function renderDeviceTable() {
                 : `<span class="device-note-chip${isErrProj ? ' is-error-note' : ''}" title="Ghi chú: ${safeNote}">${isErrProj ? "⚠️" : "📝"} ${safeNote}</span>`)
               : ""
             }
-            ${d.qa_date ? `<span class="qa-date-chip mono cell-trunc" title="Ngày QA: ${escapeHtml(d.qa_date)}">QA: ${escapeHtml(formatQaDateVi(d.qa_date))}</span>` : (noteText ? "" : `<span class="cell-sub">—</span>`)}
+            ${d.qa_date ? `<span class="qa-date-chip mono cell-trunc" title="Ngày QA: ${escapeHtml(d.qa_date)}">QA: ${escapeHtml(meta.qaDateFormatted)}</span>` : (noteText ? "" : `<span class="cell-sub">—</span>`)}
           </div>
         </td>
         <td>
@@ -3175,12 +3286,15 @@ function renderDeviceTable() {
         </td>
       </tr>
     `;
+
+    rowKeys.push(meta.normMac || meta.normAd || String(idx));
+    rowHtmls.push(rowHead + lastSeenTitleEsc + rowTail);
+    rowVisualKeys.push(rowHead + REL_TITLE_SENTINEL + rowTail);
+    rowLastSeens.push(d.last_seen || "");
   });
 
-  tbody.innerHTML = html;
-
-  if (paginationEl) {
-    paginationEl.innerHTML = `
+  const html = rowHtmls.join("");
+  const paginationHtml = `
       <div>
         Hiển thị <strong>${startIdx + 1}–${endIdx}</strong> / <strong>${totalItems.toLocaleString("vi-VN")}</strong> thiết bị
       </div>
@@ -3198,7 +3312,68 @@ function renderDeviceTable() {
         <button type="button" class="btn btn-outline btn-sm" onclick="setDeviceTablePage(${state.currentPage + 1})" ${state.currentPage >= totalPages ? "disabled" : ""}>Sau ▶</button>
       </div>
     `;
+
+  const canPatchRealDom = Boolean(
+    tbody &&
+    tbody.children &&
+    typeof tbody.replaceChild === "function" &&
+    typeof document.createElement === "function"
+  );
+
+  if (!canPatchRealDom) {
+    tbody.innerHTML = html;
+    if (paginationEl) paginationEl.innerHTML = paginationHtml;
+    lastRenderedTableState = null;
+    return;
   }
+
+  const prev = lastRenderedTableState;
+  const canDiffRows = Boolean(
+    prev &&
+    prev.tbody === tbody &&
+    prev.rowKeys.length === rowKeys.length &&
+    tbody.children.length === rowKeys.length &&
+    rowKeys.every((k, i) => k === prev.rowKeys[i])
+  );
+
+  if (canDiffRows) {
+    for (let i = 0; i < rowKeys.length; i++) {
+      if (rowVisualKeys[i] === prev.rowVisualKeys[i]) {
+        if (rowLastSeens[i] !== prev.rowLastSeens[i]) {
+          const rowEl = tbody.children[i];
+          const relEl = rowEl && typeof rowEl.querySelector === "function"
+            ? rowEl.querySelector(".js-rel-time")
+            : null;
+          if (relEl && typeof relEl.setAttribute === "function") {
+            relEl.setAttribute("title", rowLastSeens[i]);
+          }
+        }
+      } else {
+        const tmp = document.createElement("tbody");
+        tmp.innerHTML = rowHtmls[i];
+        const nextRow = tmp.firstElementChild || (tmp.children && tmp.children[0]) || null;
+        if (nextRow) {
+          tbody.replaceChild(nextRow, tbody.children[i]);
+        }
+      }
+    }
+  } else {
+    tbody.innerHTML = html;
+  }
+
+  if (paginationEl && (!prev || prev.paginationEl !== paginationEl || prev.paginationHtml !== paginationHtml)) {
+    paginationEl.innerHTML = paginationHtml;
+  }
+
+  lastRenderedTableState = {
+    tbody,
+    html,
+    rowKeys,
+    rowVisualKeys,
+    rowLastSeens,
+    paginationEl,
+    paginationHtml
+  };
 }
 
 // ============================================================================
@@ -5577,7 +5752,7 @@ async function autoSyncLocalTunnel(retryAttempt = 0) {
           }).catch(() => {});
         }
         showToast(`⚡ Đã tự động cập nhật Cloudflare Tunnel mới: ${localTunnel}`);
-      } else if (!localTunnel && retryAttempt < 3) {
+      } else if (!localTunnel && retryAttempt < 3 && !(info.desktop_mode && !info.compat_server_running)) {
         // Cloudflare Tunnel có thể đang khởi động hoặc chờ hồi rate-limit 429 -> kiểm tra lại sau 20s
         setTimeout(() => autoSyncLocalTunnel(retryAttempt + 1), 20000);
       }
@@ -5742,6 +5917,22 @@ function renderBrowserPrintHostUI() {
   if (stateBadge) {
     stateBadge.textContent = hs.active ? "Đang bật (LIVE)" : "Đang tắt";
     stateBadge.className = hs.active ? "badge badge-online" : "badge badge-offline";
+  }
+
+  const secHeading = document.getElementById("secBrowserHostHeading");
+  const secDesc = document.getElementById("lblBrowserHostDesc");
+  const isLocalUsbActive = !!(hs.active && hs.transport === "local");
+  if (secHeading) {
+    secHeading.textContent = isLocalUsbActive
+      ? "Host Máy In Cáp USB Qua Cloud (Không Cần .bat)"
+      : "Host Trực Tiếp Trên Trình Duyệt (Không Cần .bat)";
+  }
+  if (secDesc) {
+    if (isLocalUsbActive) {
+      secDesc.textContent = "Máy tính này đang dùng cáp USB trực tiếp (Spooler Windows) để nhận lệnh in từ mọi máy khác qua Supabase Cloud — không cần chạy .bat hay Cloudflare Tunnel.";
+    } else {
+      secDesc.innerHTML = 'Chọn máy in <strong>AiYin D11S</strong> đang kết nối Bluetooth với máy này (cổng <code>COM</code> hoặc <code>BLE</code>) để nhận lệnh in từ mọi máy khác qua Supabase Cloud.';
+    }
   }
 
   const panelInactive = document.getElementById("panelBrowserHostInactive");
@@ -6070,8 +6261,15 @@ async function pollBrowserPrintHostTick() {
         if (modalEl && modalEl.classList && modalEl.classList.contains("open")) {
           refreshCloudPrintHostStatus(true);
         }
+        lastPrintHostIdleSig = "";
       } else {
-        renderBrowserPrintHostUI();
+        const modalEl = document.getElementById("modalPrinterHost");
+        const modalOpen = Boolean(modalEl && modalEl.classList && modalEl.classList.contains("open"));
+        const hostsSig = `${hs.active}|${hs.printedCount}|${(hs.onlineHosts || []).map(h => `${h.host_id || h.host_name}:${h.transport}`).join(",")}`;
+        if (modalOpen || hostsSig !== lastPrintHostIdleSig) {
+          renderBrowserPrintHostUI();
+          lastPrintHostIdleSig = hostsSig;
+        }
       }
     } else if (hbRes && hbRes.code === "FORBIDDEN") {
       await stopBrowserPrintHost(true, hbRes.message || "Tài khoản không còn quyền Host máy in.");
@@ -6294,6 +6492,7 @@ async function stopBrowserPrintHost(silent = false, reason = "") {
   hs.hostId = "";
   hs.transport = "";
   hs.printerLabel = "";
+  lastPrintHostIdleSig = "";
   if (typeof window !== "undefined" && window.sglDesktop && typeof window.sglDesktop.setPrintHostActive === "function") {
     window.sglDesktop.setPrintHostActive(false);
   }
