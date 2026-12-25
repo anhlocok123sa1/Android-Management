@@ -890,6 +890,7 @@ async function testWebAppDesktopUsbHostMode() {
   const toasts = [];
   const store = new Map();
   const rpcCalls = [];
+  const desktopInfoUrls = [];
   let jobClaimedOnce = false;
   let printHostActiveFlag = null;
 
@@ -979,6 +980,7 @@ async function testWebAppDesktopUsbHostMode() {
     fetch: async (url, init) => {
       const u = String(url);
       if (u.startsWith("/api/desktop_info")) {
+        desktopInfoUrls.push(u);
         return {
           ok: true,
           status: 200,
@@ -1043,6 +1045,7 @@ async function testWebAppDesktopUsbHostMode() {
 
   const started = await sandbox.startBrowserPrintHost("local");
   assert.equal(started, true);
+  assert.ok(desktopInfoUrls.includes("/api/desktop_info?refresh_usb=1"), "Manual USB host start should refresh USB state");
   assert.equal(sandbox.state.browserPrintHost.transport, "local");
   assert.equal(printHostActiveFlag, true);
 
@@ -1057,12 +1060,14 @@ async function testWebAppDesktopUsbHostMode() {
   const completeCall = rpcCalls.find((c) => c.action === "complete_print_job");
   assert.ok(completeCall && completeCall.payload.job_id === "JOB_USB_1" && completeCall.payload.success === true, "Must complete job on Supabase");
 
-  // maybeAutoStartDesktopUsbCloudHost: auto-starts when USB available & pref enabled
+  // maybeAutoStartDesktopUsbCloudHost: auto-starts when USB available & pref enabled (uses cached /api/desktop_info)
   toasts.length = 0;
+  desktopInfoUrls.length = 0;
   usbAvailable = true;
   store.delete("sgl_auto_start_usb_host");
   const autoOk = await sandbox.maybeAutoStartDesktopUsbCloudHost();
   assert.equal(autoOk, true);
+  assert.deepEqual(desktopInfoUrls, ["/api/desktop_info"], "Auto-start USB host must use cached /api/desktop_info without refresh_usb=1");
   assert.equal(sandbox.state.browserPrintHost.active, true);
   assert.equal(sandbox.state.browserPrintHost.transport, "local");
   await sandbox.stopBrowserPrintHost(true);
@@ -1128,14 +1133,23 @@ async function testPerformanceOptimizations() {
   const appCode = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
   const replaceCalls = [];
   const titleUpdates = [];
+  const relTextUpdates = [];
   const makeMockRow = (html) => {
     const row = {
       _html: html,
       querySelector: (sel) => {
         if (sel === ".js-rel-time") {
+          let _text = "";
           return {
             setAttribute: (k, v) => {
               if (k === "title") titleUpdates.push(v);
+            },
+            set textContent(v) {
+              _text = String(v);
+              relTextUpdates.push(_text);
+            },
+            get textContent() {
+              return _text;
             },
           };
         }
@@ -1173,6 +1187,7 @@ async function testPerformanceOptimizations() {
   };
 
   const mockTbody = makeMockTbody();
+  const mockQaLogsTbody = makeMockTbody();
   const mockPagination = { _inner: "", set innerHTML(v) { this._inner = String(v || ""); }, get innerHTML() { return this._inner; } };
   const mockEls = {
     txtSearch: { value: "" },
@@ -1181,6 +1196,8 @@ async function testPerformanceOptimizations() {
     selFilterStatus: { value: "ALL" },
     deviceTableBody: mockTbody,
     deviceTablePagination: mockPagination,
+    qaLogsTableBody: mockQaLogsTbody,
+    inpQaStatsMonth: { value: "2026-12" },
     lblSelectedCount: { textContent: "" },
     modalPrinterHost: { classList: { contains: () => false } },
     "tab-dashboard": { classList: { contains: () => true } },
@@ -1304,6 +1321,49 @@ async function testPerformanceOptimizations() {
   sandbox.state.devices[499] = Object.assign({}, sandbox.state.devices[499], { notes: "Lỗi loa" });
   sandbox.renderDeviceTable();
   assert.equal(replaceCalls.length, 1, "Changing 1 row note must replace exactly 1 <tr>");
+
+  // Relative time text changes ("2 phút trước" -> "Vừa xong") -> 0 additional replaceChild, updated in place
+  const justNowTs = new Date(Date.now()).toISOString();
+  sandbox.state.devices[499] = Object.assign({}, sandbox.state.devices[499], { last_seen: justNowTs });
+  sandbox.renderDeviceTable();
+  assert.equal(replaceCalls.length, 1, "Relative time change must patch textContent in place without replacing <tr>");
+  assert.ok(relTextUpdates.includes("Vừa xong"), "Relative time change must update .js-rel-time textContent");
+
+  // Device table page size caps at 500 even when setDevicePageSize(0) is called
+  for (let i = 500; i < 550; i++) {
+    sandbox.state.devices.push({
+      mac: `AA0000${String(i).padStart(6, "0")}`,
+      anydesk_id: String(100000000 + i),
+      iot_id: String(20000 + i),
+      project: `Xa ${i % 10}`,
+      software: "Radio 3.6",
+      last_seen: baseTs,
+      notes: "",
+      _rawIndex: i,
+    });
+  }
+  sandbox.setDevicePageSize(0);
+  assert.equal(sandbox.state.pageSize, 500, "setDevicePageSize(0) must clamp to 500");
+  assert.equal(mockTbody.children.length, 500, "Device table must cap rendered rows at 500");
+
+  // QA logs table initially renders 200 rows + 1 "Xem thêm" row
+  sandbox.state.qaLogsLoaded = true;
+  sandbox.state.qaLogs = Array.from({ length: 250 }, (_, i) => ({
+    log_id: `L_${i}`,
+    qa_date: "2026-12-20",
+    qa_month: "2026-12",
+    timestamp: "2026-12-20T10:00:00Z",
+    anydesk_id: String(100000000 + i),
+    mac: `AA0000${String(i).padStart(6, "0")}`,
+    iot_id: String(20000 + i),
+    project: "Xa 1",
+    result: "PASS",
+    qa_round: 1,
+    performed_by: "admin",
+  }));
+  sandbox.renderQaStatsModal();
+  assert.equal(mockQaLogsTbody.children.length, 201, "QA logs modal must render 200 rows + 1 'Xem thêm' row initially");
+  assert.ok(mockQaLogsTbody.innerHTML.includes('data-action="qa-logs-more"'), "QA logs modal must render 'Xem thêm' button");
 
   // 3. pollBrowserPrintHostTick: repeated idle ticks skip renderBrowserPrintHostUI() when modal closed
   sandbox.renderBrowserPrintHostUI = () => {
