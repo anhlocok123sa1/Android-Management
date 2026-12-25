@@ -22,7 +22,7 @@ const { findAnydeskExecutable, openAnydeskSession } = require("./anydesk");
 const { createCompatServer } = require("./compat-server");
 const { createLocalBridge } = require("./local-bridge");
 const { createTunnelManager } = require("./tunnel");
-const { detectLocalUsbPrinter, handleDesktopPrintLabel, probeLegacyPythonServer } = require("./usb-printer");
+const { detectLocalUsbPrinterAsync, handleDesktopPrintLabel, probeLegacyPythonServer } = require("./usb-printer");
 
 const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
 const APP_TITLE = "SGL Smart Broadcast Cloud";
@@ -342,8 +342,8 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function showAboutDialog() {
-  const usb = detectLocalUsbPrinter();
+async function showAboutDialog() {
+  const usb = await detectLocalUsbPrinterAsync();
   const hasAnydesk = Boolean(findAnydeskExecutable());
   dialog.showMessageBox(mainWindow || undefined, {
     type: "info",
@@ -584,8 +584,8 @@ function wireSecurityAndContextMenu(win) {
 }
 
 function registerIpcHandlers() {
-  ipcMain.handle("sgl:get-info", () => {
-    const usb = detectLocalUsbPrinter();
+  ipcMain.handle("sgl:get-info", async () => {
+    const usb = await detectLocalUsbPrinterAsync();
     return {
       desktop: true,
       version: app.getVersion(),
@@ -703,9 +703,10 @@ async function createWindowAndStart() {
     port: 8080,
     tokenStore: tokenStoreInstance,
     anydeskRunner,
+    usbDetector: detectLocalUsbPrinterAsync,
     printerHandler: (data) =>
       handleDesktopPrintLabel(data, {
-        usbDetector: detectLocalUsbPrinter,
+        usbDetector: detectLocalUsbPrinterAsync,
         legacyProbe: async () => null, // Không gọi đệ quy lại chính cổng 8080
       }),
     renderRaster: renderLabelRasterInWindow,
@@ -740,14 +741,15 @@ async function createWindowAndStart() {
     preferredPort: IS_SMOKE_TEST ? 0 : 18480,
     appVersion: app.getVersion(),
     tokenStore: tokenStoreInstance,
+    usbDetector: detectLocalUsbPrinterAsync,
     anydeskRunner,
     compatController,
     printerHandler: (data) =>
       handleDesktopPrintLabel(data, {
-        usbDetector: detectLocalUsbPrinter,
+        usbDetector: detectLocalUsbPrinterAsync,
         legacyProbe: () => (compatServer && compatServer.getState().running
           ? Promise.resolve(null)
-          : probeLegacyPythonServer(8080, 600)),
+          : probeLegacyPythonServer(8080, 250)),
       }),
   });
 

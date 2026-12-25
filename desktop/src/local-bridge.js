@@ -7,11 +7,13 @@ const { URL } = require("node:url");
 
 const { findAnydeskExecutable, openAnydeskSession } = require("./anydesk");
 const {
-  detectLocalUsbPrinter,
+  detectLocalUsbPrinterAsync,
   forwardPostToLegacyServer,
   handleDesktopPrintLabel,
   probeLegacyPythonServer,
 } = require("./usb-printer");
+
+const LEGACY_PROBE_CACHE_TTL_MS = 15000;
 
 const MAX_BODY_BYTES = 65536;
 const PROXY_HEADERS = [
@@ -218,8 +220,19 @@ function createLocalBridge(options = {}) {
   const preferredPort = options.preferredPort === undefined ? 18480 : Number(options.preferredPort);
   const appVersion = String(options.appVersion || "1.0.0");
   const tokenStore = options.tokenStore || createMemoryTokenStore();
-  const usbDetector = options.usbDetector || detectLocalUsbPrinter;
-  const legacyProbe = options.legacyProbe || probeLegacyPythonServer;
+  const usbDetector = options.usbDetector || detectLocalUsbPrinterAsync;
+  const hasCustomLegacyProbe = typeof options.legacyProbe === "function";
+  let _legacyProbeCache = { value: null, expiresAt: 0 };
+  const legacyProbe = hasCustomLegacyProbe
+    ? options.legacyProbe
+    : async (port = 8080, timeoutMs = 250) => {
+      if (_legacyProbeCache.expiresAt > Date.now()) {
+        return _legacyProbeCache.value;
+      }
+      const res = await probeLegacyPythonServer(port, Math.min(timeoutMs, 250));
+      _legacyProbeCache = { value: res, expiresAt: Date.now() + LEGACY_PROBE_CACHE_TTL_MS };
+      return res;
+    };
   const legacyForward = options.legacyForward || forwardPostToLegacyServer;
   const anydeskFinder = options.anydeskFinder || findAnydeskExecutable;
   const anydeskRunner = options.anydeskRunner || ((adId, pw) => openAnydeskSession(adId, pw));
@@ -248,7 +261,7 @@ function createLocalBridge(options = {}) {
 
     if (req.method === "GET" && pathname === "/api/desktop_info") {
       const refreshUsb = parsedUrl && parsedUrl.searchParams && parsedUrl.searchParams.get("refresh_usb") === "1";
-      const usb = usbDetector(refreshUsb ? { forceRefresh: true } : {});
+      const usb = await Promise.resolve(usbDetector(refreshUsb ? { forceRefresh: true } : {}));
       const hasAnydesk = Boolean(anydeskFinder());
       sendJson(res, {
         status: "ok",
@@ -274,7 +287,7 @@ function createLocalBridge(options = {}) {
         ? compatController.getState()
         : null;
       if (compatState && compatState.running) {
-        const usb = usbDetector();
+        const usb = await Promise.resolve(usbDetector());
         sendJson(res, {
           status: "ok",
           desktop_mode: true,
@@ -303,7 +316,7 @@ function createLocalBridge(options = {}) {
         });
         return;
       }
-      const usb = usbDetector();
+      const usb = await Promise.resolve(usbDetector());
       sendJson(res, {
         status: "ok",
         desktop_mode: true,
@@ -373,7 +386,7 @@ function createLocalBridge(options = {}) {
         message = err && err.message ? err.message : String(err);
       }
 
-      const usb = usbDetector(forceUsb ? { forceRefresh: true } : {});
+      const usb = await Promise.resolve(usbDetector(forceUsb ? { forceRefresh: true } : {}));
       sendJson(res, {
         status: ok ? "ok" : "error",
         code,

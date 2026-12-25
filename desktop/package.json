@@ -1,6 +1,6 @@
 {
   "name": "sgl-smart-broadcast-desktop",
-  "version": "1.0.4",
+  "version": "1.0.6",
   "description": "SGL Smart Broadcast Cloud — Ứng dụng quản trị thiết bị truyền thanh đa nền tảng",
   "main": "src/main.js",
   "author": "SGL Smart Broadcast",

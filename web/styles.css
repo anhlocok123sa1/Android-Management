@@ -30,11 +30,11 @@
   --text-primary-light: #0f172a;
   --text-primary-dark: #f1f5f9;
   --text-secondary-light: #475569;
-  --text-secondary-dark: #94a3b8;
+  --text-secondary-dark: #aab8cc;
   --text-muted-light: #64748b;
-  --text-muted-dark: #64748b;
+  --text-muted-dark: #8798b0;
   --placeholder-color-light: #94a3b8;
-  --placeholder-color-dark: #64748b;
+  --placeholder-color-dark: #7b8da6;
 
   --accent-green-light: #059669;
   --accent-green-dark: #10b981;
@@ -78,10 +78,10 @@
   --table-head-bg-dark: #0e1520;
   --table-row-hover-light: #f8fafc;
   --table-row-hover-dark: #131c28;
-  --table-row-selected-light: rgba(5, 150, 105, 0.06);
-  --table-row-selected-dark: rgba(16, 185, 129, 0.08);
-  --table-row-new-light: rgba(5, 150, 105, 0.11);
-  --table-row-new-dark: rgba(16, 185, 129, 0.16);
+  --table-row-selected-light: rgba(2, 132, 199, 0.08);
+  --table-row-selected-dark: rgba(6, 182, 212, 0.11);
+  --table-row-new-light: rgba(5, 150, 105, 0.09);
+  --table-row-new-dark: rgba(16, 185, 129, 0.13);
 
   --hero-grad-1-light: #ecfdf5;
   --hero-grad-2-light: #f0f9ff;
@@ -492,8 +492,8 @@ code {
 .login-hero-center {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  max-width: 540px;
+  gap: 16px;
+  max-width: 490px;
 }
 
 .login-live-pill {
@@ -511,16 +511,17 @@ code {
 }
 
 .login-hero-heading {
-  font-size: clamp(28px, 3vw, 38px);
+  font-size: clamp(24px, 2.55vw, 32px);
   font-weight: 800;
-  line-height: 1.2;
+  line-height: 1.22;
   letter-spacing: -0.025em;
   color: var(--text-primary);
+  text-wrap: balance;
 }
 
 .login-hero-desc {
-  font-size: 14.5px;
-  line-height: 1.62;
+  font-size: 13.5px;
+  line-height: 1.56;
   color: var(--text-secondary);
 }
 
@@ -1121,15 +1122,26 @@ body.sidebar-collapsed .sidebar-user {
   flex-shrink: 0;
 }
 
+.user-meta {
+  min-width: 0;
+  overflow: hidden;
+}
+
 .user-name {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .user-role {
   font-size: 10.5px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .icon-btn {
@@ -1183,6 +1195,11 @@ body.sidebar-collapsed .sidebar-user {
   gap: 16px;
 }
 
+.workspace-header > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
 .workspace-title {
   font-size: 17px;
   font-weight: 700;
@@ -1195,13 +1212,17 @@ body.sidebar-collapsed .sidebar-user {
   font-size: 11.5px;
   color: var(--text-secondary);
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .workspace-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .workspace-body {
@@ -1237,7 +1258,10 @@ body.sidebar-collapsed .sidebar-user {
   padding: 14px 15px;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 7px;
+  min-width: 0;
+  overflow: hidden;
   cursor: pointer;
   transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
   box-shadow: var(--shadow-card);
@@ -1256,13 +1280,20 @@ body.sidebar-collapsed .sidebar-user {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
 }
 
 .kpi-label {
+  flex: 1 1 auto;
   font-size: 11.5px;
   font-weight: 500;
   color: var(--text-secondary);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kpi-icon {
@@ -1290,7 +1321,11 @@ body.sidebar-collapsed .sidebar-user {
 }
 
 .kpi-sub {
-  font-size: 11px;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1531,18 +1566,22 @@ table.device-table-v2 {
   inline-size: 100%;
 }
 
-table.device-table-v2 col.col-chk      { width: 4.5%; }
-table.device-table-v2 col.col-status   { width: 9.5%; }
-table.device-table-v2 col.col-device   { width: 17%; }
-table.device-table-v2 col.col-iot      { width: 11.5%; }
-table.device-table-v2 col.col-project  { width: 16.5%; }
+table.device-table-v2 col.col-chk      { width: 4%; }
+table.device-table-v2 col.col-status   { width: 9%; }
+table.device-table-v2 col.col-device   { width: 15%; }
+table.device-table-v2 col.col-iot      { width: 14%; }
+table.device-table-v2 col.col-project  { width: 14.5%; }
 table.device-table-v2 col.col-software { width: 11.5%; }
-table.device-table-v2 col.col-system   { width: 10%; }
-table.device-table-v2 col.col-actions  { width: 19.5%; }
+table.device-table-v2 col.col-system   { width: 10.5%; }
+table.device-table-v2 col.col-actions  { width: 21.5%; }
+
+table.device-table-v2 th {
+  letter-spacing: 0.35px;
+}
 
 table.device-table-v2 th,
 table.device-table-v2 td {
-  padding: 9px 10px;
+  padding: 9px 8px;
   overflow: hidden;
 }
 
@@ -1563,7 +1602,7 @@ table.device-table-v2 td {
 }
 
 .cell-sub {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1625,10 +1664,10 @@ table.device-table-v2 td {
 .iot-status-trigger,
 .iot-status-loading {
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.35;
-  padding: 2px 8px;
-  gap: 5px;
+  padding: 2px 7px;
+  gap: 4px;
   max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1782,12 +1821,12 @@ tbody:has(.iot-status-trigger:is(:interest-source, .interest-source)) .iot-statu
 .row-actions-group {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: nowrap;
 }
 
 .row-actions-group .btn-sm {
-  padding: 5px 8px;
+  padding: 5px 7px;
   font-size: 11.5px;
   gap: 4px;
 }
@@ -1814,8 +1853,8 @@ tbody:has(.iot-status-trigger:is(:interest-source, .interest-source)) .iot-statu
   text-overflow: ellipsis;
 }
 
-/* On expanded sidebar at standard laptops (1025px–1480px), compact Dự án button to icon so all 3 actions fit with 0 overflow */
-@media (min-width: 1025px) and (max-width: 1480px) {
+/* On expanded sidebar at standard laptops (961px–1480px), compact Dự án button to icon so all 3 actions fit with 0 overflow */
+@media (min-width: 961px) and (max-width: 1480px) {
   body:not(.sidebar-collapsed) .row-actions-group .act-proj-label {
     display: none;
   }
@@ -2191,6 +2230,18 @@ table.data-table tbody tr.newly-added-row {
   animation: fadeIn 0.35s ease;
 }
 
+table.data-table tbody tr.selected-row td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent-cyan);
+}
+
+table.data-table tbody tr.newly-added-row td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent-green);
+}
+
+table.data-table tbody tr.selected-row.newly-added-row td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent-cyan), inset 6px 0 0 var(--accent-green);
+}
+
 table.data-table input[type="checkbox"] {
   width: 15px;
   height: 15px;
@@ -2246,6 +2297,12 @@ table.data-table input[type="checkbox"] {
   background: var(--accent-red-dim);
   border-color: color-mix(in srgb, var(--accent-red) 32%, transparent);
   color: var(--accent-red-text);
+}
+
+.badge-busy {
+  background: var(--accent-cyan-dim);
+  border-color: color-mix(in srgb, var(--accent-cyan) 34%, transparent);
+  color: var(--accent-cyan-text);
 }
 
 .badge-iot-offline {
@@ -2317,14 +2374,14 @@ button.device-note-chip:hover {
 }
 
 .device-note-chip.is-error-note {
-  border-color: color-mix(in srgb, #f43f5e 45%, transparent);
-  background: color-mix(in srgb, #f43f5e 14%, transparent);
-  color: #fb7185;
+  border-color: color-mix(in srgb, var(--accent-red) 42%, transparent);
+  background: var(--accent-red-dim);
+  color: var(--accent-red-text);
   font-weight: 600;
 }
 
 button.device-note-chip.is-error-note:hover {
-  border-color: #f43f5e;
+  border-color: var(--accent-red);
 }
 
 .note-quick-tags {
@@ -2387,6 +2444,10 @@ button.device-note-chip.is-error-note:hover {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.scan-lookup-banner[hidden] {
+  display: none;
 }
 
 .scan-lookup-banner.is-error-box {
@@ -2498,13 +2559,28 @@ button.device-note-chip.is-error-note:hover {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .settings-col {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.settings-col > .panel-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-col .panel-actions-row {
+  margin-top: auto;
+  padding-top: 14px;
+}
+
+.settings-full-row {
+  margin-top: 18px;
 }
 
 .panel-card {
@@ -2818,7 +2894,7 @@ button.device-note-chip.is-error-note:hover {
 
 .field-hint {
   display: block;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   margin-top: 5px;
   line-height: 1.45;
@@ -2892,11 +2968,18 @@ button.device-note-chip.is-error-note:hover {
 }
 
 .modal-header {
+  position: sticky;
+  top: -24px;
+  z-index: 5;
+  background: var(--bg-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin: -24px -24px 18px -24px;
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 18px 18px 0 0;
 }
 
 .modal-header-left {
@@ -3253,13 +3336,127 @@ button.device-note-chip.is-error-note:hover {
 /* ==========================================================================
    RESPONSIVE BREAKPOINTS
    ========================================================================== */
-@media (max-width: 1280px) {
+@media (min-width: 961px) and (max-width: 1280px) {
   .kpi-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .kpi-card {
+    padding: 9px 10px;
+    gap: 4px;
+  }
+  .kpi-label {
+    font-size: 10.5px;
+  }
+  .kpi-icon {
+    width: 22px;
+    height: 22px;
+  }
+  .kpi-value {
+    font-size: 19px;
+  }
+  .kpi-sub {
+    font-size: 10px;
   }
 }
 
-@media (max-width: 1024px) {
+@media (min-width: 961px) and (max-width: 1180px) {
+  :root {
+    --sidebar-width: 68px;
+  }
+  .sidebar {
+    padding: 14px 10px;
+    align-items: center;
+  }
+  .sidebar-top,
+  .sidebar-bottom,
+  .sidebar-section {
+    align-items: center;
+    width: 100%;
+  }
+  .sidebar-brand-row {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sidebar-collapse-btn,
+  .brand-text,
+  .sidebar-section-label,
+  .nav-label,
+  .nav-count,
+  .nav-host-pill,
+  .sync-card-badge,
+  .sync-card-time,
+  .sync-card-sub,
+  .user-meta {
+    display: none;
+  }
+  .nav-tab,
+  .sidebar-link {
+    width: 42px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+  .sync-card {
+    width: 40px;
+    height: 36px;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+  }
+  .sidebar-user {
+    flex-direction: column;
+    padding: 6px;
+    gap: 8px;
+    background: transparent;
+    border-color: transparent;
+  }
+  .workspace-header {
+    padding: 10px 16px;
+  }
+  .workspace-body {
+    padding: 12px 16px 20px;
+  }
+  .toolbar-card {
+    padding: 10px 12px;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .table-scroll {
+    max-block-size: calc(100vh - 255px);
+  }
+  table.device-table-v2 {
+    min-inline-size: 0;
+  }
+  table.device-table-v2 th,
+  table.device-table-v2 td {
+    padding: 8px 6px;
+  }
+  table.device-table-v2 th {
+    font-size: 10px;
+    letter-spacing: 0.2px;
+  }
+  .row-actions-group {
+    gap: 3px;
+  }
+  .row-actions-group .btn-sm {
+    padding: 4px 6px;
+    font-size: 11px;
+    gap: 3px;
+  }
+  .row-actions-group .act-proj-label {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .workspace-actions {
+    flex-wrap: wrap;
+  }
   .login-split {
     grid-template-columns: 1fr;
   }

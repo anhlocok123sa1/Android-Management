@@ -1086,6 +1086,244 @@ async function testWebAppDesktopUsbHostMode() {
   console.log("✅ web/app.js Desktop USB Host mode, 5s poll & auto-start tests passed");
 }
 
+async function testPerformanceOptimizations() {
+  // 1. detectLocalUsbPrinterAsync: non-blocking execFile, TTL cache & in-flight deduplication
+  const cpMod = require("node:child_process");
+  const origExecFile = cpMod.execFile;
+  let execCalls = 0;
+  let pendingCallbacks = [];
+  cpMod.execFile = (_cmd, _args, _opts, cb) => {
+    execCalls += 1;
+    pendingCallbacks.push(() => cb(null, "PRINTER_EXISTS\r\n", ""));
+  };
+  try {
+    const p1 = usbPrinter.detectLocalUsbPrinterAsync({
+      platform: "win32",
+      env: {},
+      printerName: "AiYin_Perf_Dedup",
+    });
+    const p2 = usbPrinter.detectLocalUsbPrinterAsync({
+      platform: "win32",
+      env: {},
+      printerName: "AiYin_Perf_Dedup",
+    });
+    assert.equal(execCalls, 1, "Concurrent detectLocalUsbPrinterAsync calls must deduplicate into 1 execFile call");
+    while (pendingCallbacks.length > 0) pendingCallbacks.shift()();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.available, true);
+    assert.equal(r2.available, true);
+
+    const r3 = await usbPrinter.detectLocalUsbPrinterAsync({
+      platform: "win32",
+      env: {},
+      printerName: "AiYin_Perf_Dedup",
+    });
+    assert.equal(r3.available, true);
+    assert.equal(execCalls, 1, "Cached detectLocalUsbPrinterAsync call must not respawn execFile within TTL");
+  } finally {
+    cpMod.execFile = origExecFile;
+  }
+
+  // 2. web/app.js renderDeviceTable: 500 devices + surgical row patching
+  const appCode = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
+  const replaceCalls = [];
+  const titleUpdates = [];
+  const makeMockRow = (html) => {
+    const row = {
+      _html: html,
+      querySelector: (sel) => {
+        if (sel === ".js-rel-time") {
+          return {
+            setAttribute: (k, v) => {
+              if (k === "title") titleUpdates.push(v);
+            },
+          };
+        }
+        return null;
+      },
+    };
+    return row;
+  };
+  const makeMockTbody = () => {
+    const el = {
+      _inner: "",
+      children: [],
+      replaceChild(newNode, oldNode) {
+        replaceCalls.push({ newNode, oldNode });
+        const idx = el.children.indexOf(oldNode);
+        if (idx >= 0) el.children[idx] = newNode;
+      },
+    };
+    Object.defineProperty(el, "innerHTML", {
+      get() {
+        return el._inner;
+      },
+      set(val) {
+        el._inner = String(val || "");
+        const matches = el._inner.match(/<tr[\s\S]*?<\/tr>/g) || [];
+        el.children = matches.map((m) => makeMockRow(m));
+      },
+    });
+    Object.defineProperty(el, "firstElementChild", {
+      get() {
+        return el.children[0] || null;
+      },
+    });
+    return el;
+  };
+
+  const mockTbody = makeMockTbody();
+  const mockPagination = { _inner: "", set innerHTML(v) { this._inner = String(v || ""); }, get innerHTML() { return this._inner; } };
+  const mockEls = {
+    txtSearch: { value: "" },
+    selFilterProject: { value: "ALL", options: [{ value: "ALL" }], innerHTML: "", appendChild() {} },
+    selFilterSoftware: { value: "ALL" },
+    selFilterStatus: { value: "ALL" },
+    deviceTableBody: mockTbody,
+    deviceTablePagination: mockPagination,
+    lblSelectedCount: { textContent: "" },
+    modalPrinterHost: { classList: { contains: () => false } },
+    "tab-dashboard": { classList: { contains: () => true } },
+  };
+  const store = new Map();
+  let renderUiCalls = 0;
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    AbortController: class { constructor() { this.signal = {}; } abort() {} },
+    URL,
+    URLSearchParams,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    Set,
+    Map,
+    Array,
+    Object,
+    Number,
+    String,
+    Boolean,
+    RegExp,
+    Error,
+    parseInt,
+    parseFloat,
+    isFinite,
+    isNaN,
+    encodeURIComponent,
+    decodeURIComponent,
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    sessionStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    navigator: { userAgent: "Electron Windows", clipboard: { writeText: async () => {} } },
+    document: {
+      hidden: false,
+      body: { classList: { toggle() {} } },
+      documentElement: { style: {}, dataset: {} },
+      getElementById: (id) => mockEls[id] || null,
+      createElement: (tag) => (tag === "tbody" ? makeMockTbody() : { value: "", textContent: "", setAttribute() {}, appendChild() {} }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    window: {
+      location: { hostname: "127.0.0.1", origin: "http://127.0.0.1:18480", search: "", href: "" },
+      sglDesktop: { isDesktop: true, setPrintHostActive() {} },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      addEventListener() {},
+    },
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        status: "ok",
+        online_hosts: [{ host_id: "h1", host_name: "USB PC", transport: "local" }],
+        job: null,
+      }),
+    }),
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(appCode, sandbox);
+  sandbox.state = vm.runInContext("state", sandbox);
+  sandbox.state.currentUser = {
+    id: 1,
+    username: "admin",
+    role: "super_admin",
+    permissions: sandbox.computeEffectivePermissions("super_admin", [], []),
+  };
+  sandbox.saveStoredAuthSession(
+    {
+      mode: "supabase_rbac",
+      token: "sgl_sess_perf",
+      user: sandbox.state.currentUser,
+      expiresAt: Date.now() + 60000,
+    },
+    true
+  );
+
+  const nowMs = Date.now();
+  const baseTs = new Date(nowMs - 2 * 60 * 1000 - 30 * 1000).toISOString();
+  const baseTsPlus5s = new Date(nowMs - 2 * 60 * 1000 - 25 * 1000).toISOString();
+  sandbox.state.devices = Array.from({ length: 500 }, (_, i) => ({
+    mac: `AA0000${String(i).padStart(6, "0")}`,
+    anydesk_id: String(100000000 + i),
+    iot_id: String(20000 + i),
+    project: `Xa ${i % 10}`,
+    software: "Radio 3.6",
+    last_seen: baseTs,
+    notes: "",
+    _rawIndex: i,
+  }));
+  sandbox.state.pageSize = 100;
+  sandbox.renderDeviceTable();
+  assert.equal(mockTbody.children.length, 100, "Page 1 must render 100 rows out of 500 devices");
+  assert.equal(replaceCalls.length, 0);
+
+  // Only last_seen seconds change (relative time stays "2 phút trước") -> 0 replaceChild, 1 title update
+  const targetDev = sandbox.state.devices[499];
+  sandbox.state.devices[499] = Object.assign({}, targetDev, { last_seen: baseTsPlus5s });
+  sandbox.renderDeviceTable();
+  assert.equal(replaceCalls.length, 0, "Seconds-only last_seen tick must not replace <tr>");
+  assert.equal(titleUpdates.length, 1, "Seconds-only last_seen tick must update .js-rel-time title in place");
+  assert.equal(titleUpdates[0], baseTsPlus5s);
+
+  // One row note changes -> exactly 1 replaceChild
+  sandbox.state.devices[499] = Object.assign({}, sandbox.state.devices[499], { notes: "Lỗi loa" });
+  sandbox.renderDeviceTable();
+  assert.equal(replaceCalls.length, 1, "Changing 1 row note must replace exactly 1 <tr>");
+
+  // 3. pollBrowserPrintHostTick: repeated idle ticks skip renderBrowserPrintHostUI() when modal closed
+  sandbox.renderBrowserPrintHostUI = () => {
+    renderUiCalls += 1;
+  };
+  sandbox.state.browserPrintHost.active = true;
+  sandbox.state.browserPrintHost.hostId = "h1";
+  sandbox.state.browserPrintHost.hostName = "USB PC";
+  sandbox.state.browserPrintHost.transport = "local";
+  sandbox.state.browserPrintHost.busy = false;
+  sandbox.state.browserPrintHost.worker = {}; // prevent setTimeout scheduling
+  await sandbox.pollBrowserPrintHostTick();
+  await sandbox.pollBrowserPrintHostTick();
+  await sandbox.pollBrowserPrintHostTick();
+  assert.equal(renderUiCalls, 1, "Idle print host ticks with unchanged onlineHosts & closed modal must only render UI once");
+  sandbox.state.browserPrintHost.active = false;
+
+  console.log("✅ Performance optimization tests (async USB dedup/cache, 500-device surgical patch, idle print-host skip) passed");
+}
+
 testAnydeskModule();
 await testUsbPrinterModule();
 await testLocalBridgeModule();
@@ -1094,4 +1332,5 @@ await testTunnelManagerModule();
 await testCompatServerModule();
 await testWebAppDesktopCompatibility();
 await testWebAppDesktopUsbHostMode();
+await testPerformanceOptimizations();
 testGeneratedIcons();

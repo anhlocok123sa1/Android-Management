@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261223h" />
+  <link rel="stylesheet" href="styles.css?v=20261223k" />
 </head>
 <body>
 
@@ -732,7 +732,7 @@
                     </span>
                   </th>
                   <th>Trạng Thái</th>
-                  <th>AnyDesk &amp; Địa Chỉ MAC</th>
+                  <th>AnyDesk &amp; MAC</th>
                   <th>Mã IoT</th>
                   <th>Dự Án &amp; Ngày QA</th>
                   <th>Phần Mềm &amp; ICS</th>
@@ -1032,35 +1032,6 @@
                 <button type="button" class="btn btn-amber" onclick="syncSheetsOnCloud()">Đồng Bộ Tách Sheet Ngay</button>
               </div>
             </div>
-
-            <!-- SAIGONIOT CMS CARD -->
-            <div class="panel-card">
-              <div class="panel-header">
-                <div class="panel-title">Kết nối SaigonIoT CMS (cmsiot.saigoniot.vn)</div>
-                <span id="lblCmsIotStatus" class="badge badge-slow">Chưa cấu hình</span>
-              </div>
-              <div id="cmsIotPausedNotice" class="info-strip" style="margin-bottom:10px; color:var(--accent-amber);" hidden>
-                <span>⏸️ Tính năng Check IoT (cmsiot.saigoniot.vn) đang <strong>tạm tắt</strong> để phối hợp bên dev CMS kiểm tra lỗi tràn bộ nhớ server. Toàn bộ yêu cầu gọi sang CMS đã bị chặn.</span>
-              </div>
-              <p class="panel-desc">
-                Tài khoản được lưu an toàn trong <strong>Script Properties</strong>. Hệ thống <strong>KHÔNG tự động quét hàng loạt</strong> — chỉ kiểm tra khi bạn chủ động bấm nút Check IoT (từng dòng hoặc tối đa 20 box/lần).
-              </p>
-
-              <div class="form-grid-2">
-                <div class="form-row">
-                  <label for="txtCmsIotUser">Tài khoản SaigonIoT CMS</label>
-                  <input type="text" id="txtCmsIotUser" class="input-control mono" placeholder="Nhập tài khoản CMS IoT" autocomplete="off" />
-                </div>
-                <div class="form-row">
-                  <label for="txtCmsIotPass">Mật khẩu SaigonIoT CMS</label>
-                  <input type="password" id="txtCmsIotPass" class="input-control mono" placeholder="Nhập mật khẩu CMS IoT" autocomplete="new-password" />
-                </div>
-              </div>
-
-              <div class="panel-actions-row">
-                <button type="button" class="btn btn-cyan" id="btnSaveCmsIot" onclick="saveCmsIotConfig()">Lưu &amp; Kiểm Tra Kết Nối IoT</button>
-              </div>
-            </div>
           </div>
 
           <!-- Right column: External Google Sheet Auto-Sync -->
@@ -1139,6 +1110,37 @@
                   Lưu &amp; Kiểm Tra Quyền Truy Cập Sheet
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-full-row">
+          <!-- SAIGONIOT CMS CARD -->
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">Kết nối SaigonIoT CMS (cmsiot.saigoniot.vn)</div>
+              <span id="lblCmsIotStatus" class="badge badge-slow">Chưa cấu hình</span>
+            </div>
+            <div id="cmsIotPausedNotice" class="info-strip" style="margin-bottom:10px; color:var(--accent-amber);" hidden>
+              <span>⏸️ Tính năng Check IoT (cmsiot.saigoniot.vn) đang <strong>tạm tắt</strong> để phối hợp bên dev CMS kiểm tra lỗi tràn bộ nhớ server. Toàn bộ yêu cầu gọi sang CMS đã bị chặn.</span>
+            </div>
+            <p class="panel-desc">
+              Tài khoản được lưu an toàn trong <strong>Script Properties</strong>. Hệ thống <strong>KHÔNG tự động quét hàng loạt</strong> — chỉ kiểm tra khi bạn chủ động bấm nút Check IoT (từng dòng hoặc tối đa 20 box/lần).
+            </p>
+
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label for="txtCmsIotUser">Tài khoản SaigonIoT CMS</label>
+                <input type="text" id="txtCmsIotUser" class="input-control mono" placeholder="Nhập tài khoản CMS IoT" autocomplete="off" />
+              </div>
+              <div class="form-row">
+                <label for="txtCmsIotPass">Mật khẩu SaigonIoT CMS</label>
+                <input type="password" id="txtCmsIotPass" class="input-control mono" placeholder="Nhập mật khẩu CMS IoT" autocomplete="new-password" />
+              </div>
+            </div>
+
+            <div class="panel-actions-row">
+              <button type="button" class="btn btn-cyan" id="btnSaveCmsIot" onclick="saveCmsIotConfig()">Lưu &amp; Kiểm Tra Kết Nối IoT</button>
             </div>
           </div>
         </div>
@@ -2049,7 +2051,7 @@
           <h3 id="secBrowserHostHeading" class="printer-host-section-title">Host Trực Tiếp Trên Trình Duyệt (Không Cần .bat)</h3>
           <span id="badgeBrowserHostState" class="badge badge-offline">Đang tắt</span>
         </div>
-        <p class="printer-host-desc">
+        <p id="lblBrowserHostDesc" class="printer-host-desc">
           Chọn máy in <strong>AiYin D11S</strong> đang kết nối Bluetooth với máy này (cổng <code>COM</code> hoặc <code>BLE</code>) để nhận lệnh in từ mọi máy khác qua Supabase Cloud.
         </p>
 
@@ -2207,6 +2209,6 @@
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="d11_printer.js?v=20261216c"></script>
-  <script src="app.js?v=20261223i"></script>
+  <script src="app.js?v=20261223k"></script>
 </body>
 </html>

@@ -36,12 +36,20 @@ function findViaPathLookup(cmd, arg, spawnSync) {
   return null;
 }
 
+const ANYDESK_CACHE_TTL_MS = 60000;
+let _anydeskExeCache = { value: null, expiresAt: 0 };
+
 function findAnydeskExecutable(options = {}) {
   const platform = options.platform || process.platform;
   const env = options.env || process.env;
   const existsSync = options.existsSync || fs.existsSync;
   const spawnSync = options.spawnSync || cp.spawnSync;
   const home = env.HOME || env.USERPROFILE || os.homedir();
+  const useCache = !options.forceRefresh && !options.platform && !options.env && !options.existsSync && !options.spawnSync;
+
+  if (useCache && _anydeskExeCache.expiresAt > Date.now()) {
+    return _anydeskExeCache.value;
+  }
 
   let candidates = [];
   if (platform === "win32") {
@@ -66,18 +74,30 @@ function findAnydeskExecutable(options = {}) {
     ];
   }
 
+  let found = null;
   for (const candidate of candidates) {
     try {
-      if (existsSync(candidate)) return candidate;
+      if (existsSync(candidate)) {
+        found = candidate;
+        break;
+      }
     } catch (_) {
       // Tiếp tục kiểm tra đường dẫn khác
     }
   }
 
-  if (platform === "win32") {
-    return findViaPathLookup("where", "AnyDesk.exe", spawnSync);
+  if (!found) {
+    if (platform === "win32") {
+      found = findViaPathLookup("where", "AnyDesk.exe", spawnSync);
+    } else {
+      found = findViaPathLookup("which", "anydesk", spawnSync);
+    }
   }
-  return findViaPathLookup("which", "anydesk", spawnSync);
+
+  if (useCache) {
+    _anydeskExeCache = { value: found, expiresAt: Date.now() + ANYDESK_CACHE_TTL_MS };
+  }
+  return found;
 }
 
 function loadFallbackAnydeskPassword(baseDirs = []) {

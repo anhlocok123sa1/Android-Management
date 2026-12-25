@@ -10,9 +10,10 @@ const path = require("node:path");
 const DEFAULT_PRINTER_NAME = "AiYin_D11";
 const PRINTER_NAME_RE = /^[A-Za-z0-9_ .-]{1,64}$/;
 const MAX_RAW_BYTES = 65536;
-const DETECT_CACHE_TTL_MS = 5000;
+const DETECT_CACHE_TTL_MS = 30000;
 
 const _detectCache = new Map();
+const _detectInFlight = new Map();
 
 const PS_DETECT_PRINTER_SCRIPT = [
   "$name = $env:SGL_PRINTER_NAME",
@@ -179,6 +180,99 @@ function detectLocalUsbPrinter(options = {}) {
     });
   }
   return result;
+}
+
+function detectLocalUsbPrinterAsync(options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const printerName = String(options.printerName || env.SGL_PRINTER_NAME || DEFAULT_PRINTER_NAME).trim();
+  const isMockedExec = Boolean(options.execFile);
+  const execFileFn = options.execFile || cp.execFile;
+
+  if (env.SGL_MOCK_PRINT === "1") {
+    return Promise.resolve({ available: true, mode: "mock", printerName });
+  }
+
+  if (!isValidPrinterName(printerName)) {
+    return Promise.resolve({ available: false, mode: "none", printerName });
+  }
+
+  const cacheKey = `${platform}:${printerName}`;
+  if (!options.forceRefresh && !isMockedExec) {
+    const cached = _detectCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return Promise.resolve(cached.value);
+    }
+    const inflight = _detectInFlight.get(cacheKey);
+    if (inflight) return inflight;
+  }
+
+  const promise = new Promise((resolve) => {
+    const done = (result) => {
+      if (!isMockedExec) {
+        _detectCache.set(cacheKey, {
+          expiresAt: Date.now() + DETECT_CACHE_TTL_MS,
+          value: result,
+        });
+      }
+      resolve(result);
+    };
+
+    try {
+      if (platform === "win32") {
+        execFileFn(
+          "powershell",
+          ["-NoProfile", "-NonInteractive", "-Command", PS_DETECT_PRINTER_SCRIPT],
+          {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 5000,
+            env: { ...env, SGL_PRINTER_NAME: printerName },
+          },
+          (err, stdout) => {
+            if (err) {
+              done({ available: false, mode: "none", printerName });
+              return;
+            }
+            const trimmed = String(stdout || "").trim();
+            if (trimmed.includes("PRINTER_EXISTS") || trimmed.includes("USBPRINT_PRESENT")) {
+              done({ available: true, mode: "win32_spooler", printerName });
+            } else {
+              done({ available: false, mode: "none", printerName });
+            }
+          }
+        );
+      } else {
+        execFileFn(
+          "lpstat",
+          ["-p", printerName],
+          {
+            encoding: "utf8",
+            timeout: 4000,
+            env,
+          },
+          (err) => {
+            if (err) {
+              done({ available: false, mode: "none", printerName });
+            } else {
+              done({ available: true, mode: "cups", printerName });
+            }
+          }
+        );
+      }
+    } catch (_) {
+      done({ available: false, mode: "none", printerName });
+    }
+  }).finally(() => {
+    if (!isMockedExec && _detectInFlight.get(cacheKey) === promise) {
+      _detectInFlight.delete(cacheKey);
+    }
+  });
+
+  if (!isMockedExec) {
+    _detectInFlight.set(cacheKey, promise);
+  }
+  return promise;
 }
 
 function sendRawBytesToUsbPrinter(rawBytes, options = {}) {
@@ -397,12 +491,12 @@ async function handleDesktopPrintLabel(data, options = {}) {
     };
   }
 
-  const detectFn = options.usbDetector || detectLocalUsbPrinter;
+  const detectFn = options.usbDetector || detectLocalUsbPrinterAsync;
   const sendFn = options.sendRaw || sendRawBytesToUsbPrinter;
   const legacyProbeFn = options.legacyProbe || probeLegacyPythonServer;
   const legacyForwardFn = options.legacyForward || forwardPostToLegacyServer;
 
-  const detected = detectFn({ ...options, env });
+  const detected = await Promise.resolve(detectFn({ ...options, env }));
   const rasterB64 = String((data && data.raster_base64) || "").trim();
 
   if (detected && detected.available && rasterB64) {
@@ -454,6 +548,7 @@ module.exports = {
   DEFAULT_PRINTER_NAME,
   isValidPrinterName,
   detectLocalUsbPrinter,
+  detectLocalUsbPrinterAsync,
   sendRawBytesToUsbPrinter,
   probeLegacyPythonServer,
   forwardPostToLegacyServer,
