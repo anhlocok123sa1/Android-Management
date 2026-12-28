@@ -10,7 +10,7 @@ from .config import (
     DEFAULT_ANYDESK_PASS, open_anydesk_session
 )
 from .ui_onboarder import OnboarderDialog
-from .printer_engine import print_box_label
+from .printer_engine import print_anydesk_barcode_label, print_box_label
 
 class Stage2Frame(tk.Frame):
     def __init__(self, parent, webhook_client=None):
@@ -218,7 +218,7 @@ class Stage2Frame(tk.Frame):
                         "description": "Chuyển sang VNPT ICS (Gỡ 3.6, cài ICS, tự động lấy MAC ICS lên Sheet)",
                         "steps_json": json.dumps([
                             {"action": "uninstall_pkg", "params": {"package": "vn.phitn.app.radiostation"}},
-                            {"action": "install_apk", "params": {"file": "ics-android-box (2.0.0).apk"}},
+                            {"action": "install_apk", "params": {"file": "ics-android-box-202.apk"}},
                             {"action": "start_app", "params": {"package": "com.app.ics_content_management", "fallback_package": "vnpt.smartcomm.radio", "activity": "vnpt.smartcomm.radio.activity.SplashActivity"}},
                             {"action": "extract_ics_mac", "params": {"package": "com.app.ics_content_management", "fallback_package": "vnpt.smartcomm.radio"}},
                             {"action": "report_field", "params": {"field": "software", "value": "VNPT ICS"}}
@@ -447,7 +447,7 @@ class Stage2Frame(tk.Frame):
             if not iot_id or iot_id == "-" or iot_id.lower() == "none":
                 val = simpledialog.askstring(
                     "Nhập Mã IoT",
-                    f"Box AnyDesk: {ad_id}\nĐịa chỉ MAC: {mac}\n\nNhập Mã IoT để in lên tem (VD: 11250):",
+                    f"Box AnyDesk: {ad_id}\nĐịa chỉ MAC: {mac}\n\nNhập Mã IoT để in lên tem (VD: 11250), hoặc để trống để in mẫu chỉ AnyDesk + Mã vạch:",
                     initialvalue="",
                     parent=self
                 )
@@ -455,17 +455,21 @@ class Stage2Frame(tk.Frame):
                     # Bỏ qua box này
                     continue
                 iot_id = val.strip()
-                dev["iot_id"] = iot_id
-                # Đồng bộ lên Google Sheet nếu có webhook
-                if self.webhook:
-                    def _sync(m=mac, ad=ad_id, p=dev.get("project", ""), s=dev.get("software", ""), mi=dev.get("mac_ics", ""), iot=iot_id):
-                        try:
-                            self.webhook.register_device(m, ad, p, s, mi, iot_id=iot)
-                        except Exception:
-                            pass
-                    threading.Thread(target=_sync, daemon=True).start()
+                if iot_id:
+                    dev["iot_id"] = iot_id
+                    # Đồng bộ lên Google Sheet nếu có webhook
+                    if self.webhook:
+                        def _sync(m=mac, ad=ad_id, p=dev.get("project", ""), s=dev.get("software", ""), mi=dev.get("mac_ics", ""), iot=iot_id):
+                            try:
+                                self.webhook.register_device(m, ad, p, s, mi, iot_id=iot)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_sync, daemon=True).start()
 
-            ok, msg = print_box_label(anydesk_id=ad_id, iot_id=iot_id)
+            if iot_id and iot_id != "-" and iot_id.lower() != "none":
+                ok, msg = print_box_label(anydesk_id=ad_id, iot_id=iot_id)
+            else:
+                ok, msg = print_anydesk_barcode_label(anydesk_id=ad_id)
             if not ok:
                 messagebox.showerror("Lỗi in tem", f"Lỗi khi in tem cho AnyDesk {ad_id}:\n{msg}")
                 return

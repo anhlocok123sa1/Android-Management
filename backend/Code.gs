@@ -1478,8 +1478,19 @@ function requireActionAuth(action, params) {
     if (action === "save_template" && isPrinterConfigTemplatePayload(params)) {
       reqPerm = "devices.print_host";
     }
-    if (reqPerm) {
-      var perms = Array.isArray(actor.permissions) ? actor.permissions : [];
+    var perms = Array.isArray(actor.permissions) ? actor.permissions : [];
+    var isAutoExtSync = action === "sync_device_to_external_sheet"
+      && params
+      && (params.auto === true || String(params.auto || "").toLowerCase() === "true");
+    if (isAutoExtSync) {
+      if (perms.indexOf("devices.import") === -1 && perms.indexOf("devices.edit") === -1) {
+        return {
+          status: "error",
+          code: "FORBIDDEN",
+          message: "Bạn không có quyền thực hiện chức năng này (devices.edit / devices.import)."
+        };
+      }
+    } else if (reqPerm) {
       if (perms.indexOf(reqPerm) === -1) {
         return {
           status: "error",
@@ -5808,6 +5819,22 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
     };
   }
 
+  var hasWritableVal = (cAd > 0 && !!cleanAd)
+    || (cMac > 0 && !!realMac)
+    || (cIot > 0 && !!cleanIot)
+    || (cIcs > 0 && !!cleanIcs)
+    || (allowClearIot && cIot > 0 && !!(cleanOldAd || cleanAd || realMac || cleanOldIot));
+  if (!hasWritableVal) {
+    if (removedInfo.removed) SpreadsheetApp.flush();
+    return {
+      synced: false,
+      removed_from_old: removedInfo.removed,
+      old_sheet_name: removedInfo.sheet_name,
+      removed_rows: removedInfo.rows,
+      reason: "no_writable_fields"
+    };
+  }
+
   if (!targetSs) targetSs = SpreadsheetApp.openById(cfg.spreadsheet_id);
   var tabName = fixedTabName;
   if (!tabName && deviceObj.project) {
@@ -5902,22 +5929,38 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
   }
 
   var targetRow = matchedRow > 0 ? matchedRow : (firstEmptyRow > 0 ? firstEmptyRow : (lastRow + 1));
+  var wroteAnyCell = false;
 
   if (cAd > 0 && cleanAd) {
     sheet.getRange(targetRow, cAd).setValue(String(cleanAd));
+    wroteAnyCell = true;
   }
   if (cMac > 0 && realMac) {
     sheet.getRange(targetRow, cMac).setValue(String(realMac));
+    wroteAnyCell = true;
   }
   if (cIot > 0) {
     if (cleanIot) {
       sheet.getRange(targetRow, cIot).setValue(String(cleanIot));
+      wroteAnyCell = true;
     } else if (allowClearIot && matchedRow > 0) {
       sheet.getRange(targetRow, cIot).clearContent();
+      wroteAnyCell = true;
     }
   }
   if (cIcs > 0 && cleanIcs) {
     sheet.getRange(targetRow, cIcs).setValue(String(cleanIcs));
+    wroteAnyCell = true;
+  }
+  if (!wroteAnyCell) {
+    if (removedInfo.removed) SpreadsheetApp.flush();
+    return {
+      synced: false,
+      removed_from_old: removedInfo.removed,
+      old_sheet_name: removedInfo.sheet_name,
+      removed_rows: removedInfo.rows,
+      reason: "no_writable_fields"
+    };
   }
   SpreadsheetApp.flush();
 
@@ -5994,7 +6037,7 @@ function syncDevicesBatchToExternalSheet(devicesList, forceManual) {
     if (cleanIot === "-") cleanIot = "";
     var cleanIcs = String(dev.mac_ics || "").trim();
     if (cleanIcs === "-") cleanIcs = "";
-    if (!cleanAd && !realMac && !cleanIot && !cleanIcs) continue;
+    if (!((cAd > 0 && cleanAd) || (cMac > 0 && realMac) || (cIot > 0 && cleanIot) || (cIcs > 0 && cleanIcs))) continue;
 
     var tabKey = String(cfg.sheet_name || "").trim();
     if (!tabKey && dev.project) tabKey = String(dev.project).trim();
@@ -6173,6 +6216,9 @@ function handleSyncDeviceToExternalSheet(params) {
     }
     if (lastReason === "no_columns") {
       return errorResponse("Chưa cấu hình cột nào (AnyDesk / MAC / IoT / ICS) trong mục Cấu Hình!");
+    }
+    if (lastReason === "no_writable_fields") {
+      return errorResponse("Thiết bị chưa có dữ liệu khớp các cột đã cấu hình (AnyDesk / MAC / IoT / ICS) để ghi sang Sheet ngoài! Hãy kiểm tra lại ánh xạ cột trong Cấu Hình.");
     }
     return errorResponse("Không thể ghi dữ liệu sang Sheet ngoài (" + (lastReason || "không có dữ liệu hợp lệ") + ").");
   }

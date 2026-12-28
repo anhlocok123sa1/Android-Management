@@ -300,7 +300,69 @@ async function runBackendTests() {
     assert.equal(externalSheet.rows[2][2], "444555666");
   }
 
-  console.log("✅ Backend (Code.gs) tests passed (5/5)");
+  // 6. When col_anydesk is blank and box has placeholder MAC + no IoT -> MUST return synced:false (no_writable_fields)
+  {
+    const { sandbox, externalSheet } = loadBackendSandbox({
+      props: {
+        SGL_EXTERNAL_SHEET_CONFIG_V1: JSON.stringify({
+          enabled: true,
+          spreadsheet_id: "1234567890123456789012345",
+          sheet_name: "DuAnA",
+          col_anydesk: "",
+          col_mac: "D",
+          col_iot: "B",
+          start_row: 2
+        })
+      }
+    });
+    const res = sandbox.trySyncDeviceToExternalSheet({
+      mac: "CHUA_MAC_1371078125",
+      anydesk_id: "1371078125",
+      iot_id: "",
+      project: "DuAnA"
+    }, false);
+    assert.equal(res.synced, false);
+    assert.equal(res.reason, "no_writable_fields");
+    assert.equal(externalSheet.rows[1][1], "");
+    assert.equal(externalSheet.rows[1][3], "");
+
+    const manualRes = sandbox.handleSyncDeviceToExternalSheet({
+      mac: "CHUA_MAC_1371078125",
+      anydesk_id: "1371078125",
+      iot_id: "",
+      project: "DuAnA"
+    });
+    assert.equal(manualRes.status, "error");
+    assert.match(manualRes.message, /ánh xạ cột|chưa có dữ liệu khớp/i);
+  }
+
+  // 7. When require_iot is true and box has no IoT in auto mode -> returns synced:false (missing_iot)
+  {
+    const { sandbox } = loadBackendSandbox({
+      props: {
+        SGL_EXTERNAL_SHEET_CONFIG_V1: JSON.stringify({
+          enabled: true,
+          spreadsheet_id: "1234567890123456789012345",
+          sheet_name: "DuAnA",
+          col_anydesk: "C",
+          col_mac: "D",
+          col_iot: "B",
+          start_row: 2,
+          require_iot: true
+        })
+      }
+    });
+    const res = sandbox.trySyncDeviceToExternalSheet({
+      mac: "CHUA_MAC_1371078125",
+      anydesk_id: "1371078125",
+      iot_id: "",
+      project: "DuAnA"
+    }, false);
+    assert.equal(res.synced, false);
+    assert.equal(res.reason, "missing_iot");
+  }
+
+  console.log("✅ Backend (Code.gs) tests passed (7/7)");
 }
 
 // ============================================================================
@@ -668,7 +730,100 @@ async function runFrontendTests() {
     assert.equal(closeBtn.className, "toast-close");
   }
 
-  console.log("✅ Frontend (web/app.js + index.html) tests passed (5/5)");
+  // 6. confirmAddDevice shows explicit warning when external sheet skips due to missing_iot, and reports success when synced
+  {
+    const extToasts = [];
+    const { sandbox, elements } = loadFrontendSandbox(async (url, init) => {
+      const raw = JSON.parse((init && init.body) || "{}");
+      const body = raw.payload || raw;
+      if (body.action === "register_device") {
+        return {
+          status: 200,
+          text: async () => JSON.stringify({
+            status: "ok",
+            is_new: true,
+            mac: "CHUA_MAC_1999111222",
+            anydesk_id: "1999111222",
+            iot_id: "",
+            project: "DuAnA",
+            software: "Radio 3.6"
+          })
+        };
+      }
+      if (body.action === "sync_device_to_external_sheet") {
+        return {
+          status: 200,
+          text: async () => JSON.stringify({
+            status: "ok",
+            synced_count: 0,
+            removed_count: 0,
+            skipped: true,
+            reason: "missing_iot"
+          })
+        };
+      }
+      return { status: 200, text: async () => JSON.stringify({ status: "ok" }) };
+    });
+    const origShowToast = sandbox.showToast;
+    sandbox.showToast = (msg, isError) => {
+      extToasts.push({ msg, isError: !!isError });
+      return origShowToast(msg, isError);
+    };
+
+    sandbox.openAddDeviceModal();
+    elements.txtAddAnydesk.value = "1999111222";
+    elements.txtAddIot.value = "";
+    elements.txtAddProject.value = "DuAnA";
+    await sandbox.confirmAddDevice();
+    await new Promise(r => setTimeout(r, 20));
+
+    assert.ok(extToasts.some(t => t.isError && t.msg.includes("Mã IoT")), "Must warn clearly when external sheet skips missing_iot");
+    assert.ok(extToasts.some(t => !t.isError && t.msg.includes("lên hệ thống")), "Main toast on Supabase must say 'lên hệ thống'");
+
+    const syncedToasts = [];
+    const { sandbox: sb2, elements: els2 } = loadFrontendSandbox(async (url, init) => {
+      const raw = JSON.parse((init && init.body) || "{}");
+      const body = raw.payload || raw;
+      if (body.action === "register_device") {
+        return {
+          status: 200,
+          text: async () => JSON.stringify({
+            status: "ok",
+            is_new: true,
+            mac: "CHUA_MAC_1999111333",
+            anydesk_id: "1999111333",
+            iot_id: "12345",
+            project: "DuAnA",
+            software: "Radio 3.6"
+          })
+        };
+      }
+      if (body.action === "sync_device_to_external_sheet") {
+        return {
+          status: 200,
+          text: async () => JSON.stringify({
+            status: "ok",
+            synced_count: 1,
+            removed_count: 0,
+            last_row: 5,
+            sheet_name: "DuAnA"
+          })
+        };
+      }
+      return { status: 200, text: async () => JSON.stringify({ status: "ok" }) };
+    });
+    sb2.showToast = (msg, isError) => syncedToasts.push({ msg, isError: !!isError });
+    sb2.openAddDeviceModal();
+    els2.txtAddAnydesk.value = "1999111333";
+    els2.txtAddIot.value = "12345";
+    els2.txtAddProject.value = "DuAnA";
+    await sb2.confirmAddDevice();
+    await new Promise(r => setTimeout(r, 20));
+
+    assert.ok(syncedToasts.some(t => !t.isError && t.msg.includes("📋 Sheet ngoài:") && t.msg.includes("5")), "Must notify actual row synced to external sheet");
+  }
+
+  console.log("✅ Frontend (web/app.js + index.html) tests passed (6/6)");
 }
 
 await runBackendTests();

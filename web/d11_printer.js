@@ -311,12 +311,47 @@
     return canvasToGrayscale(ctx);
   }
 
+  function renderAnydeskBarcodeLabel15x40Grayscale(anydeskId) {
+    const { ctx } = createLabelCanvas();
+    const anydeskClean = String(anydeskId || "").replace(/\s+/g, "").trim() || "000000000";
+    const encoded = encodeCode128(anydeskClean);
+
+    const safeLeft = 6;
+    const safeWidth = 280;
+    const modulePx = encoded.totalModules * 2 <= 256 ? 2 : 1;
+    const bcWidth = encoded.totalModules * modulePx;
+    const bcX = safeLeft + Math.floor((safeWidth - bcWidth) / 2);
+    const bcY = 6;
+    const barHeight = 52;
+
+    drawCode128OnCanvas(ctx, encoded.modules, bcX, bcY, modulePx, barHeight);
+
+    let chosenSz = 16;
+    for (let sz = 24; sz >= 16; sz -= 2) {
+      ctx.font = `700 ${sz}px Arial, "Segoe UI", Tahoma, sans-serif`;
+      chosenSz = sz;
+      if (ctx.measureText(anydeskClean).width <= safeWidth) break;
+    }
+
+    ctx.fillStyle = "#000000";
+    ctx.font = `700 ${chosenSz}px Arial, "Segoe UI", Tahoma, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(anydeskClean, safeLeft + Math.round(safeWidth / 2), bcY + barHeight + 6, safeWidth);
+
+    return canvasToGrayscale(ctx);
+  }
+
   function buildLabelPayload(anydeskId, iotId, options = {}) {
-    const labelType = options.labelType === "anydesk_only" ? "anydesk_only" : "box_15x40";
+    const labelType = options.labelType === "anydesk_only"
+      ? "anydesk_only"
+      : (options.labelType === "anydesk_barcode" ? "anydesk_barcode" : "box_15x40");
     const density = options.density == null ? 3 : options.density;
     const gray = labelType === "anydesk_only"
       ? renderAnydeskTextLabel15x40Grayscale(anydeskId)
-      : renderLabel15x40Grayscale(anydeskId, iotId);
+      : (labelType === "anydesk_barcode"
+        ? renderAnydeskBarcodeLabel15x40Grayscale(anydeskId)
+        : renderLabel15x40Grayscale(anydeskId, iotId));
     return packGrayscaleToD11Raster(gray, LABEL_LENGTH_PX, LABEL_WIDTH_PX, density);
   }
 
@@ -625,6 +660,7 @@
     isBleSupported,
     encodeCode128,
     packGrayscaleToD11Raster,
+    renderAnydeskBarcodeLabel15x40Grayscale,
     buildLabelPayload,
     connectSerial,
     connectBle,

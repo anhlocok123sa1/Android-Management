@@ -116,6 +116,7 @@ let state = {
   sheetUrl: localStorage.getItem("sgl_sheet_url") || DEFAULT_SHEET_URL,
   adPass: localStorage.getItem("sgl_ad_pass") || "",
   printServerUrl: localStorage.getItem("sgl_print_server_url") || "",
+  printLabelTemplate: localStorage.getItem("sgl_print_label_template") || "auto",
   devices: [],
   qaLogs: [],
   qaLogsLoaded: false,
@@ -1577,6 +1578,7 @@ window.addEventListener("DOMContentLoaded", () => {
     applySidebarCollapsedState(savedCollapsed);
   } catch (e) {}
   initIotTooltipSystem();
+  syncPrintLabelTemplateSelect();
   fetchPublicSystemStatus();
   if (isSessionAuthenticated()) {
     unlockApplication();
@@ -4382,9 +4384,12 @@ async function confirmAddDevice() {
         : "Sẽ tự điền MAC khi Box kết nối";
       const iotLabel = confirmedIot ? ` · IoT: <code>${escapeHtml(confirmedIot)}</code>` : "";
       const actionVerb = res.is_new === false ? "Đã cập nhật" : "Đã thêm mới";
-      const extWarn = res.external_sync && res.external_sync.error
-        ? `<div style="margin-top:4px; color:var(--accent-amber);">⚠️ Lưu Sheet chính thành công, nhưng chưa đẩy được sang Sheet ngoài: ${escapeHtml(res.external_sync.error)}</div>`
+      const extReasonWarn = (res.external_sync && res.external_sync.synced === false)
+        ? formatExternalSheetSkipWarning(res.external_sync.reason)
         : "";
+      const extWarn = res.external_sync && res.external_sync.error
+        ? `<div style="margin-top:4px; color:var(--accent-amber);">⚠️ Lưu thành công, nhưng chưa đẩy được sang Sheet ngoài: ${escapeHtml(res.external_sync.error)}</div>`
+        : (extReasonWarn ? `<div style="margin-top:4px; color:var(--accent-amber);">${escapeHtml(extReasonWarn)}</div>` : "");
       const qaRoundBadge = res.qa_event && res.qa_event.action === "created" && res.qa_event.qa_round >= 2
         ? ` <span class="badge badge-proj" style="margin-left:4px;">🔁 Đã cộng +1 lượt QA lại (Lần ${res.qa_event.qa_round})</span>`
         : "";
@@ -4393,7 +4398,8 @@ async function confirmAddDevice() {
         extWarn ? "warning" : "success",
         `<strong>✅ ${actionVerb} thành công Box AnyDesk <code>${escapeHtml(confirmedAd || confirmedMac)}</code></strong>${iotLabel} · Dự án: <strong>${escapeHtml(confirmedProj)}</strong> · ${macLabel}.${qaRoundBadge} <span style="opacity:0.9;">(Đang hiển thị ngay ở dòng #1 bên dưới)</span>${extWarn}`
       );
-      showToast(`✔ ${actionVerb} AnyDesk ${confirmedAd || confirmedMac} (${confirmedProj}) lên Google Sheet!`);
+      const saveTarget = isUsingSupabaseBackend() ? "lên hệ thống" : "lên Google Sheet";
+      showToast(`✔ ${actionVerb} AnyDesk ${confirmedAd || confirmedMac} (${confirmedProj}) ${saveTarget}!`);
 
       // Nếu đang dùng Supabase, tự động đẩy ngầm sang Google Sheet ngoài (nếu đã bật tự động)
       if (isUsingSupabaseBackend()) {
@@ -4406,7 +4412,11 @@ async function confirmAddDevice() {
           mac_ics: confirmedIcs,
           project: confirmedProj,
           old_project: (existingPrevProj && existingPrevProj.toLowerCase() !== confirmedProj.toLowerCase()) ? existingPrevProj : ""
-        }).catch(() => {});
+        }).then(extRes => {
+          notifyExternalSheetSyncResult(extRes, confirmedProj);
+        }).catch(err => {
+          showToast(`⚠️ Đã lưu lên hệ thống nhưng không kết nối được Sheet ngoài: ${(err && err.message) || err}`, true);
+        });
       }
     } else {
       const errMsg = (res && res.message) || "Google Sheet không trả về xác nhận lưu thành công.";
@@ -5193,7 +5203,57 @@ async function printViaDesktopUsbEndpoint(anydeskId, iotId, options = {}) {
   return result;
 }
 
-async function printDeviceLabel(anydeskId, iotId) {
+function normalizePrintLabelTemplate(val) {
+  const clean = String(val || "").trim().toLowerCase();
+  if (clean === "anydesk_barcode" || clean === "box_15x40") return clean;
+  return "auto";
+}
+
+function getPreferredPrintLabelTemplate() {
+  const sel = typeof document !== "undefined" ? document.getElementById("selPrintLabelTemplate") : null;
+  if (sel && sel.value) return normalizePrintLabelTemplate(sel.value);
+  return normalizePrintLabelTemplate(state.printLabelTemplate);
+}
+
+function onPrintLabelTemplateChange(val) {
+  const clean = normalizePrintLabelTemplate(val);
+  state.printLabelTemplate = clean;
+  try {
+    localStorage.setItem("sgl_print_label_template", clean);
+  } catch (e) {}
+  const sel = typeof document !== "undefined" ? document.getElementById("selPrintLabelTemplate") : null;
+  if (sel) sel.value = clean;
+}
+
+function syncPrintLabelTemplateSelect() {
+  const clean = normalizePrintLabelTemplate(state.printLabelTemplate);
+  state.printLabelTemplate = clean;
+  const sel = typeof document !== "undefined" ? document.getElementById("selPrintLabelTemplate") : null;
+  if (sel) sel.value = clean;
+}
+
+function hasValidIotValue(val) {
+  const clean = String(val == null ? "" : val).trim();
+  return Boolean(clean && clean !== "-" && clean !== "undefined" && clean !== "null");
+}
+
+function resolveBatchPrintItem(device) {
+  const ad = String((device && device.anydesk_id) || "").trim();
+  const rawIot = (device && (device.iot_id || device.iot)) || "";
+  const validIot = hasValidIotValue(rawIot) ? String(rawIot).trim() : "";
+  const mode = getPreferredPrintLabelTemplate();
+  if (mode === "anydesk_barcode") {
+    return { anydesk_id: ad, iot_id: "", label_type: "anydesk_barcode" };
+  }
+  if (mode === "box_15x40") {
+    return { anydesk_id: ad, iot_id: validIot, label_type: "box_15x40" };
+  }
+  return validIot
+    ? { anydesk_id: ad, iot_id: validIot, label_type: "box_15x40" }
+    : { anydesk_id: ad, iot_id: "", label_type: "anydesk_barcode" };
+}
+
+async function printDeviceLabel(anydeskId, iotId, options = {}) {
   if (!requirePermission("devices.print")) return false;
   const adClean = String(anydeskId || "").trim();
   if (!adClean || adClean === "Chưa có") {
@@ -5201,54 +5261,67 @@ async function printDeviceLabel(anydeskId, iotId) {
     return false;
   }
 
-  let finalIot = String(iotId || "").trim();
-  if (!finalIot || finalIot === "-" || finalIot === "undefined" || finalIot === "null") {
-    const userVal = await openInputPromptModal({
-      title: "Nhập Mã IoT Để In Tem",
-      message: `Box AnyDesk: ${adClean} — Nhập Mã IoT để in lên tem (VD: 11250):`,
-      placeholder: "VD: 11250",
-      defaultValue: ""
-    });
-    if (userVal === null) return false;
-    finalIot = userVal.trim();
-    if (finalIot) {
-      // Tự động lưu Mã IoT vừa nhập lên Cloud và đẩy sang Google Sheet ngoài
-      apiPost({
-        action: "update_iot_id",
-        anydesk_id: adClean,
-        iot_id: finalIot
-      }).then(() => {
-        let updatedDev = null;
-        state.devices.forEach(d => {
-          if (String(d.anydesk_id || "").replace(/[\s\-]/g, "") === adClean) {
-            d.iot_id = finalIot;
-            d.iot = finalIot;
-            updatedDev = d;
+  let finalIot = hasValidIotValue(iotId) ? String(iotId).trim() : "";
+  const mode = options.labelType || getPreferredPrintLabelTemplate();
+  let resolvedLabelType = "box_15x40";
+
+  if (mode === "anydesk_barcode" || mode === "anydesk_only") {
+    resolvedLabelType = mode;
+    finalIot = "";
+  } else {
+    if (!finalIot && !options.skipIotPrompt) {
+      const userVal = await openInputPromptModal({
+        title: "Nhập Mã IoT Để In Tem",
+        message: `Box AnyDesk: ${adClean} — Nhập Mã IoT để in tem chuẩn (AnyDesk + IoT), hoặc ĐỂ TRỐNG bấm Xác nhận để in mẫu chỉ AnyDesk + Mã vạch:`,
+        placeholder: "VD: 11250 (để trống = chỉ AnyDesk + Mã vạch)",
+        defaultValue: ""
+      });
+      if (userVal === null) return false;
+      finalIot = userVal.trim();
+      if (finalIot) {
+        // Tự động lưu Mã IoT vừa nhập lên Cloud và đẩy sang Google Sheet ngoài
+        apiPost({
+          action: "update_iot_id",
+          anydesk_id: adClean,
+          iot_id: finalIot
+        }).then(() => {
+          let updatedDev = null;
+          state.devices.forEach(d => {
+            if (String(d.anydesk_id || "").replace(/[\s\-]/g, "") === adClean) {
+              d.iot_id = finalIot;
+              d.iot = finalIot;
+              updatedDev = d;
+            }
+          });
+          renderDeviceTable();
+          if (isUsingSupabaseBackend() && updatedDev) {
+            apiGasPost({
+              action: "sync_device_to_external_sheet",
+              auto: true,
+              mac: updatedDev.mac || "",
+              anydesk_id: adClean,
+              iot_id: finalIot,
+              mac_ics: updatedDev.mac_ics || "",
+              project: updatedDev.project || "Kho thiết bị"
+            }).catch(() => {});
           }
-        });
-        renderDeviceTable();
-        if (isUsingSupabaseBackend() && updatedDev) {
-          apiGasPost({
-            action: "sync_device_to_external_sheet",
-            auto: true,
-            mac: updatedDev.mac || "",
-            anydesk_id: adClean,
-            iot_id: finalIot,
-            mac_ics: updatedDev.mac_ics || "",
-            project: updatedDev.project || "Kho thiết bị"
-          }).catch(() => {});
-        }
-      }).catch(() => {});
+        }).catch(() => {});
+      }
     }
+    resolvedLabelType = finalIot ? "box_15x40" : (mode === "box_15x40" ? "box_15x40" : "anydesk_barcode");
   }
+
+  const labelDesc = resolvedLabelType === "anydesk_barcode"
+    ? "Chỉ AnyDesk + Mã vạch"
+    : (resolvedLabelType === "anydesk_only" ? "Chỉ số AnyDesk" : `IoT: ${finalIot || "---"}`);
 
   // ƯU TIÊN 1: Chính máy này đang làm Host máy in (Cáp USB Desktop hoặc Bluetooth trực tiếp)
   const hs = state.browserPrintHost;
   if (hs && hs.active && hs.transport === "local") {
-    showToast(`⏳ Đang in trực tiếp qua cáp USB: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+    showToast(`⏳ Đang in trực tiếp qua cáp USB: AnyDesk ${adClean} (${labelDesc})...`);
     try {
       await printViaDesktopUsbEndpoint(adClean, finalIot, {
-        labelType: "box_15x40",
+        labelType: resolvedLabelType,
         density: hs.density || 3
       });
       hs.printedCount += 1;
@@ -5262,10 +5335,10 @@ async function printDeviceLabel(anydeskId, iotId) {
     }
   }
   if (hs && hs.active && typeof SglD11Printer !== "undefined" && SglD11Printer.isConnected()) {
-    showToast(`⏳ Đang in trực tiếp qua Bluetooth: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+    showToast(`⏳ Đang in trực tiếp qua Bluetooth: AnyDesk ${adClean} (${labelDesc})...`);
     try {
       await SglD11Printer.printLabel(adClean, finalIot, {
-        labelType: "box_15x40",
+        labelType: resolvedLabelType,
         density: hs.density || 3
       });
       hs.printedCount += 1;
@@ -5287,21 +5360,23 @@ async function printDeviceLabel(anydeskId, iotId) {
   const printPayload = JSON.stringify({
     anydesk_id: adClean,
     iot_id: finalIot,
+    label_type: resolvedLabelType,
     auth_token: sess?.token || ""
   });
 
   // ƯU TIÊN 1.5: Đang mở trực tiếp từ localhost (CHAY_WEB_QUAN_LY.bat hoặc Desktop App) -> ưu tiên USB cục bộ
   if (isLocalPage) {
-    const localRasterB64 = buildLocalRasterBase64(adClean, finalIot, "box_15x40");
+    const localRasterB64 = buildLocalRasterBase64(adClean, finalIot, resolvedLabelType);
     const localBodyObj = {
       anydesk_id: adClean,
       iot_id: finalIot,
+      label_type: resolvedLabelType,
       auth_token: sess?.token || ""
     };
     if (localRasterB64) {
       localBodyObj.raster_base64 = localRasterB64;
     }
-    showToast(`⏳ Đang gửi lệnh in tem qua máy in USB cục bộ: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+    showToast(`⏳ Đang gửi lệnh in tem qua máy in USB cục bộ: AnyDesk ${adClean} (${labelDesc})...`);
     let noLocalUsbPrinter = false;
     try {
       const resp = await fetch("/api/print_label", {
@@ -5336,7 +5411,7 @@ async function printDeviceLabel(anydeskId, iotId) {
         action: "enqueue_print_job",
         anydesk_id: adClean,
         iot_id: finalIot,
-        label_type: "box_15x40",
+        label_type: resolvedLabelType,
         require_online_host: true
       });
       if (qRes && qRes.code === "FORBIDDEN") {
@@ -5378,7 +5453,7 @@ async function printDeviceLabel(anydeskId, iotId) {
   }
 
   // ƯU TIÊN 3 (FALLBACK USB): Máy in USB qua web_server.py (127.0.0.1:8080 hoặc Cloudflare Tunnel)
-  showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (IoT: ${finalIot || "---"})...`);
+  showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (${labelDesc})...`);
 
   // Đang ở GitHub Pages: ưu tiên thử 127.0.0.1:8080 trước (timeout kết nối ngắn)
   try {
@@ -5517,11 +5592,7 @@ async function printSelectedDevices() {
 
   if (!isLocalBrowserHost && (!isLocalPage || isDesktopWithoutLocalUsb) && isUsingSupabaseBackend() && validItems.length > 0) {
     try {
-      const batchItems = validItems.slice(0, 100).map(d => ({
-        anydesk_id: String(d.anydesk_id || "").trim(),
-        iot_id: String(d.iot_id || d.iot || "").trim(),
-        label_type: "box_15x40"
-      }));
+      const batchItems = validItems.slice(0, 100).map(resolveBatchPrintItem);
       const qRes = await apiPost({
         action: "enqueue_print_job",
         items: batchItems,
@@ -5576,10 +5647,12 @@ async function printSelectedDevices() {
 
   let count = 0;
   for (const dev of selectedList) {
-    const ad = dev.anydesk_id || "";
-    const iot = dev.iot_id || dev.iot || "";
-    if (ad && ad !== "Chưa có") {
-      const ok = await printDeviceLabel(ad, iot);
+    const item = resolveBatchPrintItem(dev);
+    if (item.anydesk_id && item.anydesk_id !== "Chưa có") {
+      const ok = await printDeviceLabel(item.anydesk_id, item.iot_id, {
+        labelType: item.label_type,
+        skipIotPrompt: item.label_type === "anydesk_barcode"
+      });
       if (ok) {
         count++;
         if (dev.mac) state.selectedMacs.delete(dev.mac);
@@ -6101,13 +6174,16 @@ function renderBrowserPrintHostUI() {
         const meta = getPrintJobStatusMeta(job.status);
         const adText = escapeHtml(job.anydesk_id || "---");
         const iotText = escapeHtml(job.iot_id || "---");
+        const subLabelText = job.label_type === "anydesk_barcode"
+          ? "(Chỉ AnyDesk + Mã vạch)"
+          : (job.label_type === "anydesk_only" ? "(Chỉ số AnyDesk)" : `(IoT: ${iotText})`);
         const reqText = escapeHtml(job.requested_by || "Web");
         const hostUser = job.claimed_by_user ? ` • Host: ${escapeHtml(job.claimed_by_user)}` : "";
         const errText = job.error_message ? ` • Lỗi: ${escapeHtml(job.error_message)}` : "";
         return `
           <div class="printer-queue-item">
             <div class="printer-queue-item-meta">
-              <div class="printer-queue-item-title mono">AnyDesk ${adText} <span style="font-weight:400;">(IoT: ${iotText})</span></div>
+              <div class="printer-queue-item-title mono">AnyDesk ${adText} <span style="font-weight:400;">${subLabelText}</span></div>
               <div class="printer-queue-item-sub">Gửi bởi: ${reqText}${hostUser}${errText}</div>
             </div>
             <span class="badge ${meta.cls}">${meta.text}</span>
@@ -6537,11 +6613,14 @@ async function testBrowserPrintLabel() {
   const hs = state.browserPrintHost;
   const densityEl = document.getElementById("selBrowserPrintDensity");
   const chosenDensity = Math.max(1, Math.min(5, parseInt((densityEl && densityEl.value) || (hs && hs.density) || "3", 10) || 3));
+  const useNoIotSample = getPreferredPrintLabelTemplate() === "anydesk_barcode";
+  const sampleIot = useNoIotSample ? "" : "TEST";
+  const sampleType = useNoIotSample ? "anydesk_barcode" : "box_15x40";
   if (hs && hs.active && hs.transport === "local") {
     hs.density = chosenDensity;
     localStorage.setItem("sgl_printer_density", String(chosenDensity));
     try {
-      await printViaDesktopUsbEndpoint("123456789", "TEST", { labelType: "box_15x40", density: chosenDensity });
+      await printViaDesktopUsbEndpoint("123456789", sampleIot, { labelType: sampleType, density: chosenDensity });
       hs.printedCount += 1;
       renderBrowserPrintHostUI();
       showToast("🖨️ Đã bắn lệnh in thử 1 tem mẫu qua cáp USB!");
@@ -6559,7 +6638,7 @@ async function testBrowserPrintLabel() {
   localStorage.setItem("sgl_printer_density", String(chosenDensity));
 
   try {
-    await SglD11Printer.printLabel("123456789", "TEST", { labelType: "box_15x40", density: chosenDensity });
+    await SglD11Printer.printLabel("123456789", sampleIot, { labelType: sampleType, density: chosenDensity });
     hs.printedCount += 1;
     renderBrowserPrintHostUI();
     showToast("🖨️ Đã bắn lệnh in thử 1 tem mẫu sang AiYin D11S!");
@@ -6774,6 +6853,44 @@ async function savePrinterHostUrl(event) {
 // ============================================================================
 // EXTERNAL GOOGLE SHEET AUTO-SYNC CONFIG & MANUAL PUSH
 // ============================================================================
+function formatExternalSheetSkipWarning(reason) {
+  const r = String(reason || "").trim();
+  if (!r) return "";
+  if (r === "missing_iot") {
+    return "⚠️ Sheet ngoài: chưa tự đẩy vì Box chưa có Mã IoT (đang bật tùy chọn 'Chỉ tự động đẩy khi Box đã có Mã IoT' trong Cấu Hình).";
+  }
+  if (r === "no_writable_fields") {
+    return "⚠️ Sheet ngoài: chưa ghi được dữ liệu nào khớp các cột đã cấu hình (kiểm tra lại Cột AnyDesk / MAC / IoT / ICS trong Cấu Hình).";
+  }
+  if (r.indexOf("sheet_not_found:") === 0) {
+    const missingTab = r.slice("sheet_not_found:".length).trim();
+    return `⚠️ Sheet ngoài: không tìm thấy tab '${missingTab}' trong file đích.`;
+  }
+  return "";
+}
+
+function notifyExternalSheetSyncResult(extRes, fallbackTabName = "") {
+  if (!extRes) return;
+  if (extRes.status === "ok") {
+    const sCnt = Number(extRes.synced_count != null ? extRes.synced_count : (extRes.synced ? 1 : 0));
+    const rCnt = Number(extRes.removed_count != null ? extRes.removed_count : (extRes.removed_from_old ? 1 : 0));
+    const tab = extRes.sheet_name || fallbackTabName;
+    const row = extRes.last_row || extRes.row || "?";
+    if (sCnt > 0 && rCnt > 0) {
+      showToast(`📋 Sheet ngoài: đã chuyển sang tab '${tab}' (dòng ${row})!`);
+    } else if (sCnt > 0) {
+      showToast(`📋 Sheet ngoài: đã ghi dòng ${row} (tab '${tab}')!`);
+    } else if (rCnt > 0) {
+      showToast(`📋 Sheet ngoài: đã gỡ khỏi tab cũ '${extRes.old_sheet_name || ""}'!`);
+    } else {
+      const warnText = formatExternalSheetSkipWarning(extRes.reason);
+      if (warnText) showToast(warnText, true);
+    }
+  } else if (extRes.code !== "FORBIDDEN") {
+    showToast(`⚠️ Chưa đẩy được sang Sheet ngoài: ${extRes.message || extRes.error || "Lỗi không xác định"}`, true);
+  }
+}
+
 async function loadExternalSheetConfig() {
   const badge = document.getElementById("lblExtSheetStatus");
   try {

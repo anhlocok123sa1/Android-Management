@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS public.print_jobs (
   job_id          TEXT PRIMARY KEY,
   anydesk_id      TEXT NOT NULL,
   iot_id          TEXT NOT NULL DEFAULT '',
-  label_type      TEXT NOT NULL DEFAULT 'box_15x40' CHECK (label_type IN ('box_15x40', 'anydesk_only')),
+  label_type      TEXT NOT NULL DEFAULT 'box_15x40' CHECK (label_type IN ('box_15x40', 'anydesk_barcode', 'anydesk_only')),
   status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'printing', 'done', 'failed', 'cancelled')),
   requested_by    TEXT NOT NULL DEFAULT '',
   claimed_by_host TEXT NOT NULL DEFAULT '',
@@ -172,6 +172,24 @@ CREATE TABLE IF NOT EXISTS public.print_jobs (
   claimed_at      TIMESTAMPTZ,
   completed_at    TIMESTAMPTZ
 );
+
+DO $$
+DECLARE
+  v_con_name TEXT;
+BEGIN
+  FOR v_con_name IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.print_jobs'::regclass
+      AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%label_type%'
+  LOOP
+    EXECUTE format('ALTER TABLE public.print_jobs DROP CONSTRAINT %I', v_con_name);
+  END LOOP;
+  ALTER TABLE public.print_jobs
+    ADD CONSTRAINT print_jobs_label_type_check
+    CHECK (label_type IN ('box_15x40', 'anydesk_barcode', 'anydesk_only'));
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_print_jobs_pending_created
   ON public.print_jobs (created_at ASC)
@@ -3181,7 +3199,7 @@ BEGIN
       END IF;
       v_iot := trim(coalesce(v_item->>'iot_id', ''));
       v_label_type := lower(trim(coalesce(v_item->>'label_type', 'box_15x40')));
-      IF v_label_type NOT IN ('box_15x40', 'anydesk_only') THEN
+      IF v_label_type NOT IN ('box_15x40', 'anydesk_barcode', 'anydesk_only') THEN
         v_label_type := 'box_15x40';
       END IF;
       v_job_id := 'PRT_' || floor(extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || encode(extensions.gen_random_bytes(3), 'hex');

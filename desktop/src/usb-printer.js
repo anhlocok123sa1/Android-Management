@@ -523,6 +523,7 @@ async function handleDesktopPrintLabel(data, options = {}) {
       {
         anydesk_id: anydeskId,
         iot_id: iotId,
+        label_type: String((data && data.label_type) || "box_15x40"),
         auth_token: String((data && data.auth_token) || ""),
       },
       8080,

@@ -205,6 +205,30 @@ function testCodeGsRbacBridge() {
   const viewerExt = sandbox.requireActionAuth("sync_device_to_external_sheet", { auth_token: "sgl_sess_viewer_valid" });
   assert.equal(viewerExt.code, "FORBIDDEN");
 
+  // User with devices.edit (without devices.import) can trigger auto external sync, but NOT manual push
+  const editOnlyUser = {
+    id: 5,
+    username: "editonly",
+    role: "viewer",
+    permissions: ["devices.view", "devices.edit"]
+  };
+  const prevCallRpc = sandbox.callSupabaseRpcFromGas;
+  sandbox.callSupabaseRpcFromGas = (payload) => {
+    if (payload.auth_token === "sgl_sess_editonly_valid") {
+      return { status: "ok", authenticated: true, user: editOnlyUser };
+    }
+    return prevCallRpc(payload);
+  };
+  assert.equal(
+    sandbox.requireActionAuth("sync_device_to_external_sheet", { auth_token: "sgl_sess_editonly_valid", auto: true }),
+    null
+  );
+  const editOnlyManualExt = sandbox.requireActionAuth("sync_device_to_external_sheet", {
+    auth_token: "sgl_sess_editonly_valid"
+  });
+  assert.equal(editOnlyManualExt.code, "FORBIDDEN");
+  sandbox.callSupabaseRpcFromGas = prevCallRpc;
+
   // Invalid session token -> UNAUTHORIZED
   const badTok = sandbox.requireActionAuth("get_iot_statuses", { auth_token: "sgl_sess_invalid" });
   assert.equal(badTok.code, "UNAUTHORIZED");

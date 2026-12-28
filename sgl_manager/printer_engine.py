@@ -142,6 +142,55 @@ def render_anydesk_text_label_15x40(anydesk_id: str) -> Image.Image:
 
     return canvas.rotate(-90, expand=True)
 
+
+def render_anydesk_barcode_label_15x40(anydesk_id: str) -> Image.Image:
+    """Vẽ con tem 15x40mm chỉ gồm mã vạch Code 128 và dãy số AnyDesk ID căn giữa (không in IoT)."""
+    canvas_w, canvas_h = LABEL_LENGTH_PX, LABEL_WIDTH_PX  # 320 x 96
+    canvas = Image.new("L", (canvas_w, canvas_h), color=255)
+    draw = ImageDraw.Draw(canvas)
+
+    anydesk_clean = str(anydesk_id or "").replace(" ", "").strip() or "000000000"
+
+    code128 = barcode.get_barcode_class("code128")
+    writer = ImageWriter()
+    writer.dpi = 203
+    writer_options = {
+        "write_text": False,
+        "module_width": 0.25,
+        "module_height": 6.5,
+        "quiet_zone": 0.3,
+    }
+    bc = code128(anydesk_clean, writer=writer)
+    bc_img = bc.render(writer_options).convert("L")
+    bbox = Image.eval(bc_img, lambda x: 255 - x).getbbox()
+    bc_cropped = bc_img.crop(bbox) if bbox else bc_img
+
+    if bc_cropped.width > 256:
+        resample_nearest = getattr(getattr(Image, "Resampling", Image), "NEAREST")
+        bc_cropped = bc_cropped.resize((256, bc_cropped.height), resample=resample_nearest)
+
+    safe_left = 6
+    safe_w = 280
+    bc_x = safe_left + max(0, (safe_w - bc_cropped.width) // 2)
+    bc_y = 6
+    canvas.paste(bc_cropped, (bc_x, bc_y))
+
+    font_ad = get_best_font(size=16, bold=True)
+    for sz in range(24, 15, -2):
+        f_test = get_best_font(size=sz, bold=True)
+        ad_bbox = draw.textbbox((0, 0), anydesk_clean, font=f_test)
+        font_ad = f_test
+        if (ad_bbox[2] - ad_bbox[0]) <= safe_w:
+            break
+
+    ad_bbox = draw.textbbox((0, 0), anydesk_clean, font=font_ad)
+    tw = ad_bbox[2] - ad_bbox[0]
+    ad_x = safe_left + (safe_w - tw) // 2 - ad_bbox[0]
+    ad_y = bc_y + bc_cropped.height + 6 - ad_bbox[1]
+    draw.text((ad_x, ad_y), anydesk_clean, fill=0, font=font_ad)
+
+    return canvas.rotate(-90, expand=True)
+
 def build_d11_raster_payload(img: Image.Image, density: int = 3) -> bytes:
     """
     Đóng gói dữ liệu ảnh nhãn thành chuỗi byte nhị phân chuẩn giao thức AiYin D11S / Fichero:
@@ -260,6 +309,34 @@ def print_anydesk_only_label(anydesk_id: str, printer_name: str = PRINTER_NAME) 
             win32print.ClosePrinter(hPrinter)
 
         return True, f"Đã in dãy số AnyDesk ({anydesk_id}) thành công"
+    except Exception as e:
+        return False, f"Lỗi khi gửi lệnh in: {str(e)}"
+
+
+def print_anydesk_barcode_label(anydesk_id: str, printer_name: str = PRINTER_NAME) -> Tuple[bool, str]:
+    """In tem chỉ chứa mã vạch Code 128 + dãy số AnyDesk ID (không in IoT) ra máy in AiYin_D11."""
+    if os.environ.get("SGL_MOCK_PRINT") == "1":
+        return True, f"[MOCK] Đã in tem mã vạch AnyDesk giả lập ({anydesk_id})"
+
+    try:
+        if not ensure_printer_installed(printer_name):
+            return False, f"Không tìm thấy máy in '{printer_name}' trên Windows và không thể tự động kết nối USB001."
+
+        img = render_anydesk_barcode_label_15x40(anydesk_id=anydesk_id)
+        raw_payload = build_d11_raster_payload(img)
+
+        hPrinter = win32print.OpenPrinter(printer_name)
+        try:
+            job_name = f"AnyDeskBarcode_{anydesk_id}"
+            win32print.StartDocPrinter(hPrinter, 1, (job_name, None, "RAW"))
+            win32print.StartPagePrinter(hPrinter)
+            win32print.WritePrinter(hPrinter, raw_payload)
+            win32print.EndPagePrinter(hPrinter)
+            win32print.EndDocPrinter(hPrinter)
+        finally:
+            win32print.ClosePrinter(hPrinter)
+
+        return True, f"Đã in tem mã vạch AnyDesk ({anydesk_id}) thành công"
     except Exception as e:
         return False, f"Lỗi khi gửi lệnh in: {str(e)}"
 

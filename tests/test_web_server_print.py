@@ -300,6 +300,80 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         self.assertEqual(rpc_requests[1].get("job_id"), "PRT_PY_1")
         self.assertTrue(rpc_requests[1].get("success"))
 
+    def test_render_anydesk_barcode_label_15x40_and_raster(self):
+        from sgl_manager.printer_engine import (
+            build_d11_raster_payload,
+            render_anydesk_barcode_label_15x40,
+        )
+
+        img = render_anydesk_barcode_label_15x40("1233589246")
+        self.assertEqual(img.size, (96, 320))
+        self.assertEqual(img.mode, "L")
+        self.assertTrue(any(px < 128 for px in img.getdata()))
+        raw = build_d11_raster_payload(img)
+        self.assertEqual(len(raw), 3869)
+
+    @patch("web_server.print_anydesk_barcode_label", return_value=(True, "Barcode OK"))
+    def test_post_print_label_anydesk_barcode(self, mock_print):
+        payload = json.dumps({
+            "anydesk_id": "1233589246",
+            "iot_id": "",
+            "label_type": "anydesk_barcode",
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/print_label",
+            data=payload,
+            headers={"Content-Type": "application/json", "Origin": ALLOWED_ORIGIN},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+            data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(data.get("status"), "ok")
+        mock_print.assert_called_once_with("1233589246")
+
+    def test_supabase_print_queue_worker_anydesk_barcode(self):
+        from web_server import run_supabase_print_queue_once
+
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def _fake_urlopen(req, timeout=12):
+            body = json.loads(req.data.decode("utf-8"))
+            act = body.get("payload", {}).get("action")
+            if act == "print_host_heartbeat":
+                return _FakeResp({
+                    "status": "ok",
+                    "pending_count": 0,
+                    "job": {
+                        "job_id": "PRT_PY_BC_1",
+                        "anydesk_id": "1233589246",
+                        "iot_id": "",
+                        "label_type": "anydesk_barcode",
+                        "requested_by": "kythuat01",
+                    },
+                })
+            return _FakeResp({"status": "ok"})
+
+        with patch("web_server.load_local_admin_tokens", return_value={"auth_token": "sgl_sess_admin"}), \
+             patch("web_server.urllib.request.urlopen", side_effect=_fake_urlopen), \
+             patch("web_server.print_anydesk_barcode_label", return_value=(True, "Printed OK")) as mock_print:
+            ok, state_str, _ = run_supabase_print_queue_once("usb_host_test", "PC-Xuong (USB PC)")
+
+        self.assertTrue(ok)
+        self.assertEqual(state_str, "printed")
+        mock_print.assert_called_once_with("1233589246")
+
     def test_save_local_admin_tokens_preserves_service_token(self):
         import tempfile
         import web_server as ws

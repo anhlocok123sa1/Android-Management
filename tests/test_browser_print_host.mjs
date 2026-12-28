@@ -16,6 +16,8 @@ function testSupabasePrintQueueSchema() {
 
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.print_hosts/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.print_jobs/i);
+  assert.match(sql, /CHECK \(label_type IN \('box_15x40', 'anydesk_barcode', 'anydesk_only'\)\)/i);
+  assert.match(sql, /ADD CONSTRAINT print_jobs_label_type_check/i);
   assert.match(sql, /CREATE INDEX IF NOT EXISTS idx_print_hosts_active_seen[\s\S]*WHERE is_active = TRUE/i);
   assert.match(sql, /CREATE INDEX IF NOT EXISTS idx_print_jobs_pending_created[\s\S]*WHERE status = 'pending'/i);
   assert.match(sql, /CREATE INDEX IF NOT EXISTS idx_print_jobs_status_claimed[\s\S]*WHERE status = 'printing'/i);
@@ -27,6 +29,7 @@ function testSupabasePrintQueueSchema() {
   assert.match(sql, /IF v_action = 'print_host_offline'[\s\S]*sgl_actor_has_perm\(v_actor, 'devices\.print_host'\)/);
   assert.match(sql, /IF v_action = 'get_print_host_status'[\s\S]*sgl_actor_has_perm\(v_actor, 'devices\.print'\)/);
   assert.match(sql, /IF v_action = 'enqueue_print_job'[\s\S]*'NO_PRINT_HOST'/);
+  assert.match(sql, /IF v_action = 'enqueue_print_job'[\s\S]*'anydesk_barcode'/);
   assert.match(sql, /IF v_action = 'enqueue_print_job'[\s\S]*extensions\.gen_random_bytes\(3\)/);
   assert.match(sql, /IF v_action = 'complete_print_job'[\s\S]*sgl_actor_has_perm\(v_actor, 'devices\.print_host'\)/);
   assert.match(sql, /IF v_action = 'get_print_job_status'/);
@@ -52,6 +55,7 @@ function testHtmlStructure() {
     "btnStartBleHost",
     "btnStopBrowserHost",
     "btnTestBrowserPrint",
+    "selPrintLabelTemplate",
     "listPrintQueueRecent",
     "detailsUsbPrinterHost",
     "lblModalPrinterLocalStatus",
@@ -62,6 +66,9 @@ function testHtmlStructure() {
   }
 
   assert.ok(!/<summary>[\s\S]*?<h[1-6]/i.test(html), "Không được đặt thẻ heading bên trong <summary>");
+  assert.match(html, /value="auto"/);
+  assert.match(html, /value="anydesk_barcode"/);
+  assert.match(html, /value="box_15x40"/);
   console.log("✅ HTML structure & fallback ID preservation passed");
 }
 
@@ -157,6 +164,8 @@ async function testD11PrinterModule() {
     removeEventListener: () => {}
   };
 
+  const drawnTexts = [];
+  const drawnRects = [];
   const sandboxCtx = {
     console,
     Uint8Array,
@@ -183,8 +192,8 @@ async function testD11PrinterModule() {
             font: "",
             textAlign: "left",
             textBaseline: "top",
-            fillRect: () => {},
-            fillText: () => {},
+            fillRect: (x, y, w, h) => { drawnRects.push({ x, y, w, h }); },
+            fillText: (txt, x, y) => { drawnTexts.push({ txt: String(txt), x, y }); },
             measureText: (txt) => ({ width: String(txt).length * 10 }),
             getImageData: () => ({ data: new Uint8ClampedArray(320 * 96 * 4).fill(255) })
           })
@@ -221,6 +230,15 @@ async function testD11PrinterModule() {
   assert.equal(printer.isConnected(), false);
   await printer.disconnect();
   assert.equal(serialClosed, false);
+
+  // 4. anydesk_barcode draws barcode bars + AnyDesk text only (never "---") and packs to 3869 bytes
+  drawnTexts.length = 0;
+  drawnRects.length = 0;
+  const barcodeOnlyPkt = printer.buildLabelPayload("1233589246", "", { labelType: "anydesk_barcode", density: 3 });
+  assert.equal(barcodeOnlyPkt.length, 3869);
+  assert.ok(drawnRects.length > 10, "anydesk_barcode phải vẽ các vạch mã vạch Code 128");
+  assert.deepEqual(drawnTexts.map((t) => t.txt), ["1233589246"]);
+  assert.ok(!drawnTexts.some((t) => t.txt.includes("---")), "anydesk_barcode không được vẽ placeholder '---'");
 
   console.log("✅ d11_printer.js Code128, raster packing, Serial & BLE tests passed");
 }
@@ -334,7 +352,7 @@ async function testFrontendPrintRoutingAndHost() {
   const rpcCalls = [];
   let queueMode = "done";
   let failLocal8080 = false;
-  const { sandbox, elements, toasts, directPrinted } = loadAppWithMockPrinter(async (url, opts) => {
+  const { sandbox, elements, toasts, directPrinted, setPrinterConnected } = loadAppWithMockPrinter(async (url, opts) => {
     const body = JSON.parse((opts && opts.body) || "{}");
     const payload = body.payload || body;
     rpcCalls.push({ url, payload });
@@ -534,6 +552,68 @@ async function testFrontendPrintRoutingAndHost() {
   assert.equal(okAutoHeal, true);
   assert.equal(sandbox.state.printServerUrl, "https://fresh-tunnel.trycloudflare.com");
   assert.ok(rpcCalls.some(c => String(c.url).includes("fresh-tunnel.trycloudflare.com/api/print_label")));
+
+  // 9. Mẫu in anydesk_barcode: không hỏi IoT, gửi label_type='anydesk_barcode' trên direct host, local USB & Supabase queue
+  let promptOpened = false;
+  sandbox.openInputPromptModal = async () => {
+    promptOpened = true;
+    return "";
+  };
+  sandbox.onPrintLabelTemplateChange("anydesk_barcode");
+  directPrinted.length = 0;
+  sandbox.state.browserPrintHost.active = true;
+  sandbox.state.browserPrintHost.transport = "serial";
+  setPrinterConnected(true);
+  const okDirectNoIot = await sandbox.printDeviceLabel("1233589246", "");
+  assert.equal(okDirectNoIot, true);
+  assert.equal(promptOpened, false, "Chế độ anydesk_barcode không được mở popup hỏi IoT");
+  assert.equal(directPrinted[0].iot, "");
+  assert.equal(directPrinted[0].opts.labelType, "anydesk_barcode");
+  sandbox.state.browserPrintHost.active = false;
+  setPrinterConnected(false);
+
+  // Local USB
+  rpcCalls.length = 0;
+  sandbox.window.location.hostname = "127.0.0.1";
+  const okLocalNoIot = await sandbox.printDeviceLabel("1233589246", "");
+  sandbox.window.location.hostname = "example.github.io";
+  assert.equal(okLocalNoIot, true);
+  const localPrintCall = rpcCalls.find(c => String(c.url) === "/api/print_label");
+  assert.equal(localPrintCall.payload.label_type, "anydesk_barcode");
+  assert.equal(localPrintCall.payload.iot_id, "");
+
+  // Supabase queue single
+  queueMode = "done";
+  rpcCalls.length = 0;
+  const okQueueNoIot = await sandbox.printDeviceLabel("1233589246", "");
+  assert.equal(okQueueNoIot, true);
+  const enqSingle = rpcCalls.find(c => c.payload.action === "enqueue_print_job");
+  assert.equal(enqSingle.payload.label_type, "anydesk_barcode");
+  assert.equal(enqSingle.payload.iot_id, "");
+
+  // 10. Chế độ auto: in hàng loạt tự tách anydesk_barcode (không IoT) và box_15x40 (có IoT); in lẻ bỏ trống prompt tự chọn anydesk_barcode
+  sandbox.onPrintLabelTemplateChange("auto");
+  sandbox.state.devices = [
+    { mac: "AA0000000001", anydesk_id: "111222333", iot_id: "" },
+    { mac: "AA0000000002", anydesk_id: "444555666", iot_id: "12345" }
+  ];
+  sandbox.state.selectedMacs = new Set(["AA0000000001", "AA0000000002"]);
+  rpcCalls.length = 0;
+  await sandbox.printSelectedDevices();
+  const enqBatch = rpcCalls.find(c => c.payload.action === "enqueue_print_job");
+  assert.deepEqual(enqBatch.payload.items, [
+    { anydesk_id: "111222333", iot_id: "", label_type: "anydesk_barcode" },
+    { anydesk_id: "444555666", iot_id: "12345", label_type: "box_15x40" }
+  ]);
+
+  promptOpened = false;
+  rpcCalls.length = 0;
+  const okAutoBlankPrompt = await sandbox.printDeviceLabel("777888999", "");
+  assert.equal(okAutoBlankPrompt, true);
+  assert.equal(promptOpened, true, "Chế độ auto với box lẻ không IoT vẫn hiện prompt để tùy chọn nhập IoT");
+  const enqAutoBlank = rpcCalls.find(c => c.payload.action === "enqueue_print_job");
+  assert.equal(enqAutoBlank.payload.label_type, "anydesk_barcode");
+  assert.equal(enqAutoBlank.payload.iot_id, "");
 
   console.log("✅ Frontend Browser Print Host, USB coexistence & logout cleanup tests passed");
 }
