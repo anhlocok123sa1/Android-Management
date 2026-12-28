@@ -443,29 +443,6 @@ class Stage2Frame(tk.Frame):
                 messagebox.showwarning("Thiếu AnyDesk ID", f"Box MAC {mac} chưa có AnyDesk ID để tạo mã vạch!")
                 continue
 
-            # Nếu máy chưa có mã IoT -> hiện popup hỏi nhanh
-            if not iot_id or iot_id == "-" or iot_id.lower() == "none":
-                val = simpledialog.askstring(
-                    "Nhập Mã IoT",
-                    f"Box AnyDesk: {ad_id}\nĐịa chỉ MAC: {mac}\n\nNhập Mã IoT để in lên tem (VD: 11250), hoặc để trống để in mẫu chỉ AnyDesk + Mã vạch:",
-                    initialvalue="",
-                    parent=self
-                )
-                if val is None:
-                    # Bỏ qua box này
-                    continue
-                iot_id = val.strip()
-                if iot_id:
-                    dev["iot_id"] = iot_id
-                    # Đồng bộ lên Google Sheet nếu có webhook
-                    if self.webhook:
-                        def _sync(m=mac, ad=ad_id, p=dev.get("project", ""), s=dev.get("software", ""), mi=dev.get("mac_ics", ""), iot=iot_id):
-                            try:
-                                self.webhook.register_device(m, ad, p, s, mi, iot_id=iot)
-                            except Exception:
-                                pass
-                        threading.Thread(target=_sync, daemon=True).start()
-
             if iot_id and iot_id != "-" and iot_id.lower() != "none":
                 ok, msg = print_box_label(anydesk_id=ad_id, iot_id=iot_id)
             else:

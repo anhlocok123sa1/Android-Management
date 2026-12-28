@@ -5268,6 +5268,8 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
   if (mode === "anydesk_barcode" || mode === "anydesk_only") {
     resolvedLabelType = mode;
     finalIot = "";
+  } else if (mode === "auto" && !finalIot) {
+    resolvedLabelType = "anydesk_barcode";
   } else {
     if (!finalIot && !options.skipIotPrompt) {
       const userVal = await openInputPromptModal({

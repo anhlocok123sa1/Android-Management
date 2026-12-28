@@ -610,10 +610,18 @@ async function testFrontendPrintRoutingAndHost() {
   rpcCalls.length = 0;
   const okAutoBlankPrompt = await sandbox.printDeviceLabel("777888999", "");
   assert.equal(okAutoBlankPrompt, true);
-  assert.equal(promptOpened, true, "Chế độ auto với box lẻ không IoT vẫn hiện prompt để tùy chọn nhập IoT");
+  assert.equal(promptOpened, false, "Chế độ auto với box lẻ không IoT phải in thẳng anydesk_barcode, không mở popup xác nhận");
   const enqAutoBlank = rpcCalls.find(c => c.payload.action === "enqueue_print_job");
   assert.equal(enqAutoBlank.payload.label_type, "anydesk_barcode");
   assert.equal(enqAutoBlank.payload.iot_id, "");
+
+  // Chế độ box_15x40 (chủ động chọn mẫu chuẩn) với box không IoT vẫn mở popup nhập IoT
+  sandbox.onPrintLabelTemplateChange("box_15x40");
+  promptOpened = false;
+  rpcCalls.length = 0;
+  const okStandardPrompt = await sandbox.printDeviceLabel("777888999", "");
+  assert.equal(okStandardPrompt, true);
+  assert.equal(promptOpened, true, "Chế độ box_15x40 với box không IoT vẫn mở popup nhập IoT");
 
   console.log("✅ Frontend Browser Print Host, USB coexistence & logout cleanup tests passed");
 }

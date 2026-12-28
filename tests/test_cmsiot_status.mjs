@@ -756,7 +756,7 @@ async function testFeatureFlagEnabledAndKillSwitchGuard() {
     assert.ok(txtUserTag && !/\bdisabled\b/.test(txtUserTag), "#txtCmsIotUser must be enabled");
     assert.ok(txtPassTag && !/\bdisabled\b/.test(txtPassTag), "#txtCmsIotPass must be enabled");
     assert.ok(btnSaveTag && !/\bdisabled\b/.test(btnSaveTag), "#btnSaveCmsIot must be enabled");
-    assert.ok(html.includes("app.js?v=20261228a"), "index.html must bump app.js cache-buster to 20261228a");
+    assert.ok(html.includes("app.js?v=20261228b"), "index.html must bump app.js cache-buster to 20261228b");
     assert.match(html, /app\.js\?v=20261228[a-z]/, "index.html must match /app\\.js\\?v=20261228[a-z]/");
   }
 
