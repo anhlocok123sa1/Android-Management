@@ -206,12 +206,21 @@ function isAllowedExternalUrl(rawUrl) {
 }
 
 function formatSerialDevices(portList) {
-  const list = Array.isArray(portList) ? portList : [];
+  const list = Array.isArray(portList) ? [...portList] : [];
+  const isUsbSerial = (p) => {
+    const label = `${p.displayName || ""} ${p.portName || ""}`;
+    if (/bluetooth/i.test(label)) return false;
+    return Boolean(p.vendorId) || /usb|ftdi|ch340|cp210|pl2303|serial port/i.test(label);
+  };
+  list.sort((a, b) => Number(isUsbSerial(b)) - Number(isUsbSerial(a)));
   return list.map((p) => {
     const id = String(p.portId || "");
-    const name = String(p.displayName || p.portName || "Cổng Serial");
+    const baseName = String(p.displayName || p.portName || "Cổng Serial");
+    const name = p.portName && !baseName.includes(p.portName)
+      ? `${baseName} (${p.portName})`
+      : baseName;
     const parts = [];
-    if (p.portName && p.portName !== name) parts.push(p.portName);
+    if (p.portName) parts.push(p.portName);
     if (p.vendorId) parts.push(`VID:${p.vendorId}`);
     if (p.productId) parts.push(`PID:${p.productId}`);
     return {
@@ -495,7 +504,7 @@ function wireSessionAndPickers(win) {
       win.webContents.send("sgl:device-picker-open", {
         requestId,
         kind: "serial",
-        title: "Chọn cổng Bluetooth COM (Serial)",
+        title: "Chọn cổng COM (Serial)",
         devices: formatSerialDevices(ports),
       });
     } else {

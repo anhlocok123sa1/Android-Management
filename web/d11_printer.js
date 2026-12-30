@@ -342,16 +342,60 @@
     return canvasToGrayscale(ctx);
   }
 
+  function formatIotBarcodeCaption(iotClean) {
+    const s = String(iotClean || "").trim();
+    if (!s) return "IoT: 00000";
+    return /^iot(?:\b|[-_])/i.test(s) ? s : `IoT: ${s}`;
+  }
+
+  function renderIotBarcodeLabel15x40Grayscale(iotId) {
+    const { ctx } = createLabelCanvas();
+    const iotClean = String(iotId || "").trim() || "00000";
+    const encoded = encodeCode128(iotClean);
+
+    const safeLeft = 6;
+    const safeWidth = 280;
+    const modulePx = encoded.totalModules * 3 <= 240
+      ? 3
+      : (encoded.totalModules * 2 <= 256 ? 2 : 1);
+    const bcWidth = encoded.totalModules * modulePx;
+    const bcX = safeLeft + Math.floor((safeWidth - bcWidth) / 2);
+    const bcY = 6;
+    const barHeight = 52;
+
+    drawCode128OnCanvas(ctx, encoded.modules, bcX, bcY, modulePx, barHeight);
+
+    const caption = formatIotBarcodeCaption(iotClean);
+    let chosenSz = 16;
+    for (let sz = 24; sz >= 16; sz -= 2) {
+      ctx.font = `700 ${sz}px Arial, "Segoe UI", Tahoma, sans-serif`;
+      chosenSz = sz;
+      if (ctx.measureText(caption).width <= safeWidth) break;
+    }
+
+    ctx.fillStyle = "#000000";
+    ctx.font = `700 ${chosenSz}px Arial, "Segoe UI", Tahoma, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(caption, safeLeft + Math.round(safeWidth / 2), bcY + barHeight + 6, safeWidth);
+
+    return canvasToGrayscale(ctx);
+  }
+
   function buildLabelPayload(anydeskId, iotId, options = {}) {
     const labelType = options.labelType === "anydesk_only"
       ? "anydesk_only"
-      : (options.labelType === "anydesk_barcode" ? "anydesk_barcode" : "box_15x40");
+      : (options.labelType === "anydesk_barcode"
+        ? "anydesk_barcode"
+        : (options.labelType === "iot_barcode" ? "iot_barcode" : "box_15x40"));
     const density = options.density == null ? 3 : options.density;
     const gray = labelType === "anydesk_only"
       ? renderAnydeskTextLabel15x40Grayscale(anydeskId)
       : (labelType === "anydesk_barcode"
         ? renderAnydeskBarcodeLabel15x40Grayscale(anydeskId)
-        : renderLabel15x40Grayscale(anydeskId, iotId));
+        : (labelType === "iot_barcode"
+          ? renderIotBarcodeLabel15x40Grayscale(iotId || anydeskId)
+          : renderLabel15x40Grayscale(anydeskId, iotId)));
     return packGrayscaleToD11Raster(gray, LABEL_LENGTH_PX, LABEL_WIDTH_PX, density);
   }
 
@@ -661,6 +705,7 @@
     encodeCode128,
     packGrayscaleToD11Raster,
     renderAnydeskBarcodeLabel15x40Grayscale,
+    renderIotBarcodeLabel15x40Grayscale,
     buildLabelPayload,
     connectSerial,
     connectBle,

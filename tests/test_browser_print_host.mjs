@@ -65,10 +65,13 @@ function testHtmlStructure() {
     assert.ok(html.includes(`id="${id}"`), `index.html phải có phần tử #${id}`);
   }
 
-  assert.ok(!/<summary>[\s\S]*?<h[1-6]/i.test(html), "Không được đặt thẻ heading bên trong <summary>");
+  assert.ok(!/<summary>(?:(?!<\/summary>)[\s\S])*?<h[1-6]/i.test(html), "Không được đặt thẻ heading bên trong <summary>");
   assert.match(html, /value="auto"/);
   assert.match(html, /value="anydesk_barcode"/);
   assert.match(html, /value="box_15x40"/);
+  assert.match(html, /id="btnIotSerialPrintBarcode"[^>]*data-perm="devices\.print"/);
+  assert.match(html, /id="btnEditPrintIotBarcode"[^>]*data-perm="devices\.print"/);
+  assert.match(html, /id="btnPrintStandaloneIotBarcode"[^>]*data-perm="devices\.print"/);
   console.log("✅ HTML structure & fallback ID preservation passed");
 }
 
@@ -239,6 +242,21 @@ async function testD11PrinterModule() {
   assert.ok(drawnRects.length > 10, "anydesk_barcode phải vẽ các vạch mã vạch Code 128");
   assert.deepEqual(drawnTexts.map((t) => t.txt), ["1233589246"]);
   assert.ok(!drawnTexts.some((t) => t.txt.includes("---")), "anydesk_barcode không được vẽ placeholder '---'");
+
+  // 5. iot_barcode draws Code 128 + formatted IoT caption (no double "IoT: IoT")
+  drawnTexts.length = 0;
+  drawnRects.length = 0;
+  const iotPkt1 = printer.buildLabelPayload("10211", "10211", { labelType: "iot_barcode", density: 3 });
+  assert.equal(iotPkt1.length, 3869);
+  assert.ok(drawnRects.length > 10, "iot_barcode phải vẽ các vạch mã vạch Code 128");
+  assert.deepEqual(drawnTexts.map((t) => t.txt), ["IoT: 10211"]);
+
+  drawnTexts.length = 0;
+  drawnRects.length = 0;
+  const iotPkt2 = printer.buildLabelPayload("IOT-9988", "IOT-9988", { labelType: "iot_barcode", density: 3 });
+  assert.equal(iotPkt2.length, 3869);
+  assert.ok(drawnRects.length > 10);
+  assert.deepEqual(drawnTexts.map((t) => t.txt), ["IOT-9988"]);
 
   console.log("✅ d11_printer.js Code128, raster packing, Serial & BLE tests passed");
 }
@@ -622,6 +640,39 @@ async function testFrontendPrintRoutingAndHost() {
   const okStandardPrompt = await sandbox.printDeviceLabel("777888999", "");
   assert.equal(okStandardPrompt, true);
   assert.equal(promptOpened, true, "Chế độ box_15x40 với box không IoT vẫn mở popup nhập IoT");
+
+  // 11. In tem Mã IoT + Mã vạch: direct host (iot_barcode), local USB (iot_barcode), Supabase queue (anydesk_barcode + iot_id -> decode lại iot_barcode)
+  directPrinted.length = 0;
+  sandbox.state.browserPrintHost.active = true;
+  sandbox.state.browserPrintHost.transport = "serial";
+  setPrinterConnected(true);
+  const okIotDirect = await sandbox.printIotBarcodeLabel("10211");
+  assert.equal(okIotDirect, true);
+  assert.equal(directPrinted[0].iot, "10211");
+  assert.equal(directPrinted[0].opts.labelType, "iot_barcode");
+  sandbox.state.browserPrintHost.active = false;
+  setPrinterConnected(false);
+
+  rpcCalls.length = 0;
+  sandbox.window.location.hostname = "127.0.0.1";
+  const okIotLocal = await sandbox.printIotBarcodeLabel("10211");
+  sandbox.window.location.hostname = "example.github.io";
+  assert.equal(okIotLocal, true);
+  const localIotCall = rpcCalls.find(c => String(c.url) === "/api/print_label");
+  assert.equal(localIotCall.payload.label_type, "iot_barcode");
+  assert.equal(localIotCall.payload.iot_id, "10211");
+
+  queueMode = "done";
+  rpcCalls.length = 0;
+  const okIotQueue = await sandbox.printIotBarcodeLabel("10211");
+  assert.equal(okIotQueue, true);
+  const enqIot = rpcCalls.find(c => c.payload.action === "enqueue_print_job");
+  assert.equal(enqIot.payload.label_type, "anydesk_barcode");
+  assert.equal(enqIot.payload.iot_id, "10211");
+  assert.equal(enqIot.payload.anydesk_id, "10211");
+  assert.equal(sandbox.resolveEffectivePrintJobLabelType("anydesk_barcode", "10211"), "iot_barcode");
+  assert.equal(sandbox.resolveEffectivePrintJobLabelType("anydesk_barcode", ""), "anydesk_barcode");
+  assert.equal(sandbox.resolveEffectivePrintJobLabelType("box_15x40", "10211"), "box_15x40");
 
   console.log("✅ Frontend Browser Print Host, USB coexistence & logout cleanup tests passed");
 }

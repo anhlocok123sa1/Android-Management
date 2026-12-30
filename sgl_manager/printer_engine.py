@@ -191,6 +191,56 @@ def render_anydesk_barcode_label_15x40(anydesk_id: str) -> Image.Image:
 
     return canvas.rotate(-90, expand=True)
 
+
+def render_iot_barcode_label_15x40(iot_id: str) -> Image.Image:
+    """Vẽ con tem 15x40mm chỉ gồm mã vạch Code 128 (mã hóa Mã IoT thuần) và nhãn chữ căn giữa."""
+    canvas_w, canvas_h = LABEL_LENGTH_PX, LABEL_WIDTH_PX  # 320 x 96
+    canvas = Image.new("L", (canvas_w, canvas_h), color=255)
+    draw = ImageDraw.Draw(canvas)
+
+    iot_clean = str(iot_id or "").strip() or "00000"
+    caption = iot_clean if re.match(r"^iot(?:\b|[-_])", iot_clean, re.IGNORECASE) else f"IoT: {iot_clean}"
+
+    code128 = barcode.get_barcode_class("code128")
+    writer = ImageWriter()
+    writer.dpi = 203
+    writer_options = {
+        "write_text": False,
+        "module_width": 0.25,
+        "module_height": 6.5,
+        "quiet_zone": 0.3,
+    }
+    bc = code128(iot_clean, writer=writer)
+    bc_img = bc.render(writer_options).convert("L")
+    bbox = Image.eval(bc_img, lambda x: 255 - x).getbbox()
+    bc_cropped = bc_img.crop(bbox) if bbox else bc_img
+
+    if bc_cropped.width > 256:
+        resample_nearest = getattr(getattr(Image, "Resampling", Image), "NEAREST")
+        bc_cropped = bc_cropped.resize((256, bc_cropped.height), resample=resample_nearest)
+
+    safe_left = 6
+    safe_w = 280
+    bc_x = safe_left + max(0, (safe_w - bc_cropped.width) // 2)
+    bc_y = 6
+    canvas.paste(bc_cropped, (bc_x, bc_y))
+
+    font_iot = get_best_font(size=16, bold=True)
+    for sz in range(24, 15, -2):
+        f_test = get_best_font(size=sz, bold=True)
+        txt_bbox = draw.textbbox((0, 0), caption, font=f_test)
+        font_iot = f_test
+        if (txt_bbox[2] - txt_bbox[0]) <= safe_w:
+            break
+
+    txt_bbox = draw.textbbox((0, 0), caption, font=font_iot)
+    tw = txt_bbox[2] - txt_bbox[0]
+    tx = safe_left + (safe_w - tw) // 2 - txt_bbox[0]
+    ty = bc_y + bc_cropped.height + 6 - txt_bbox[1]
+    draw.text((tx, ty), caption, fill=0, font=font_iot)
+
+    return canvas.rotate(-90, expand=True)
+
 def build_d11_raster_payload(img: Image.Image, density: int = 3) -> bytes:
     """
     Đóng gói dữ liệu ảnh nhãn thành chuỗi byte nhị phân chuẩn giao thức AiYin D11S / Fichero:
@@ -337,6 +387,34 @@ def print_anydesk_barcode_label(anydesk_id: str, printer_name: str = PRINTER_NAM
             win32print.ClosePrinter(hPrinter)
 
         return True, f"Đã in tem mã vạch AnyDesk ({anydesk_id}) thành công"
+    except Exception as e:
+        return False, f"Lỗi khi gửi lệnh in: {str(e)}"
+
+
+def print_iot_barcode_label(iot_id: str, printer_name: str = PRINTER_NAME) -> Tuple[bool, str]:
+    """In tem mã vạch Code 128 + Mã IoT ra máy in AiYin_D11."""
+    if os.environ.get("SGL_MOCK_PRINT") == "1":
+        return True, f"[MOCK] Đã in tem mã vạch IoT giả lập ({iot_id})"
+
+    try:
+        if not ensure_printer_installed(printer_name):
+            return False, f"Không tìm thấy máy in '{printer_name}' trên Windows và không thể tự động kết nối USB001."
+
+        img = render_iot_barcode_label_15x40(iot_id=iot_id)
+        raw_payload = build_d11_raster_payload(img)
+
+        hPrinter = win32print.OpenPrinter(printer_name)
+        try:
+            job_name = f"IotBarcode_{iot_id}"
+            win32print.StartDocPrinter(hPrinter, 1, (job_name, None, "RAW"))
+            win32print.StartPagePrinter(hPrinter)
+            win32print.WritePrinter(hPrinter, raw_payload)
+            win32print.EndPagePrinter(hPrinter)
+            win32print.EndDocPrinter(hPrinter)
+        finally:
+            win32print.ClosePrinter(hPrinter)
+
+        return True, f"Đã in tem mã vạch IoT ({iot_id}) thành công"
     except Exception as e:
         return False, f"Lỗi khi gửi lệnh in: {str(e)}"
 

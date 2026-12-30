@@ -266,7 +266,7 @@ function renderPickerDevices(devices, kind) {
     pickerState.emptyEl.style.display = "block";
     pickerState.emptyEl.textContent = kind === "bluetooth"
       ? "Đang quét thiết bị Bluetooth BLE xung quanh... Hãy bật máy in AiYin D11S."
-      : "Chưa phát hiện cổng Bluetooth COM / Serial nào. Hãy ghép đôi máy in trong cài đặt hệ thống rồi thử lại.";
+      : "Chưa phát hiện cổng COM / Serial nào. Hãy kiểm tra cáp USB-TTL (FTDI) hoặc ghép đôi máy in rồi thử lại.";
     return;
   }
 
@@ -316,11 +316,11 @@ function openPickerDom(payload) {
   pickerState.devices = Array.isArray(payload && payload.devices) ? payload.devices : [];
   pickerState.titleEl.textContent = String(
     (payload && payload.title)
-      || (kind === "bluetooth" ? "Chọn máy in Bluetooth BLE" : "Chọn cổng Bluetooth COM (Serial)")
+      || (kind === "bluetooth" ? "Chọn máy in Bluetooth BLE" : "Chọn cổng COM (Serial)")
   );
   pickerState.hintEl.textContent = kind === "bluetooth"
     ? "Danh sách sẽ tự động cập nhật khi phát hiện thiết bị BLE mới."
-    : "Chọn cổng COM / Serial tương ứng với máy in nhãn nhiệt AiYin D11S.";
+    : "Chọn cổng COM / Serial tương ứng với mạch IoT (USB-TTL / FTDI) hoặc máy in nhãn nhiệt AiYin D11S.";
   renderPickerDevices(pickerState.devices, kind);
   pickerState.backdrop.classList.add("is-open");
 }

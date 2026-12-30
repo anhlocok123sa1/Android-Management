@@ -4443,3 +4443,149 @@ dialog.sgl-native-dialog::backdrop {
     border-left: none;
   }
 }
+
+/* ==========================================================================
+   MẠCH IOT (WEB SERIAL / COM)
+   ========================================================================== */
+body.no-web-serial .iot-serial-only {
+  display: none !important;
+}
+
+.modal-highlight-bar.is-cyan {
+  background: var(--accent-cyan-dim);
+  border-color: var(--accent-cyan);
+}
+
+.modal-highlight-bar.is-cyan strong {
+  color: var(--accent-cyan-text);
+}
+
+.iot-serial-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.iot-serial-card {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-cyan);
+  background: var(--bg-elevated);
+}
+
+.iot-serial-id-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.iot-serial-id-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.iot-serial-id-val {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--accent-cyan-text);
+  line-height: 1.2;
+}
+
+.iot-serial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.iot-serial-meta-grid {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.iot-serial-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.iot-serial-meta-key {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.iot-serial-meta-val {
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.iot-serial-admin-box {
+  margin-bottom: 12px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.iot-serial-admin-box summary {
+  padding: 9px 12px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-amber-text);
+}
+
+.iot-serial-admin-body {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.iot-serial-log-wrap {
+  margin-bottom: 4px;
+}
+
+.iot-serial-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.iot-serial-log-head label {
+  margin-bottom: 0;
+}
+
+.iot-serial-log {
+  margin: 0;
+  padding: 10px 12px;
+  min-height: 92px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .iot-serial-meta-grid {
+    grid-template-columns: 1fr;
+  }
+}

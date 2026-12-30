@@ -16,7 +16,12 @@ import urllib.request
 import webbrowser
 from sgl_manager.config import DEFAULT_ANYDESK_PASS, WEBHOOK_URL, open_anydesk_session
 from sgl_manager.kill_switch import KillSwitchGuard, KillSwitchStatus
-from sgl_manager.printer_engine import print_anydesk_barcode_label, print_anydesk_only_label, print_box_label
+from sgl_manager.printer_engine import (
+    print_anydesk_barcode_label,
+    print_anydesk_only_label,
+    print_box_label,
+    print_iot_barcode_label,
+)
 from sgl_manager.token_store import load_token_dict, save_token_dict
 from sgl_manager.webhook import WebhookClient
 
@@ -284,7 +289,9 @@ def run_supabase_print_queue_once(host_id: str, host_name: str) -> tuple:
         iot_id = str(job.get("iot_id") or "").strip()
         label_type = str(job.get("label_type") or "box_15x40").strip().lower()
         try:
-            if label_type == "anydesk_only":
+            if label_type == "iot_barcode" or (label_type == "anydesk_barcode" and iot_id and iot_id != "-"):
+                ok_print, msg_print = print_iot_barcode_label(iot_id or anydesk_id)
+            elif label_type == "anydesk_only":
                 ok_print, msg_print = print_anydesk_only_label(anydesk_id)
             elif label_type == "anydesk_barcode":
                 ok_print, msg_print = print_anydesk_barcode_label(anydesk_id)
@@ -614,7 +621,14 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 ad_id = str(data.get("anydesk_id", "")).strip()
                 iot_id = str(data.get("iot_id", "")).strip()
                 label_type = str(data.get("label_type") or "box_15x40").strip().lower()
-                if not ad_id:
+                if label_type == "iot_barcode" or (label_type == "anydesk_barcode" and iot_id and iot_id != "-"):
+                    target_iot = iot_id or ad_id
+                    if not target_iot:
+                        resp = {"status": "error", "message": "Thiếu Mã IoT để in tem mã vạch"}
+                    else:
+                        ok, msg = print_iot_barcode_label(target_iot)
+                        resp = {"status": "ok" if ok else "error", "message": msg}
+                elif not ad_id:
                     resp = {"status": "error", "message": "Thiếu AnyDesk ID để in nhãn"}
                 elif label_type == "anydesk_only":
                     ok, msg = print_anydesk_only_label(ad_id)

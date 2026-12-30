@@ -360,6 +360,15 @@
             <span id="badgeSidebarPrintHost" class="nav-host-pill" hidden>LIVE</span>
           </button>
 
+          <button type="button" id="btnSidebarIotSerial" class="sidebar-link iot-serial-only" data-perm="devices.edit" onclick="openIotSerialModal()" title="Đọc &amp; Cấu Hình Mạch IoT qua cổng COM (USB-TTL / FTDI)">
+            <svg class="ic-cyan" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="2" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <span class="nav-label">Mạch IoT (COM)</span>
+            <span id="badgeSidebarIotSerial" class="nav-host-pill" hidden>COM</span>
+          </button>
+
           <a id="btnOpenSheetTop" data-perm="settings.manage" href="https://supabase.com/dashboard/project/ecxzwxjalcifpiuskdty/editor" target="_blank" rel="noopener" class="sidebar-link" title="Mở Supabase Bảng">
             <svg class="ic-cyan" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <ellipse cx="12" cy="5" rx="9" ry="3" stroke="currentColor" stroke-width="1.8"/>
@@ -1534,6 +1543,9 @@
             <label for="txtAddIot">Mã IoT (Mạch IoT)</label>
             <div class="inline-input-group">
               <input type="text" id="txtAddIot" name="iot_id" class="input-control mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" placeholder="VD: 11738" />
+              <button type="button" class="btn btn-outline btn-sm iot-serial-only" id="btnAddReadIotSerial" data-perm="devices.edit" onclick="readIotSerialIntoInput('txtAddIot')" title="Đọc trực tiếp Mã IoT từ mạch qua cáp USB-TTL / COM">
+                Đọc COM
+              </button>
               <button type="button" class="btn btn-cyan btn-sm" id="btnAddLookupCms" data-perm="devices.check_iot" onclick="lookupSingleIotInModal()" title="Tra cứu nhanh trạng thái từ cmsiot.saigoniot.vn">
                 Tra CMS
               </button>
@@ -1675,7 +1687,15 @@
 
       <div class="form-row">
         <label for="txtEditIotValue">Mã IoT (Quét bằng súng barcode hoặc gõ tay)</label>
-        <input type="text" id="txtEditIotValue" class="input-control mono" placeholder="Nhập Mã IoT (VD: 11250, IOT-9988...)" autocomplete="off" onkeydown="if(event.key==='Enter') confirmSaveEditIot()" />
+        <div class="inline-input-group">
+          <input type="text" id="txtEditIotValue" class="input-control mono" placeholder="Nhập Mã IoT (VD: 11250, IOT-9988...)" autocomplete="off" onkeydown="if(event.key==='Enter') confirmSaveEditIot()" />
+          <button type="button" class="btn btn-outline btn-sm iot-serial-only" id="btnEditReadIotSerial" data-perm="devices.edit" onclick="readIotSerialIntoInput('txtEditIotValue')" title="Đọc trực tiếp Mã IoT từ mạch qua cáp USB-TTL / COM">
+            Đọc COM
+          </button>
+          <button type="button" class="btn btn-success btn-sm" id="btnEditPrintIotBarcode" data-perm="devices.print" onclick="printIotBarcodeFromInput('txtEditIotValue')" title="In tem Mã IoT kèm mã vạch Code 128">
+            In IoT
+          </button>
+        </div>
       </div>
 
       <div class="form-row">
@@ -2245,7 +2265,136 @@
       </details>
 
       <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="btnPrintStandaloneIotBarcode" data-perm="devices.print" style="margin-right:auto;" onclick="promptAndPrintIotBarcode()" title="Nhập nhanh Mã IoT bất kỳ để in tem mã vạch Code 128">In Tem Mã IoT Lẻ</button>
         <button type="button" class="btn btn-outline" onclick="closeModal('modalPrinterHost')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 10: ĐỌC & CẤU HÌNH MẠCH IOT QUA CỔNG COM (WEB SERIAL)           -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="modalIotSerial" role="dialog" aria-modal="true" aria-labelledby="modalIotSerialTitle">
+    <div class="modal-box modal-box-md">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span class="modal-icon is-cyan" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <rect x="6" y="6" width="12" height="12" rx="2" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <h2 class="modal-title" id="modalIotSerialTitle">Đọc &amp; Cấu Hình Mạch IoT (COM / Serial)</h2>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeIotSerialModal()" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div id="barIotSerialStatus" class="modal-highlight-bar is-cyan" aria-live="polite">
+        <span id="lblIotSerialPortState">Chưa kết nối cổng COM mạch IoT</span>
+        <span id="badgeIotSerialState" class="badge badge-offline">NGẮT KẾT NỐI</span>
+      </div>
+
+      <div id="barIotSerialTarget" class="info-strip" hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.8"/><line x1="12" y1="16" x2="12" y2="12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="8" r="1" fill="currentColor"/></svg>
+        <span id="lblIotSerialTargetText">Chế độ đọc trực tiếp vào form</span>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="selIotSerialBaud">Baud rate</label>
+          <select id="selIotSerialBaud" class="select-control mono">
+            <option value="2400">2400</option>
+            <option value="4800">4800</option>
+            <option value="9600">9600</option>
+            <option value="19200">19200</option>
+            <option value="38400" selected>38400 (Mặc định IoT)</option>
+            <option value="57600">57600</option>
+            <option value="115200">115200</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="txtIotSerialPassword">Mật khẩu mạch IoT ($LOGIN)</label>
+          <div class="inline-input-group">
+            <input type="password" id="txtIotSerialPassword" class="input-control mono" placeholder="Chỉ lưu tạm trong phiên" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();iotSerialConnectAndRead();}" />
+            <button type="button" class="btn btn-outline btn-sm" id="btnIotSerialClearPass" onclick="iotSerialClearSavedPassword()" title="Xóa mật khẩu đã lưu tạm trong phiên này" hidden>Xóa</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="iot-serial-toolbar">
+        <button type="button" class="btn btn-primary btn-sm" id="btnIotSerialConnectRead" onclick="iotSerialConnectAndRead()">Kết nối &amp; Đọc Info</button>
+        <button type="button" class="btn btn-outline btn-sm" id="btnIotSerialPickPort" onclick="iotSerialPickPort()">Đổi cổng COM</button>
+        <button type="button" class="btn btn-outline btn-sm" id="btnIotSerialDisconnect" onclick="iotSerialDisconnect()" disabled>Ngắt COM</button>
+      </div>
+
+      <div id="iotSerialResultCard" class="iot-serial-card" hidden>
+        <div class="iot-serial-id-row">
+          <div>
+            <div class="iot-serial-id-label">MÃ IOT (DEVICE ID)</div>
+            <div id="lblIotSerialId" class="iot-serial-id-val mono">--</div>
+          </div>
+          <div class="iot-serial-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btnIotSerialApplyForm" onclick="iotSerialApplyToForm()" hidden>Điền vào form</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="iotSerialFindDevice()">Tìm Box</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="iotSerialCopyId()">Copy Mã</button>
+            <button type="button" class="btn btn-success btn-sm" id="btnIotSerialPrintBarcode" data-perm="devices.print" onclick="iotSerialPrintBarcode()" title="In tem Mã IoT kèm mã vạch Code 128">In Mã IoT</button>
+            <button type="button" class="btn btn-cyan btn-sm" data-perm="devices.check_iot" onclick="iotSerialLookupCms()">Tra CMS</button>
+          </div>
+        </div>
+        <div id="lblIotSerialCmsResult" class="field-hint"></div>
+        <div id="gridIotSerialMeta" class="iot-serial-meta-grid"></div>
+      </div>
+
+      <details id="secIotSerialAdmin" class="iot-serial-admin-box" data-perm="settings.manage">
+        <summary>Cấu hình nâng cao (Chỉ Quản trị — ghi xuống mạch)</summary>
+        <div class="iot-serial-admin-body">
+          <div class="form-row">
+            <label for="selIotSerialWriteCmd">Lệnh ghi cấu hình</label>
+            <div class="inline-input-group">
+              <select id="selIotSerialWriteCmd" class="select-control" onchange="iotSerialOnWriteCmdChange(this.value)">
+                <option value="domain">Domain ($DOMAIN)</option>
+                <option value="serverip">Server IP ($SIP)</option>
+                <option value="port">Port ($SPORT)</option>
+                <option value="id">Device ID ($DVID)</option>
+                <option value="active">Kích hoạt ($ACTIVE)</option>
+              </select>
+              <input type="text" id="txtIotSerialWriteVal" class="input-control mono" placeholder="VD: cmsiot.saigoniot.vn" autocomplete="off" />
+              <button type="button" class="btn btn-amber btn-sm" id="btnIotSerialWriteSend" onclick="iotSerialSendWriteCommand()" disabled>Ghi xuống mạch</button>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label for="txtIotSerialRawCmd">Gửi lệnh tay</label>
+            <div class="inline-input-group">
+              <select id="selIotSerialPreset" class="select-control mono" onchange="iotSerialOnPresetChange(this.value)">
+                <option value="">-- Lệnh mẫu --</option>
+                <option value="$INFO\r\n">$INFO\r\n</option>
+                <option value="$LOG\r\n">$LOG\r\n</option>
+                <option value="$RLOG\r\n">$RLOG\r\n</option>
+                <option value="$EXIT\r\n">$EXIT\r\n</option>
+              </select>
+              <input type="text" id="txtIotSerialRawCmd" class="input-control mono" placeholder="VD: $LOG\r\n" autocomplete="off" />
+              <button type="button" class="btn btn-outline btn-sm" id="btnIotSerialSendRaw" onclick="iotSerialSendRawCommand()" disabled>Gửi lệnh</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div class="form-row iot-serial-log-wrap">
+        <div class="iot-serial-log-head">
+          <label for="txtIotSerialLog">Nhật ký UART (đã che mật khẩu &amp; KEY)</label>
+          <div class="iot-serial-actions">
+            <button type="button" class="btn btn-outline btn-sm" onclick="iotSerialClearLog()">Xóa log</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="iotSerialDownloadLog()">Tải log (.txt)</button>
+          </div>
+        </div>
+        <pre id="txtIotSerialLog" class="iot-serial-log mono"></pre>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" onclick="closeIotSerialModal()">Đóng</button>
       </div>
     </div>
   </div>
@@ -2275,8 +2424,9 @@
   <p class="visually-hidden">Thông báo trình đọc màn hình</p>
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="d11_printer.js?v=20261228a"></script>
-  <script src="app.js?v=20261230a"></script>
+  <script src="d11_printer.js?v=20261230b"></script>
+  <script src="app.js?v=20261230b"></script>
   <script src="ai_assistant.js?v=20261230a"></script>
+  <script src="iot_serial.js?v=20261230c"></script>
 </body>
 </html>

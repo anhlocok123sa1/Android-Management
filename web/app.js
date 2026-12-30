@@ -5262,19 +5262,63 @@ function resolveBatchPrintItem(device) {
     : { anydesk_id: ad, iot_id: "", label_type: "anydesk_barcode" };
 }
 
+function resolveEffectivePrintJobLabelType(labelType, iotId) {
+  const clean = String(labelType || "box_15x40").trim().toLowerCase();
+  if (clean === "iot_barcode") return "iot_barcode";
+  if (clean === "anydesk_barcode" && hasValidIotValue(iotId)) return "iot_barcode";
+  return clean || "box_15x40";
+}
+
+async function printIotBarcodeLabel(rawIotId) {
+  if (!requirePermission("devices.print")) return false;
+  const iotClean = String(rawIotId == null ? "" : rawIotId).trim();
+  if (!hasValidIotValue(iotClean)) {
+    showToast("❌ Vui lòng nhập Mã IoT hợp lệ để in tem mã vạch!", true);
+    return false;
+  }
+  if (!/^[\x20-\x7E]{1,32}$/.test(iotClean)) {
+    showToast("❌ Mã IoT chỉ hỗ trợ ký tự ASCII không dấu (1–32 ký tự) để tạo mã vạch Code 128.", true);
+    return false;
+  }
+  return printDeviceLabel(iotClean, iotClean, { labelType: "iot_barcode", skipIotPrompt: true });
+}
+
+function printIotBarcodeFromInput(inputId) {
+  const el = typeof document !== "undefined" ? document.getElementById(inputId) : null;
+  return printIotBarcodeLabel(el ? el.value : "");
+}
+
+async function promptAndPrintIotBarcode() {
+  if (!requirePermission("devices.print")) return false;
+  const val = await openInputPromptModal({
+    title: "In Tem Mã IoT + Mã Vạch",
+    message: "Nhập Mã IoT cần in tem mã vạch Code 128 (VD: 10211, 9714, IOT-9988):",
+    placeholder: "VD: 10211",
+    defaultValue: ""
+  });
+  if (val === null) return false;
+  return printIotBarcodeLabel(val);
+}
+
 async function printDeviceLabel(anydeskId, iotId, options = {}) {
   if (!requirePermission("devices.print")) return false;
+  const mode = options.labelType || getPreferredPrintLabelTemplate();
   const adClean = String(anydeskId || "").trim();
-  if (!adClean || adClean === "Chưa có") {
+  if (mode !== "iot_barcode" && (!adClean || adClean === "Chưa có")) {
     showToast("❌ Box chưa có AnyDesk ID để tạo mã vạch in!");
     return false;
   }
 
   let finalIot = hasValidIotValue(iotId) ? String(iotId).trim() : "";
-  const mode = options.labelType || getPreferredPrintLabelTemplate();
   let resolvedLabelType = "box_15x40";
 
-  if (mode === "anydesk_barcode" || mode === "anydesk_only") {
+  if (mode === "iot_barcode") {
+    resolvedLabelType = "iot_barcode";
+    if (!finalIot) {
+      showToast("❌ Thiếu Mã IoT để in tem mã vạch!", true);
+      return false;
+    }
+  } else if (mode === "anydesk_barcode" || mode === "anydesk_only") {
     resolvedLabelType = mode;
     finalIot = "";
   } else if (mode === "auto" && !finalIot) {
@@ -5322,14 +5366,19 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
     resolvedLabelType = finalIot ? "box_15x40" : (mode === "box_15x40" ? "box_15x40" : "anydesk_barcode");
   }
 
-  const labelDesc = resolvedLabelType === "anydesk_barcode"
-    ? "Chỉ AnyDesk + Mã vạch"
-    : (resolvedLabelType === "anydesk_only" ? "Chỉ số AnyDesk" : `IoT: ${finalIot || "---"}`);
+  const isIotOnlyBarcode = resolvedLabelType === "iot_barcode";
+  const labelDesc = isIotOnlyBarcode
+    ? "Mã IoT + Mã vạch"
+    : (resolvedLabelType === "anydesk_barcode"
+      ? "Chỉ AnyDesk + Mã vạch"
+      : (resolvedLabelType === "anydesk_only" ? "Chỉ số AnyDesk" : `IoT: ${finalIot || "---"}`));
+  const targetTitle = isIotOnlyBarcode ? `Mã IoT ${finalIot}` : `AnyDesk ${adClean}`;
+  const targetShort = isIotOnlyBarcode ? `Mã IoT ${finalIot}` : `Box ${adClean}`;
 
   // ƯU TIÊN 1: Chính máy này đang làm Host máy in (Cáp USB Desktop hoặc Bluetooth trực tiếp)
   const hs = state.browserPrintHost;
   if (hs && hs.active && hs.transport === "local") {
-    showToast(`⏳ Đang in trực tiếp qua cáp USB: AnyDesk ${adClean} (${labelDesc})...`);
+    showToast(`⏳ Đang in trực tiếp qua cáp USB: ${targetTitle} (${labelDesc})...`);
     try {
       await printViaDesktopUsbEndpoint(adClean, finalIot, {
         labelType: resolvedLabelType,
@@ -5337,7 +5386,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
       });
       hs.printedCount += 1;
       renderBrowserPrintHostUI();
-      showToast(`🖨️ In tem thành công cho Box ${adClean} (Cáp USB trực tiếp)!`);
+      showToast(`🖨️ In tem thành công cho ${targetShort} (Cáp USB trực tiếp)!`);
       return true;
     } catch (err) {
       const msg = (err && err.message) ? err.message : String(err);
@@ -5346,7 +5395,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
     }
   }
   if (hs && hs.active && typeof SglD11Printer !== "undefined" && SglD11Printer.isConnected()) {
-    showToast(`⏳ Đang in trực tiếp qua Bluetooth: AnyDesk ${adClean} (${labelDesc})...`);
+    showToast(`⏳ Đang in trực tiếp qua Bluetooth: ${targetTitle} (${labelDesc})...`);
     try {
       await SglD11Printer.printLabel(adClean, finalIot, {
         labelType: resolvedLabelType,
@@ -5354,7 +5403,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
       });
       hs.printedCount += 1;
       renderBrowserPrintHostUI();
-      showToast(`🖨️ In tem thành công cho Box ${adClean} (Bluetooth trực tiếp)!`);
+      showToast(`🖨️ In tem thành công cho ${targetShort} (Bluetooth trực tiếp)!`);
       return true;
     } catch (err) {
       const msg = (err && err.message) ? err.message : String(err);
@@ -5387,7 +5436,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
     if (localRasterB64) {
       localBodyObj.raster_base64 = localRasterB64;
     }
-    showToast(`⏳ Đang gửi lệnh in tem qua máy in USB cục bộ: AnyDesk ${adClean} (${labelDesc})...`);
+    showToast(`⏳ Đang gửi lệnh in tem qua máy in USB cục bộ: ${targetTitle} (${labelDesc})...`);
     let noLocalUsbPrinter = false;
     try {
       const resp = await fetch("/api/print_label", {
@@ -5397,7 +5446,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
       });
       const result = await resp.json();
       if (result.status === "ok") {
-        showToast(`🖨️ In tem thành công cho Box ${adClean}!`);
+        showToast(`🖨️ In tem thành công cho ${targetShort}!`);
         return true;
       }
       if (result && result.code === "NO_LOCAL_USB_PRINTER") {
@@ -5416,13 +5465,15 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
   }
 
   // ƯU TIÊN 2: Đẩy lệnh qua Supabase Print Queue tới Browser Host đang online
+  // Tương thích ràng buộc CHECK hiện có của print_jobs (không cần chạy lại SQL migration)
   if (isUsingSupabaseBackend()) {
     try {
+      const queueLabelType = isIotOnlyBarcode ? "anydesk_barcode" : resolvedLabelType;
       const qRes = await apiPost({
         action: "enqueue_print_job",
         anydesk_id: adClean,
         iot_id: finalIot,
-        label_type: resolvedLabelType,
+        label_type: queueLabelType,
         require_online_host: true
       });
       if (qRes && qRes.code === "FORBIDDEN") {
@@ -5435,7 +5486,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
         const waitRes = await waitForPrintJobs([qRes.job_id], 20000);
         const job = Array.isArray(waitRes.jobs) ? waitRes.jobs[0] : null;
         if (job && job.status === "done") {
-          showToast(`🖨️ In tem thành công cho Box ${adClean} (Host: ${job.claimed_by_user || hostLabel})!`);
+          showToast(`🖨️ In tem thành công cho ${targetShort} (Host: ${job.claimed_by_user || hostLabel})!`);
           return true;
         }
         if (job && job.status === "failed") {
@@ -5464,7 +5515,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
   }
 
   // ƯU TIÊN 3 (FALLBACK USB): Máy in USB qua web_server.py (127.0.0.1:8080 hoặc Cloudflare Tunnel)
-  showToast(`⏳ Đang gửi lệnh in tem: AnyDesk ${adClean} (${labelDesc})...`);
+  showToast(`⏳ Đang gửi lệnh in tem: ${targetTitle} (${labelDesc})...`);
 
   // Đang ở GitHub Pages: ưu tiên thử 127.0.0.1:8080 trước (timeout kết nối ngắn)
   try {
@@ -5480,7 +5531,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
     if (localResp.ok) {
       const localResult = await localResp.json();
       if (localResult.status === "ok") {
-        showToast(`🖨️ In tem thành công cho Box ${adClean} (Máy in cục bộ)!`);
+        showToast(`🖨️ In tem thành công cho ${targetShort} (Máy in cục bộ)!`);
         return true;
       }
       showToast(`❌ Lỗi máy in: ${localResult.message || "Không thể in"}`, true);
@@ -5522,7 +5573,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
   try {
     const result = await sendToRemotePrintServer(targetServer);
     if (result.status === "ok") {
-      showToast(`🖨️ In tem thành công cho Box ${adClean}!`);
+      showToast(`🖨️ In tem thành công cho ${targetShort}!`);
       return true;
     }
     showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
@@ -5539,7 +5590,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
         try {
           const retryRes = await sendToRemotePrintServer(freshUrl);
           if (retryRes.status === "ok") {
-            showToast(`🖨️ In tem thành công cho Box ${adClean} (Đã tự cập nhật link máy in mới)!`);
+            showToast(`🖨️ In tem thành công cho ${targetShort} (Đã tự cập nhật link máy in mới)!`);
             return true;
           }
           showToast(`❌ Lỗi máy in: ${retryRes.message || "Không thể in"}`, true);
@@ -6185,16 +6236,21 @@ function renderBrowserPrintHostUI() {
         const meta = getPrintJobStatusMeta(job.status);
         const adText = escapeHtml(job.anydesk_id || "---");
         const iotText = escapeHtml(job.iot_id || "---");
-        const subLabelText = job.label_type === "anydesk_barcode"
-          ? "(Chỉ AnyDesk + Mã vạch)"
-          : (job.label_type === "anydesk_only" ? "(Chỉ số AnyDesk)" : `(IoT: ${iotText})`);
+        const effType = resolveEffectivePrintJobLabelType(job.label_type, job.iot_id);
+        const titleHtml = effType === "iot_barcode"
+          ? `Mã IoT ${iotText !== "---" ? iotText : adText} <span style="font-weight:400;">(Mã IoT + Mã vạch)</span>`
+          : `AnyDesk ${adText} <span style="font-weight:400;">${
+            effType === "anydesk_barcode"
+              ? "(Chỉ AnyDesk + Mã vạch)"
+              : (effType === "anydesk_only" ? "(Chỉ số AnyDesk)" : `(IoT: ${iotText})`)
+          }</span>`;
         const reqText = escapeHtml(job.requested_by || "Web");
         const hostUser = job.claimed_by_user ? ` • Host: ${escapeHtml(job.claimed_by_user)}` : "";
         const errText = job.error_message ? ` • Lỗi: ${escapeHtml(job.error_message)}` : "";
         return `
           <div class="printer-queue-item">
             <div class="printer-queue-item-meta">
-              <div class="printer-queue-item-title mono">AnyDesk ${adText} <span style="font-weight:400;">${subLabelText}</span></div>
+              <div class="printer-queue-item-title mono">${titleHtml}</div>
               <div class="printer-queue-item-sub">Gửi bởi: ${reqText}${hostUser}${errText}</div>
             </div>
             <span class="badge ${meta.cls}">${meta.text}</span>
@@ -6323,14 +6379,16 @@ async function pollBrowserPrintHostTick() {
       const job = hbRes.job;
       if (job && job.job_id) {
         try {
+          const effType = resolveEffectivePrintJobLabelType(job.label_type, job.iot_id);
+          const printTargetAd = effType === "iot_barcode" ? (job.iot_id || job.anydesk_id) : job.anydesk_id;
           if (hs.transport === "local") {
-            await printViaDesktopUsbEndpoint(job.anydesk_id, job.iot_id || "", {
-              labelType: job.label_type || "box_15x40",
+            await printViaDesktopUsbEndpoint(printTargetAd, job.iot_id || "", {
+              labelType: effType,
               density: hs.density || 3
             });
           } else {
-            await SglD11Printer.printLabel(job.anydesk_id, job.iot_id || "", {
-              labelType: job.label_type || "box_15x40",
+            await SglD11Printer.printLabel(printTargetAd, job.iot_id || "", {
+              labelType: effType,
               density: hs.density || 3
             });
           }
@@ -6341,7 +6399,10 @@ async function pollBrowserPrintHostTick() {
             host_id: hs.hostId,
             success: true
           }, { timeoutMs: 12000 }).catch(() => {});
-          showToast(`🖨️ Đã in tem cho ${job.requested_by || "Web"}: AnyDesk ${job.anydesk_id}`);
+          const doneLabel = effType === "iot_barcode"
+            ? `tem Mã IoT ${job.iot_id || job.anydesk_id}`
+            : `tem cho ${job.requested_by || "Web"}: AnyDesk ${job.anydesk_id}`;
+          showToast(`🖨️ Đã in ${doneLabel}`);
           if (Number(hbRes.pending_count || 0) > 0) {
             hasMorePending = true;
           }
