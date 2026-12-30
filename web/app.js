@@ -1029,6 +1029,9 @@ function applyRolePermissionsToUI() {
   if (typeof renderKillSwitchUI === "function") {
     renderKillSwitchUI();
   }
+  if (typeof syncAiAssistantUserContext === "function") {
+    syncAiAssistantUserContext();
+  }
 }
 
 function handleProjectsKpiClick() {
@@ -1352,6 +1355,12 @@ function togglePasswordVisibility() {
 function handleLogout(customMsg) {
   if (state.browserPrintHost && state.browserPrintHost.active) {
     stopBrowserPrintHost(true);
+  }
+  if (typeof resetAiAssistantChat === "function") {
+    resetAiAssistantChat(true);
+  }
+  if (typeof closeAiAssistantDrawer === "function") {
+    closeAiAssistantDrawer();
   }
   const prevSess = getStoredAuthSession();
   if (prevSess && prevSess.mode === "supabase_rbac" && prevSess.token && isUsingSupabaseBackend()) {

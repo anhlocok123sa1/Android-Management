@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261223l" />
+  <link rel="stylesheet" href="styles.css?v=20261230a" />
 </head>
 <body>
 
@@ -334,6 +334,13 @@
       <div class="sidebar-section">
         <div class="sidebar-section-label">TIỆN ÍCH NHANH</div>
         <div class="sidebar-quick-links">
+          <button type="button" id="btnSidebarAiAssistant" class="sidebar-link" data-any-perm="devices.view,qa.view,ota.deploy,templates.manage" onclick="openAiAssistantDrawer()" title="Trợ lý AI Hỏi–Đáp Fleet &amp; QA">
+            <svg class="ic-cyan" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+            <span class="nav-label">Trợ lý AI</span>
+          </button>
+
           <button type="button" class="sidebar-link" data-perm="qa.view" onclick="openQaStatsModal()" title="Thống Kê QA Tháng">
             <svg class="ic-emerald" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <line x1="18" y1="20" x2="18" y2="10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
@@ -424,6 +431,13 @@
       </div>
 
       <div class="workspace-actions">
+        <button type="button" id="btnOpenAiAssistant" class="btn btn-cyan btn-sm" data-any-perm="devices.view,qa.view,ota.deploy,templates.manage" onclick="openAiAssistantDrawer()" title="Mở Trợ lý AI hỏi–đáp thiết bị &amp; báo cáo QA">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+          </svg>
+          <span>Trợ lý AI</span>
+        </button>
+
         <button type="button" class="btn btn-outline btn-sm" onclick="refreshAllData()" title="Tải lại toàn bộ dữ liệu từ Cloud">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -2020,6 +2034,54 @@
   </dialog>
 
   <!-- ===================================================================== -->
+  <!-- DRAWER: TRỢ LÝ AI HỎI–ĐÁP FLEET & BÁO CÁO QA/DỰ ÁN (GEMINI API)       -->
+  <!-- ===================================================================== -->
+  <div id="drawerAiAssistant" class="ai-drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="aiDrawerTitle" aria-hidden="true" onclick="handleAiDrawerBackdropClick(event)">
+    <aside class="ai-drawer">
+      <div class="ai-drawer-header">
+        <div class="ai-drawer-title-group">
+          <div class="ai-drawer-title-row">
+            <svg class="ai-sparkle-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+            </svg>
+            <h2 id="aiDrawerTitle" class="ai-drawer-title">Trợ lý AI Fleet &amp; QA</h2>
+            <span id="aiModelBadge" class="ai-model-badge mono">Gemini 3.5 Flash-Lite</span>
+          </div>
+          <div id="aiScopePill" class="ai-scope-pill">Phạm vi: Toàn hệ thống</div>
+        </div>
+        <div class="ai-drawer-header-actions">
+          <button type="button" id="btnAiReset" class="btn btn-outline btn-sm" onclick="resetAiAssistantChat()" title="Bắt đầu cuộc hội thoại mới">Làm mới</button>
+          <button type="button" class="modal-close-btn" onclick="closeAiAssistantDrawer()" aria-label="Đóng Trợ lý AI">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="aiQuickPrompts" class="ai-quick-prompts" aria-label="Câu hỏi gợi ý"></div>
+
+      <div id="aiMessagesList" class="ai-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+
+      <form id="formAiAssistant" class="ai-composer" onsubmit="handleAiAssistantSubmit(event)" autocomplete="off">
+        <textarea
+          id="txtAiPrompt"
+          class="input-control ai-textarea"
+          rows="2"
+          maxlength="2000"
+          placeholder="Hỏi về box offline, bộ nhớ thấp, sản lượng QA tháng này, hoặc báo cáo bàn giao... (Enter để gửi)"
+          aria-label="Câu hỏi cho Trợ lý AI"
+        ></textarea>
+        <div class="ai-composer-actions">
+          <span class="ai-composer-hint">Chỉ đọc dữ liệu theo đúng phân quyền RBAC</span>
+          <div class="ai-composer-btns">
+            <button type="button" id="btnAiStop" class="btn btn-danger btn-sm" onclick="stopAiAssistantStream()" hidden>Dừng</button>
+            <button type="submit" id="btnAiSend" class="btn btn-primary btn-sm">Gửi</button>
+          </div>
+        </div>
+      </form>
+    </aside>
+  </div>
+
+  <!-- ===================================================================== -->
   <!-- MODAL 9: HOST MÁY IN XƯỞNG (BLUETOOTH TRỰC TIẾP & CLOUD)             -->
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="modalPrinterHost" role="dialog" aria-modal="true" aria-labelledby="modalPrinterHostTitle">
@@ -2214,6 +2276,7 @@
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="d11_printer.js?v=20261228a"></script>
-  <script src="app.js?v=20261228b"></script>
+  <script src="app.js?v=20261230a"></script>
+  <script src="ai_assistant.js?v=20261230a"></script>
 </body>
 </html>

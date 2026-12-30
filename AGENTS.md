@@ -11,6 +11,7 @@ Hệ thống quản lý hàng loạt Android Box truyền thanh thông minh (cà
 - **Database & API chính:** **Supabase PostgreSQL** (`backend/supabase_schema.sql`) giao tiếp qua RPC `public.sgl_webhook(payload jsonb)`.
 - **Hybrid Bridge:** **Google Apps Script** (`backend/Code.gs`, `DASHBOARD_ONLY_SHEET_MODE = true`) làm cầu nối cho APK đời cũ (chuyển tiếp heartbeat/register sang Supabase), đồng bộ External Google Sheets theo dự án, xuất `DASHBOARD`/`QA_Logs`, và proxy CMS IoT.
 - **Web Command Center:** `web/` (Vanilla HTML/CSS/JS), tự động deploy lên nhánh `gh-pages` khi push `web/**` vào `main`.
+- **AI Assistant (Gemini API):** Supabase Edge Function `supabase/functions/sgl-ai-assistant/` (Gemini Interactions API `gemini-3.5-flash-lite`, đổi được qua `GEMINI_MODEL`, + Function Calling + Streaming SSE, xác thực qua `sgl_webhook` + RBAC + Kill Switch) phục vụ ngăn kéo chat trên `web/ai_assistant.js`.
 - **Local Bridge (PC tại kho):** `web_server.py` (port `8080`) phục vụ in tem mã vạch cục bộ (`127.0.0.1:8080`), mở AnyDesk GUI kèm tự nhập mật khẩu, và tự đồng bộ link Cloudflare Tunnel (`bin/cloudflared.exe`) lên Cloud.
 - **On-device Agent:** `android_agent/` (Java, package `com.sgl.autosetup`) chạy ngầm trên Android Box, gửi heartbeat và polling task OTA.
 - **Cron tự động:** `.github/workflows/sgl-cron-sync.yml` chạy `scripts/cron_sync.py` mỗi 30 phút (keep-alive Supabase Free + sync `QA_Logs`) và 02:00 giờ VN hằng ngày (`full-sync`).
@@ -21,7 +22,8 @@ Hệ thống quản lý hàng loạt Android Box truyền thanh thông minh (cà
 
 | Khu vực | Đường dẫn | Vai trò |
 | :--- | :--- | :--- |
-| **Web UI** | `web/index.html`, `web/app.js`, `web/styles.css`, `web/d11_printer.js` | Giao diện quản trị v2.1 (Dashboard, QA payroll, OTA Deploy, Task Builder, RBAC User Management, Delta sync 4s `get_device_updates`, Browser Bluetooth Print Host `AiYin D11S`). |
+| **Web UI** | `web/index.html`, `web/app.js`, `web/styles.css`, `web/d11_printer.js`, `web/ai_assistant.js` | Giao diện quản trị v2.1 (Dashboard, QA payroll, OTA Deploy, Task Builder, RBAC User Management, Delta sync 4s `get_device_updates`, Browser Bluetooth Print Host `AiYin D11S`, Trợ lý AI Fleet & QA). |
+| **Edge Function** | `supabase/functions/sgl-ai-assistant/` (`index.ts`, `analytics.mjs`, `deno.json`) | Proxy Gemini API (`gemini-3.5-flash-lite`, đổi được qua `GEMINI_MODEL`) chỉ đọc dữ liệu Fleet/QA/OTA theo RBAC & `allowed_projects`, giữ `GEMINI_API_KEY` trong Supabase Secrets. |
 | **Backend SQL** | `backend/supabase_schema.sql` | Toàn bộ bảng (`devices`, `qa_logs`, `tasks`, `templates`, `heartbeats`, `app_settings`, `app_users`, `app_sessions`, `audit_logs`, `print_hosts`, `print_jobs`, `login_rate_limits`, `api_tokens`), RLS và hàm `sgl_webhook`. |
 | **Backend GAS** | `backend/Code.gs`, `backend/appsscript.json` | Middleware Google Apps Script (bridge Supabase, External Sheet sync, legacy APK compat). |
 | **Android Agent** | `android_agent/app/src/main/java/com/sgl/autosetup/` | `AgentService.java` (foreground service), `WebhookClient.java` (OkHttp3), `TaskExecutor.java` (HTTPS+allowlist+SHA-256), `DeviceInfo.java`, `IcsUiAutomator.java`, `ApkInstallHelper.java`, `PreShipCleaner.java`, `SmartWifiHelper.java`, `BootReceiver.java`, `MainActivity.java`, `Constants.java`. Release signing helper: `android_agent/scripts/init_release_keystore.ps1`. |
@@ -29,7 +31,7 @@ Hệ thống quản lý hàng loạt Android Box truyền thanh thông minh (cà
 | **Desktop App** | `desktop/` | Ứng dụng đa nền tảng Windows/macOS/Linux (Electron) đóng gói `web/`: `src/main.js`, `src/preload.js`, `src/local-bridge.js`, `src/anydesk.js`, `src/usb-printer.js`, `scripts/prepare-assets.mjs`. |
 | **PC App (Kho)** | `main.py`, `LAM_MASS_INSTALLER_1_v2.py`, `sgl_manager/` | Tool Tkinter tại kho: `adb_engine.py`, `printer_engine.py`, `token_store.py` (Windows DPAPI), `kill_switch.py` (Phích cắm hệ thống Fail-Closed), `lan_monitor.py` (Web LAN Live Monitor port 8088), `webhook.py`, `config.py`, `ui_stage1.py`, `ui_dashboard.py`, `ui_stage2.py`, `ui_task_builder.py`, `ui_onboarder.py`. |
 | **Scripts & CI** | `scripts/cron_sync.py`, `scripts/system_kill_switch.py`, `PHICH_CAM_HE_THONG.bat`, `.github/workflows/` | Đồng bộ định kỳ, công cụ Phích cắm hệ thống 1-click trên PC, deploy GitHub Pages & CI (`ci.yml`, `sync-gh-pages.yml`, `sgl-cron-sync.yml`). |
-| **Tests** | `tests/*.mjs`, `tests/test_*.py` | Test hồi quy cho RBAC, Master Kill Switch (`test_kill_switch.mjs`/`.py`), QA counter/payroll, add-device reliability, security group 1/2/3 (`test_security_group3.mjs`), print server/DPAPI và LAN Live Monitor. |
+| **Tests** | `tests/*.mjs`, `tests/test_*.py` | Test hồi quy cho RBAC, Master Kill Switch (`test_kill_switch.mjs`/`.py`), AI Assistant (`test_ai_assistant.mjs`), QA counter/payroll, add-device reliability, security group 1/2/3 (`test_security_group3.mjs`), print server/DPAPI và LAN Live Monitor. |
 | **Specs mới nhất** | `docs/superpowers/specs/` | Spec thiết kế cho RBAC (`2026-12-03`), QA Payroll (`2026-11-28`), Monthly QA Counter (`2026-11-27`), App Logo/Name (`2026-11-13`). |
 
 ### Thư mục/file nên BỎ QUA khi tìm kiếm code
@@ -63,6 +65,7 @@ node tests/test_rbac_permissions.mjs
 node tests/test_qa_logs_payroll.mjs
 node tests/test_monthly_qa_counter.mjs
 node tests/test_add_device_reliability.mjs
+node tests/test_ai_assistant.mjs
 node tests/test_browser_print_host.mjs
 node tests/test_desktop_app.mjs
 
