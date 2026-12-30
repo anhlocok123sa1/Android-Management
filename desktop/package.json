@@ -3,7 +3,8 @@
   "version": "1.1.0",
   "description": "SGL Smart Broadcast Cloud — Ứng dụng quản trị thiết bị truyền thanh đa nền tảng",
   "main": "src/main.js",
-  "author": "SGL Smart Broadcast",
+  "author": "Loc Le <anhlocok123sa1@gmail.com>",
+  "homepage": "https://github.com/anhlocok123sa1/Android-Management",
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
