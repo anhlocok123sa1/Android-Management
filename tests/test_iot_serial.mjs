@@ -93,6 +93,7 @@ function loadIotSerialInSandbox({ permissions = ["devices.edit"], onCommand, con
   const permSet = new Set(permissions);
   const toasts = [];
   const written = [];
+  const closedModals = [];
   let portClosed = false;
   let readerCancelled = false;
   let readQueue = [];
@@ -194,7 +195,7 @@ function loadIotSerialInSandbox({ permissions = ["devices.edit"], onCommand, con
     },
     showToast: (msg, isError) => toasts.push({ msg, isError: Boolean(isError) }),
     openModal: () => {},
-    closeModal: () => {},
+    closeModal: (id) => closedModals.push(id),
     handleBarcodeScannedCode: () => {},
     fetchCmsIotStatusesOnDemand: async () => ({}),
     interpretCmsIotStatus: () => ({ cls: "badge-online", label: "Online", detail: "" }),
@@ -213,6 +214,8 @@ function loadIotSerialInSandbox({ permissions = ["devices.edit"], onCommand, con
     sessionStorage,
     toasts,
     written,
+    closedModals,
+    pushIncoming,
     getPortState: () => ({ portClosed, readerCancelled }),
   };
 }
@@ -395,6 +398,34 @@ async function testMockWebSerialAndRbac() {
   const rawRes = await ctx3.api.iotSerialSendRawCommand();
   assert.equal(rawRes.ok, true);
   assert.equal(rawRes.command, "$LOG\r\n");
+
+  // Preset fallback when txtIotSerialRawCmd is empty
+  ctx3.elements.txtIotSerialRawCmd.value = "";
+  ctx3.elements.selIotSerialPreset.value = "$LOG\\r\\n";
+  const rawPresetRes = await ctx3.api.iotSerialSendRawCommand();
+  assert.equal(rawPresetRes.ok, true);
+  assert.equal(rawPresetRes.command, "$LOG\r\n");
+
+  // Split-chunk KEY masking must not leak the tail across chunk boundaries
+  ctx3.api.iotSerialClearLog();
+  ctx3.pushIncoming("[KEY : D8dX0dnZCkFMpd9uqna3GbPB");
+  await new Promise((r) => setTimeout(r, 15));
+  ctx3.pushIncoming("I8xFh4id]\r\n");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(ctx3.elements.txtIotSerialLog.textContent.includes("[KEY : D8dX***4id]"));
+  assert.ok(!ctx3.elements.txtIotSerialLog.textContent.includes("I8xFh4id]"), "Split chunk must NOT leak KEY tail");
+
+  // readIotSerialIntoInput keeps modal open for review instead of auto-applying & closing
+  ctx3.elements.txtAddIot.value = "";
+  ctx3.closedModals.length = 0;
+  await ctx3.api.readIotSerialIntoInput("txtAddIot");
+  assert.equal(ctx3.elements.lblIotSerialId.textContent, "9714");
+  assert.equal(ctx3.elements.txtAddIot.value, "", "Đọc COM must NOT auto-fill before user clicks Điền vào form");
+  assert.equal(ctx3.closedModals.length, 0, "Đọc COM must NOT auto-close modal");
+  ctx3.api.iotSerialApplyToForm();
+  assert.equal(ctx3.elements.txtAddIot.value, "9714");
+  assert.deepEqual(ctx3.closedModals, ["modalIotSerial"]);
+
   await ctx3.api.closeCurrentPort(false);
 
   console.log("✅ iot_serial mock Web Serial & RBAC tests passed");

@@ -4552,6 +4552,15 @@ body.no-web-serial .iot-serial-only {
   border-top: 1px solid var(--border-subtle);
 }
 
+.iot-serial-admin-body .inline-input-group .select-control {
+  width: auto;
+  flex: 0 0 155px;
+}
+
+.iot-serial-admin-body .inline-input-group .input-control {
+  min-width: 0;
+}
+
 .iot-serial-log-wrap {
   margin-bottom: 4px;
 }

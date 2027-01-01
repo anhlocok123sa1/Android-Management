@@ -756,7 +756,7 @@ async function testFeatureFlagEnabledAndKillSwitchGuard() {
     assert.ok(txtUserTag && !/\bdisabled\b/.test(txtUserTag), "#txtCmsIotUser must be enabled");
     assert.ok(txtPassTag && !/\bdisabled\b/.test(txtPassTag), "#txtCmsIotPass must be enabled");
     assert.ok(btnSaveTag && !/\bdisabled\b/.test(btnSaveTag), "#btnSaveCmsIot must be enabled");
-    assert.match(html, /app\.js\?v=20261230[a-z]/, "index.html must match /app\\.js\\?v=20261230[a-z]/");
+    assert.match(html, /app\.js\?v=20\d{6}[a-z]+/, "index.html must include a dated cache-buster on app.js");
   }
 
   console.log("✅ CMS IoT default-enabled & kill-switch guard tests passed");

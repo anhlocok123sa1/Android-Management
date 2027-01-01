@@ -23,6 +23,8 @@
     busy: false,
     targetInputId: "",
     lastParsed: null,
+    logCommitted: "",
+    logPendingRaw: "",
     logText: "",
     collector: null,
     disconnectListenerBoundPort: null,
@@ -260,13 +262,30 @@
   }
 
   function appendLog(text, prefix = "") {
-    const clean = maskSensitiveLogLine(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-    if (!clean) return;
-    const stamped = prefix ? `[${formatTimestamp()}] ${prefix} ${clean}\n` : clean;
-    serialState.logText += stamped;
-    if (serialState.logText.length > MAX_LOG_CHARS) {
-      serialState.logText = serialState.logText.slice(serialState.logText.length - MAX_LOG_CHARS);
+    const normalized = String(text === undefined || text === null ? "" : text)
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n");
+    if (!normalized) return;
+
+    if (prefix) {
+      if (serialState.logPendingRaw) {
+        serialState.logCommitted += `${maskSensitiveLogLine(serialState.logPendingRaw)}\n`;
+        serialState.logPendingRaw = "";
+      }
+      serialState.logCommitted += `[${formatTimestamp()}] ${prefix} ${maskSensitiveLogLine(normalized)}\n`;
+    } else {
+      const combined = serialState.logPendingRaw + normalized;
+      const parts = combined.split("\n");
+      serialState.logPendingRaw = parts.pop() || "";
+      for (const line of parts) {
+        serialState.logCommitted += `${maskSensitiveLogLine(line)}\n`;
+      }
     }
+
+    if (serialState.logCommitted.length > MAX_LOG_CHARS) {
+      serialState.logCommitted = serialState.logCommitted.slice(serialState.logCommitted.length - MAX_LOG_CHARS);
+    }
+    serialState.logText = serialState.logCommitted + maskSensitiveLogLine(serialState.logPendingRaw);
     const logEl = getEl("txtIotSerialLog");
     if (logEl) {
       logEl.textContent = serialState.logText;
@@ -792,7 +811,7 @@
 
     const pass = (getEl("txtIotSerialPassword") && getEl("txtIotSerialPassword").value) || getSessionPass();
     if ((serialState.port && serialState.readActive) || (hasAuthorizedPort && pass)) {
-      await iotSerialConnectAndRead({ autoApplyOnSuccess: true });
+      await iotSerialConnectAndRead({ autoApplyOnSuccess: false });
     }
   }
 
@@ -1013,7 +1032,11 @@
       return { ok: false };
     }
     const rawEl = getEl("txtIotSerialRawCmd");
-    const cmd = normalizeSerialEscapes(rawEl ? rawEl.value : "");
+    const presetEl = getEl("selIotSerialPreset");
+    const rawVal = (rawEl && rawEl.value.trim())
+      ? rawEl.value
+      : (presetEl ? presetEl.value : "");
+    const cmd = normalizeSerialEscapes(rawVal);
     if (!cmd.trim()) {
       toast("⚠️ Vui lòng nhập lệnh cần gửi.", true);
       return { ok: false };
@@ -1040,6 +1063,8 @@
   }
 
   function iotSerialClearLog() {
+    serialState.logCommitted = "";
+    serialState.logPendingRaw = "";
     serialState.logText = "";
     const logEl = getEl("txtIotSerialLog");
     if (logEl) logEl.textContent = "";
