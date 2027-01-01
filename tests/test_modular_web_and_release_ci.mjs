@@ -56,6 +56,8 @@ function testReleaseAndGhPagesWorkflows() {
   assert.ok(buildYml.includes("startsWith(github.ref, 'refs/tags/desktop-v')"));
   assert.match(buildYml, /contents:\s*write/);
   assert.ok(buildYml.includes("gh release create"));
+  assert.ok(buildYml.includes("GH_REPO: ${{ github.repository }}"), "release-desktop must pass GH_REPO so gh does not require local .git");
+  assert.ok(buildYml.includes('--repo "$GH_REPO"'), "gh release commands must pass --repo");
 
   const ghPagesYml = fs.readFileSync(path.join(ROOT, ".github", "workflows", "sync-gh-pages.yml"), "utf8");
   assert.ok(ghPagesYml.includes("DEPLOY_SHA"));
