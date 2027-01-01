@@ -20,9 +20,36 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Push web/ to gh-pages branch
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Stamp cache-busting ?v= and push web/ to gh-pages
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
         run: |
+          SHORT_SHA="${DEPLOY_SHA:0:8}"
+          STAMP="$(date -u +%Y%m%d)-${SHORT_SHA}"
+          STAGE_DIR="$(mktemp -d)"
+          cp -a web/. "$STAGE_DIR/"
+          node -e '
+            const fs = require("fs");
+            const p = process.argv[1];
+            const ver = process.argv[2];
+            let html = fs.readFileSync(p, "utf8");
+            html = html.replace(
+              /\b(href|src)="(?!https?:\/\/|\/\/|data:)([^"?#]+\.(?:css|js))(?:\?v=[^"]*)?"/g,
+              `$1="$2?v=${ver}"`
+            );
+            fs.writeFileSync(p, html, "utf8");
+          ' "$STAGE_DIR/index.html" "$STAMP"
+          grep -E '(styles\.css|app\.js|ota_tasks\.js|qa_payroll\.js|rbac_users\.js|iot_serial\.js)\?v=' "$STAGE_DIR/index.html"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          SPLIT_SHA=$(git subtree split --prefix=web main)
-          git push -f origin "$SPLIT_SHA:refs/heads/gh-pages"
+          git checkout --orphan gh-pages-deploy
+          git rm -rf . >/dev/null
+          cp -a "$STAGE_DIR/." .
+          git add -A
+          git commit -m "deploy(gh-pages): web @ ${SHORT_SHA}"
+          git push -f origin HEAD:refs/heads/gh-pages

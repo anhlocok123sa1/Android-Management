@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { readWebAppSource, runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const GAS_PATH = path.join(ROOT, "backend", "Code.gs");
 const HTML_PATH = path.join(ROOT, "web", "index.html");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 
 function testSqlNotesInvariants() {
   const sql = fs.readFileSync(SQL_PATH, "utf8");
@@ -144,7 +144,7 @@ function testGasNotesRuntime() {
 
 async function testFrontendNotesAndScanLookup() {
   const html = fs.readFileSync(HTML_PATH, "utf8");
-  const appCode = fs.readFileSync(APP_JS_PATH, "utf8");
+  const appCode = readWebAppSource(ROOT);
 
   for (const id of [
     "txtModalAssignNotes",
@@ -285,7 +285,7 @@ async function testFrontendNotesAndScanLookup() {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(appCode, sandbox);
+  runWebAppInContext(ROOT, sandbox);
   sandbox.showToast = (msg, isError) => toasts.push({ msg, isError: Boolean(isError) });
   sandbox.refreshAllData = () => {};
   sandbox.state = vm.runInContext("state", sandbox);

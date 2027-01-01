@@ -3,11 +3,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { readWebAppSource, runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 const INDEX_HTML_PATH = path.join(ROOT, "web", "index.html");
 
 function testSupabaseSchemaGroup2() {
@@ -200,7 +200,7 @@ function testCodeGsGroup2() {
 }
 
 function testFrontendGroup2() {
-  const code = fs.readFileSync(APP_JS_PATH, "utf8");
+  const code = readWebAppSource(ROOT);
   const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
 
   // 1. Static removal of legacy auth material from web/app.js
@@ -251,7 +251,7 @@ function testFrontendGroup2() {
     navigator: { userAgent: "node-test" }
   };
   vm.createContext(sandbox);
-  vm.runInContext(code, sandbox, { filename: "app.js" });
+  runWebAppInContext(ROOT, sandbox);
 
   assert.equal(
     sandbox.validateAndNormalizeSessionObj({

@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 const CRON_PY_PATH = path.join(ROOT, "scripts", "cron_sync.py");
 
 function testSqlHeartbeatAndCompositeCursor() {
@@ -77,7 +77,6 @@ function testCronHeartbeatRetention() {
 }
 
 async function testFrontendDeltaPaginationAndInPlaceHeartbeatPatch() {
-  const appCode = fs.readFileSync(APP_JS_PATH, "utf8");
   const titleUpdates = [];
   const relTextUpdates = [];
 
@@ -235,7 +234,7 @@ async function testFrontendDeltaPaginationAndInPlaceHeartbeatPatch() {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(appCode, sandbox);
+  runWebAppInContext(ROOT, sandbox);
 
   // Seed 300 online devices and render initial table once
   const initialIso = new Date(Date.now() - 120_000).toISOString();

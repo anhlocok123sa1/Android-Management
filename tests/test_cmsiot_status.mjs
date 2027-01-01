@@ -3,10 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 const INDEX_HTML_PATH = path.join(ROOT, "web", "index.html");
 const STYLES_CSS_PATH = path.join(ROOT, "web", "styles.css");
 
@@ -404,7 +404,6 @@ function testBackendHandleGetIotStatuses() {
 }
 
 function loadFrontendSandbox() {
-  const code = fs.readFileSync(APP_JS_PATH, "utf8");
   const elements = {};
   const makeEl = (id) => {
     if (!elements[id]) {
@@ -468,7 +467,7 @@ function loadFrontendSandbox() {
     navigator: { userAgent: "node-test" }
   };
   vm.createContext(sandbox);
-  vm.runInContext(code, sandbox, { filename: "app.js" });
+  runWebAppInContext(ROOT, sandbox);
   sandbox.state = vm.runInContext("state", sandbox);
   sandbox.RBAC_ROLES = vm.runInContext("RBAC_ROLES", sandbox);
   sandbox.showToast = (msg, isError) => toasts.push({ msg, isError: !!isError });

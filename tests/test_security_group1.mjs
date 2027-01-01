@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { readWebAppSource, runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 
 function testSupabaseSecurityInvariants() {
   const sql = fs.readFileSync(SQL_PATH, "utf8");
@@ -239,7 +239,7 @@ function testCodeGsGroup1Handlers() {
 }
 
 async function testFrontendGroup1() {
-  const code = fs.readFileSync(APP_JS_PATH, "utf8");
+  const code = readWebAppSource(ROOT);
 
   // 1. Static removal of embedded encrypted AnyDesk password helpers
   assert.ok(!code.includes("ENCRYPTED_DEFAULT_AD_PASS"), "web/app.js không được còn ENCRYPTED_DEFAULT_AD_PASS");
@@ -314,7 +314,7 @@ async function testFrontendGroup1() {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(code, sandbox, { filename: "app.js" });
+  runWebAppInContext(ROOT, sandbox);
 
   makeEl("loginUsername").value = "admin";
   makeEl("loginPassword").value = "wrongpass";

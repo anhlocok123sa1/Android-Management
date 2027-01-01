@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 const INDEX_HTML_PATH = path.join(ROOT, "web", "index.html");
 
 function createMockSheet(name, initialRows = []) {
@@ -317,7 +317,6 @@ async function runFrontendPayrollTests() {
   assert.match(html, /id="qaLogsTableBody"/);
   assert.match(html, /id="btnQaSubtabLogs"/);
 
-  const appCode = fs.readFileSync(APP_JS_PATH, "utf8");
   const elements = {};
   const ids = [
     "kpiQaMonthLabel", "kpiQaMonthTotal", "kpiQaMonthSub",
@@ -373,7 +372,7 @@ async function runFrontendPayrollTests() {
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(appCode, sandbox, { filename: "app.js" });
+  runWebAppInContext(ROOT, sandbox);
 
   const state = vm.runInContext("state", sandbox);
   const rbacRoles = vm.runInContext("RBAC_ROLES", sandbox);

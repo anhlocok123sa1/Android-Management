@@ -3,11 +3,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 
 function testSupabaseSchemaRbac() {
   const sql = fs.readFileSync(SQL_PATH, "utf8");
@@ -252,7 +252,6 @@ function testCodeGsRbacBridge() {
 }
 
 function loadFrontendSandbox() {
-  const code = fs.readFileSync(APP_JS_PATH, "utf8");
   const localMap = {};
   const sessionMap = {};
   const elements = {};
@@ -319,7 +318,7 @@ function loadFrontendSandbox() {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(code, sandbox, { filename: "app.js" });
+  runWebAppInContext(ROOT, sandbox);
 
   // Wrap showToast and handleLogout to observe behavior
   const origLogout = sandbox.handleLogout;

@@ -56,3 +56,10 @@ desktop/node_modules/
 desktop/dist/
 desktop/build/
 
+# Auto-generated tooling outputs & local runtime/portable folders
+repomix-output.xml
+codegraph.json
+logs/
+SGL_Bo_Cai_LAN/
+SGL_Web_Quan_Ly_Portable/
+

@@ -3,13 +3,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = process.cwd();
 const sql = fs.readFileSync(path.join(ROOT, "backend/supabase_schema.sql"), "utf8");
 const gas = fs.readFileSync(path.join(ROOT, "backend/Code.gs"), "utf8");
 const html = fs.readFileSync(path.join(ROOT, "web/index.html"), "utf8");
 const css = fs.readFileSync(path.join(ROOT, "web/styles.css"), "utf8");
-const appJs = fs.readFileSync(path.join(ROOT, "web/app.js"), "utf8");
 
 // ============================================================================
 // 1. SUPABASE SQL SCHEMA CHECKS
@@ -260,7 +260,9 @@ assert.match(css, /dialog\.sgl-native-dialog::backdrop\s*\{[\s\S]*?overflow:\s*h
   };
   sandbox.window.document = sandbox.document;
 
-  vm.runInNewContext(appJs + "\n;this.__state = state;", sandbox, { filename: "web/app.js" });
+  vm.createContext(sandbox);
+  runWebAppInContext(ROOT, sandbox);
+  sandbox.__state = vm.runInContext("state", sandbox);
 
   // 1) Technician must NEVER see Kill Switch header button or workspace banner
   sandbox.__state.currentUser = { username: "tech1", role: "technician" };

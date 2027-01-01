@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { getWebAppPaths, runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const TASK_EXECUTOR_PATH = path.join(ROOT, "android_agent", "app", "src", "main", "java", "com", "sgl", "autosetup", "TaskExecutor.java");
@@ -18,7 +18,7 @@ const GITIGNORE_PATH = path.join(ROOT, ".gitignore");
 const TOKEN_STORE_PATH = path.join(ROOT, "sgl_manager", "token_store.py");
 
 function testNoCurlInsecureFlags() {
-  const targets = [APP_JS_PATH, CODE_GS_PATH, SQL_PATH, TASK_EXECUTOR_PATH];
+  const targets = [...getWebAppPaths(ROOT), CODE_GS_PATH, SQL_PATH, TASK_EXECUTOR_PATH];
   const badCurlPattern = /curl\b[^\n"']*(?:\s-k(?:\s|$|"|')|--insecure)/i;
   for (const filePath of targets) {
     const content = fs.readFileSync(filePath, "utf8");
@@ -37,7 +37,6 @@ function testOtaTemplatesStructuredHttpsAndSha256() {
   const expectedNames = ["deploy_radio_36", "deploy_vnpt_ics", "deploy_radio_166", "deploy_radio_20"];
 
   // Web DEFAULT_TEMPLATES
-  const appCode = fs.readFileSync(APP_JS_PATH, "utf8");
   const sandbox = {
     console,
     setTimeout,
@@ -66,7 +65,7 @@ function testOtaTemplatesStructuredHttpsAndSha256() {
     navigator: { userAgent: "node-test" }
   };
   vm.createContext(sandbox);
-  vm.runInContext(appCode, sandbox, { filename: "app.js" });
+  runWebAppInContext(ROOT, sandbox);
 
   // Verify normalizeApkDownloadUrl rejects http:// and accepts https://
   assert.equal(sandbox.normalizeApkDownloadUrl("http://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view"), "");

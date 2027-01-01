@@ -38,3 +38,14 @@ npm run dist:linux  # Tạo file .AppImage & .deb (x64) trên Linux
 ```
 
 Bộ cài đặt xuất ra tại `desktop/dist/`. Để build tự động cho cả 3 hệ điều hành **Windows, macOS, Linux**, chạy workflow **GitHub Actions**: `.github/workflows/build-desktop.yml`.
+
+## Phát hành tự động qua GitHub Releases
+
+Khi đẩy tag theo định dạng `desktop-v*`, workflow `.github/workflows/build-desktop.yml` sẽ tự build cho Windows, macOS, Linux và đăng toàn bộ bộ cài lên **GitHub Releases**:
+
+```bash
+git tag -a desktop-v1.1.2 -m "SGL Smart Broadcast Desktop v1.1.2"
+git push origin desktop-v1.1.2
+```
+
+Người dùng tại kho chỉ cần tải bản mới nhất tại mục **Releases → Latest**. Bản portable Python rời (`SGL_Web_Quan_Ly_Portable`) hiện đã đóng băng / ngừng phát triển để chỉ bảo trì một cầu nối in tem & AnyDesk duy nhất trên App Desktop.

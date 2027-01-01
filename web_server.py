@@ -823,6 +823,7 @@ def main():
         print("============================================================")
         print("  SGL SMART BROADCAST CLOUD — WEB SERVER QUAN TRI ANDROID")
         print(f"  Dang chay tai: {url}")
+        print("  Luu y: Ban web_server.py la che do du phong cu; uu tien dung App Desktop (GitHub Releases).")
         if no_tunnel:
             print("  Che do: MAY PHU (khong bat Cloudflare Tunnel, tranh ghi de may in xuong)")
         print("  Bam Ctrl+C de dung server.")

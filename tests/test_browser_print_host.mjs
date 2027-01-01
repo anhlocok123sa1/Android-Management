@@ -3,12 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
+import { runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const D11_JS_PATH = path.join(ROOT, "web", "d11_printer.js");
-const APP_JS_PATH = path.join(ROOT, "web", "app.js");
 const INDEX_HTML_PATH = path.join(ROOT, "web", "index.html");
 
 function testSupabasePrintQueueSchema() {
@@ -353,7 +353,7 @@ function loadAppWithMockPrinter(fetchImpl) {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_JS_PATH, "utf8"), sandbox, { filename: "app.js" });
+  runWebAppInContext(ROOT, sandbox);
   sandbox.showToast = (msg, isError) => toasts.push({ msg, isError: !!isError });
   sandbox.state = vm.runInContext("state", sandbox);
 

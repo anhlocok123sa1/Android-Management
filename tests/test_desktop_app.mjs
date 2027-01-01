@@ -5,6 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
+import { readWebAppSource, runWebAppInContext } from "./helpers/load_web_app.mjs";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
@@ -346,7 +347,7 @@ async function testLocalBridgeModule() {
 }
 
 async function testWebAppDesktopCompatibility() {
-  const appCode = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
+  const appCode = readWebAppSource(ROOT);
   const indexHtml = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
 
   assert.ok(indexHtml.includes('id="modalInputPrompt"'), "web/index.html must include #modalInputPrompt");
@@ -492,7 +493,7 @@ async function testWebAppDesktopCompatibility() {
   };
   sandbox.document.getElementById = () => null;
   vm.createContext(sandbox);
-  vm.runInContext(appCode, sandbox);
+  runWebAppInContext(ROOT, sandbox);
   sandbox.showToast = (msg, isError) => toasts.push({ msg, isError: Boolean(isError) });
   sandbox.state = vm.runInContext("state", sandbox);
 
@@ -876,7 +877,7 @@ async function testLocalBridgeUsbServerControl() {
 }
 
 async function testWebAppDesktopUsbHostMode() {
-  const appCode = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
+  const appCode = readWebAppSource(ROOT);
   const indexHtml = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
 
   assert.ok(indexHtml.includes('id="btnStartUsbHost"'), "web/index.html must include #btnStartUsbHost");
@@ -1023,7 +1024,7 @@ async function testWebAppDesktopUsbHostMode() {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(appCode, sandbox);
+  runWebAppInContext(ROOT, sandbox);
   sandbox.showToast = (msg, isError) => toasts.push({ msg, isError: Boolean(isError) });
   sandbox.state = vm.runInContext("state", sandbox);
 
@@ -1130,7 +1131,7 @@ async function testPerformanceOptimizations() {
   }
 
   // 2. web/app.js renderDeviceTable: 500 devices + surgical row patching
-  const appCode = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
+  const appCode = readWebAppSource(ROOT);
   const replaceCalls = [];
   const titleUpdates = [];
   const relTextUpdates = [];
@@ -1273,7 +1274,7 @@ async function testPerformanceOptimizations() {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(appCode, sandbox);
+  runWebAppInContext(ROOT, sandbox);
   sandbox.state = vm.runInContext("state", sandbox);
   sandbox.state.currentUser = {
     id: 1,
