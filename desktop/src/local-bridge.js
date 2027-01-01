@@ -13,17 +13,18 @@ const {
   probeLegacyPythonServer,
 } = require("./usb-printer");
 
-const LEGACY_PROBE_CACHE_TTL_MS = 15000;
+const {
+  MAX_BODY_BYTES,
+  createMemoryTokenStore,
+  mergeTokenSave,
+  readJsonBody,
+  hasProxyHeaders,
+  isLoopbackAddress,
+  executeOpenAnydeskAction,
+  executePrintLabelAction,
+} = require("./bridge-core");
 
-const MAX_BODY_BYTES = 65536;
-const PROXY_HEADERS = [
-  "cf-connecting-ip",
-  "cf-ray",
-  "x-forwarded-for",
-  "x-real-ip",
-  "forwarded",
-];
-const LOOPBACK_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const LEGACY_PROBE_CACHE_TTL_MS = 15000;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -41,23 +42,6 @@ const MIME_TYPES = {
   ".ttf": "font/ttf",
 };
 
-function createMemoryTokenStore() {
-  let state = { auth_token: "", legacy_token: "", webhook_url: "" };
-  return {
-    load() {
-      return { ...state };
-    },
-    save(next) {
-      state = {
-        auth_token: String((next && next.auth_token) || "").trim(),
-        legacy_token: String((next && next.legacy_token) || "").trim(),
-        webhook_url: String((next && next.webhook_url) || "").trim(),
-      };
-      return true;
-    },
-  };
-}
-
 function sendJson(res, payload, statusCode = 200) {
   const body = Buffer.from(JSON.stringify(payload), "utf8");
   res.writeHead(statusCode, {
@@ -69,72 +53,13 @@ function sendJson(res, payload, statusCode = 200) {
   res.end(body);
 }
 
-function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
-  return new Promise((resolve) => {
-    const rawLen = req.headers["content-length"];
-    if (rawLen !== undefined) {
-      const parsedLen = Number(rawLen);
-      if (!Number.isInteger(parsedLen) || parsedLen < 0) {
-        req.resume();
-        resolve({ error: { code: 400, message: "Invalid Content-Length" } });
-        return;
-      }
-      if (parsedLen > maxBytes) {
-        req.resume();
-        resolve({ error: { code: 413, message: "Payload too large" } });
-        return;
-      }
-    }
-
-    const chunks = [];
-    let total = 0;
-    let aborted = false;
-
-    req.on("data", (chunk) => {
-      if (aborted) return;
-      total += chunk.length;
-      if (total > maxBytes) {
-        aborted = true;
-        req.resume();
-        resolve({ error: { code: 413, message: "Payload too large" } });
-        return;
-      }
-      chunks.push(chunk);
-    });
-
-    req.on("end", () => {
-      if (aborted) return;
-      const text = Buffer.concat(chunks).toString("utf8");
-      if (!text) {
-        resolve({ data: {} });
-        return;
-      }
-      try {
-        const parsed = JSON.parse(text);
-        resolve({ data: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {} });
-      } catch (_) {
-        resolve({ error: { code: 400, message: "Invalid JSON" } });
-      }
-    });
-
-    req.on("error", () => {
-      if (!aborted) {
-        aborted = true;
-        resolve({ error: { code: 400, message: "Request stream error" } });
-      }
-    });
-  });
-}
-
 function isAllowedApiRequest(req, actualPort) {
   const remoteAddr = req.socket && req.socket.remoteAddress ? String(req.socket.remoteAddress) : "";
-  if (!LOOPBACK_ADDRS.has(remoteAddr)) {
+  if (!isLoopbackAddress(remoteAddr)) {
     return { ok: false, message: "Chỉ cho phép truy cập nội bộ" };
   }
-  for (const hdr of PROXY_HEADERS) {
-    if (req.headers[hdr]) {
-      return { ok: false, message: "Từ chối truy cập qua proxy" };
-    }
+  if (hasProxyHeaders(req)) {
+    return { ok: false, message: "Từ chối truy cập qua proxy" };
   }
   const hostHdr = String(req.headers.host || "").trim().toLowerCase();
   const allowedHosts = new Set([
@@ -155,43 +80,6 @@ function isAllowedApiRequest(req, actualPort) {
     }
   }
   return { ok: true };
-}
-
-function mergeTokenSave(tokenStore, incoming) {
-  const existing = tokenStore.load() || {};
-  const existingAuth = String(existing.auth_token || "").trim();
-  const newAuth = String((incoming && incoming.auth_token) || "").trim();
-  const newLegacy = String((incoming && incoming.legacy_token) || "").trim();
-  const newWebhook = String((incoming && incoming.webhook_url) || "").trim();
-  const forceReplace = Boolean(incoming && incoming.force_replace);
-
-  if (!newAuth && !newLegacy) {
-    return { ok: false, tokenMode: existingAuth.startsWith("sgl_svc_") ? "service" : "session" };
-  }
-
-  let finalAuth = newAuth;
-  let finalLegacy = newLegacy;
-  let finalWebhook = newWebhook || String(existing.webhook_url || "").trim();
-
-  if (existingAuth.startsWith("sgl_svc_") && !newAuth.startsWith("sgl_svc_") && !forceReplace) {
-    finalAuth = existingAuth;
-    finalLegacy = "";
-    finalWebhook = newWebhook || String(existing.webhook_url || "").trim();
-  } else if (newAuth.startsWith("sgl_svc_")) {
-    finalAuth = newAuth;
-    finalLegacy = "";
-  }
-
-  const ok = tokenStore.save({
-    auth_token: finalAuth,
-    legacy_token: finalLegacy,
-    webhook_url: finalWebhook,
-  });
-
-  return {
-    ok: Boolean(ok),
-    tokenMode: finalAuth.startsWith("sgl_svc_") ? "service" : "session",
-  };
 }
 
 function resolveStaticPath(webDir, rawPathname) {
@@ -445,18 +333,7 @@ function createLocalBridge(options = {}) {
         sendJson(res, { status: "error", message: error.message }, error.code);
         return;
       }
-      try {
-        const result = await anydeskRunner(data.anydesk_id, data.password);
-        sendJson(res, {
-          status: result && result.ok ? "ok" : "error",
-          message: (result && result.message) || "",
-        });
-      } catch (err) {
-        sendJson(res, {
-          status: "error",
-          message: err && err.message ? err.message : String(err),
-        });
-      }
+      sendJson(res, await executeOpenAnydeskAction(data, anydeskRunner));
       return;
     }
 
@@ -466,20 +343,7 @@ function createLocalBridge(options = {}) {
         sendJson(res, { status: "error", message: error.message }, error.code);
         return;
       }
-      try {
-        const result = await printerHandler(data);
-        const payload = {
-          status: result && result.ok ? "ok" : "error",
-          message: (result && result.message) || "",
-        };
-        if (result && result.code) payload.code = result.code;
-        sendJson(res, payload);
-      } catch (err) {
-        sendJson(res, {
-          status: "error",
-          message: err && err.message ? err.message : String(err),
-        });
-      }
+      sendJson(res, await executePrintLabelAction(data, { printerHandler }));
       return;
     }
 

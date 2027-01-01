@@ -1946,6 +1946,28 @@ function getCacheBatch(cache, keys) {
 }
 
 /**
+ * Thực thi các lời gọi mạng ra ngoài (External Google Sheet & Supabase RPC)
+ * SAU KHI đã giải phóng ScriptLock cục bộ để tránh nghẽn khóa và hết quota chờ.
+ */
+function runFlushExternalIo(extSyncQueue, supabaseForwardQueue) {
+  if (extSyncQueue && extSyncQueue.length > 0) {
+    try {
+      syncDevicesBatchToExternalSheet(extSyncQueue.slice(0, 30));
+    } catch (extErr) {
+      Logger.log("syncDevicesBatchToExternalSheet error in flushCachedHeartbeatsToSheet: " + extErr.message);
+    }
+  }
+
+  if (supabaseForwardQueue && supabaseForwardQueue.length > 0) {
+    try {
+      forwardHeartbeatsBatchToSupabase(supabaseForwardQueue);
+    } catch (sbErr) {
+      Logger.log("forwardHeartbeatsBatchToSupabase error in flushCachedHeartbeatsToSheet: " + sbErr.message);
+    }
+  }
+}
+
+/**
  * Hàm Ghi Gộp Hàng Loạt (Batch Flush):
  * Gom toàn bộ nhịp sống (Heartbeat) của hàng nghìn Box đang lưu trong RAM Cache
  * và ghi xuống bảng Devices chỉ bằng 1 lệnh setValues() duy nhất!
@@ -2026,6 +2048,8 @@ function flushCachedHeartbeatsToSheet(options) {
   var changedRowIndices = [];
   var extSyncQueue = [];
   var supabaseForwardQueue = [];
+  var changedProjList = [];
+  var isDirtyResult = false;
 
   for (var r = 0; r < values.length; r++) {
     var row = values[r];
@@ -2218,26 +2242,12 @@ function flushCachedHeartbeatsToSheet(options) {
     }
   }
 
-  // Tự động đẩy MAC thật / Mã ICS vừa nhận qua Heartbeat sang Google Sheet đích ngoài (mở file 1 lần duy nhất cho cả batch để tránh giữ Lock quá lâu)
-  if (extSyncQueue.length > 0) {
-    try {
-      syncDevicesBatchToExternalSheet(extSyncQueue.slice(0, 30));
-    } catch (extErr) {
-      Logger.log("syncDevicesBatchToExternalSheet error in flushCachedHeartbeatsToSheet: " + extErr.message);
-    }
-  }
-
-  // Chuyển tiếp Heartbeat của các Box APK cũ sang Supabase Cloud để giữ trạng thái Online đồng nhất
-  if (supabaseForwardQueue.length > 0) {
-    forwardHeartbeatsBatchToSupabase(supabaseForwardQueue);
-  }
-
   try {
     cache.remove(NEW_HB_MACS_KEY);
     cache.put(LAST_FLUSH_TS_KEY, String(nowMs), 3600);
   } catch (e) {}
 
-  var changedProjList = Object.keys(changedProjects);
+  changedProjList = Object.keys(changedProjects);
   if (matchedNewBoxOrSoft && !options.skipSync) {
     try {
       syncProjectSheets({
@@ -2248,15 +2258,25 @@ function flushCachedHeartbeatsToSheet(options) {
     } catch (e) {}
   }
 
-  return {
-    dirty: dirtySheet || matchedNewBoxOrSoft,
-    changedProjects: changedProjList
-  };
+  isDirtyResult = dirtySheet || matchedNewBoxOrSoft;
   } finally {
     if (acquiredLock) {
       acquiredLock.releaseLock();
+      acquiredLock = null;
     }
   }
+
+  // Đẩy MAC thật / Mã ICS sang External Google Sheet và chuyển tiếp Heartbeat sang Supabase NGOÀI phạm vi giữ ScriptLock
+  if (!options.deferExternalIo) {
+    runFlushExternalIo(extSyncQueue, supabaseForwardQueue);
+  }
+
+  return {
+    dirty: isDirtyResult,
+    changedProjects: changedProjList,
+    extSyncQueue: extSyncQueue,
+    supabaseForwardQueue: supabaseForwardQueue
+  };
 }
 
 /**
@@ -2329,14 +2349,18 @@ function handleHeartbeat(params) {
     var lock = LockService.getScriptLock();
     var waitTimeMs = isFirstSignalForPair ? 5000 : 400;
     if (lock.tryLock(waitTimeMs)) {
+      var hbFlushRes = null;
       try {
         cache.put(LAST_FLUSH_TS_KEY, String(nowMs), 3600);
-        flushCachedHeartbeatsToSheet({ hasLock: true });
+        hbFlushRes = flushCachedHeartbeatsToSheet({ hasLock: true, deferExternalIo: true });
         cache.put(syncPairKey, "1", 21600);
       } catch (flushErr) {
         Logger.log("flushCachedHeartbeatsToSheet error: " + flushErr.message);
       } finally {
         lock.releaseLock();
+      }
+      if (hbFlushRes) {
+        runFlushExternalIo(hbFlushRes.extSyncQueue, hbFlushRes.supabaseForwardQueue);
       }
     }
   }
@@ -3773,11 +3797,15 @@ function handleGetDevices(params) {
   if (!lastFlushMs || (nowMs - lastFlushMs) >= FLUSH_INTERVAL_MS) {
     var lock = LockService.getScriptLock();
     if (lock.tryLock(600)) {
+      var gdFlushRes = null;
       try {
         cache.put(LAST_FLUSH_TS_KEY, String(nowMs), 3600);
-        flushCachedHeartbeatsToSheet({ hasLock: true });
+        gdFlushRes = flushCachedHeartbeatsToSheet({ hasLock: true, deferExternalIo: true });
       } catch (e) {} finally {
         lock.releaseLock();
+      }
+      if (gdFlushRes) {
+        runFlushExternalIo(gdFlushRes.extSyncQueue, gdFlushRes.supabaseForwardQueue);
       }
     }
   }

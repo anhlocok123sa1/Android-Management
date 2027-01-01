@@ -9,6 +9,7 @@ import json
 import shutil
 import traceback
 import urllib.request
+from xml.sax.saxutils import escape as xml_escape
 from .config import (
     BASE_DIR, ADB_PORT, DEBUG_LOG_FILE,
     APK_AUTOSETUP, APK_ANYDESK, APK_ADCONTROL, APK_RADIO_36,
@@ -22,7 +23,7 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 log_lock = threading.Lock()
 
 class AdbEngine:
-    def __init__(self, adb_bin=None, webhook_client=None, log_callback=None):
+    def __init__(self, adb_bin=None, webhook_client=None, log_callback=None, debug_writer=None, start_server=True):
         self.adb_bin = adb_bin or (
             os.path.join(BASE_DIR, "adb.exe")
             if os.path.isfile(os.path.join(BASE_DIR, "adb.exe"))
@@ -30,19 +31,87 @@ class AdbEngine:
         )
         self.webhook = webhook_client
         self.log_cb = log_callback or (lambda msg: None)
+        self._debug_writer = debug_writer
+        self._online_lock = threading.Lock()
+        self._online_targets = set()
 
         # Khởi động ADB Server
-        threading.Thread(
-            target=lambda: subprocess.run(
-                [self.adb_bin, "start-server"],
-                capture_output=True,
-                cwd=BASE_DIR,
-                creationflags=CREATE_NO_WINDOW,
-            ),
-            daemon=True,
-        ).start()
+        if start_server:
+            threading.Thread(
+                target=lambda: subprocess.run(
+                    [self.adb_bin, "start-server"],
+                    capture_output=True,
+                    cwd=BASE_DIR,
+                    creationflags=CREATE_NO_WINDOW,
+                ),
+                daemon=True,
+            ).start()
+
+    def _target_for(self, ip):
+        return f"{ip}:{ADB_PORT}"
+
+    def mark_target_online(self, ip):
+        target = self._target_for(ip)
+        with self._online_lock:
+            self._online_targets.add(target)
+
+    def invalidate_target(self, ip):
+        target = self._target_for(ip)
+        with self._online_lock:
+            self._online_targets.discard(target)
+
+    def clear_online_targets(self):
+        with self._online_lock:
+            self._online_targets.clear()
+
+    @staticmethod
+    def _is_transport_error(out):
+        text = out or ""
+        return (
+            "device offline" in text
+            or "device not found" in text
+            or "Error: closed" in text
+            or "protocol fault" in text
+        )
+
+    def _reconnect_target(self, ip):
+        target = self._target_for(ip)
+        self.invalidate_target(ip)
+        r_dis = subprocess.run(
+            [self.adb_bin, "disconnect", target],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            cwd=BASE_DIR,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        time.sleep(0.8)
+        r_con = subprocess.run(
+            [self.adb_bin, "connect", target],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            cwd=BASE_DIR,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        con_out = ((r_con.stdout or "") + "\n" + (r_con.stderr or "")).strip()
+        self.write_debug(
+            f"[{ip}] reconnect: dis={(r_dis.stdout or '').strip()} | con={con_out}"
+        )
+        time.sleep(1.2)
+        con_lower = con_out.lower()
+        if (
+            r_con.returncode == 0
+            and "unable to connect" not in con_lower
+            and "failed to connect" not in con_lower
+            and "cannot connect" not in con_lower
+        ):
+            self.mark_target_online(ip)
 
     def write_debug(self, text):
+        if self._debug_writer is not None:
+            self._debug_writer(text)
+            return
         with log_lock:
             try:
                 with open(DEBUG_LOG_FILE, "a", encoding="utf-8") as f:
@@ -71,15 +140,18 @@ class AdbEngine:
 
         # 3. Fallback đặc biệt cho 00_AutoSetup.apk nếu vừa build xong
         if "autosetup" in apk_filename.lower():
-            build_apk = r"D:\Code\AutoSetup\app\build\outputs\apk\debug\app-debug.apk"
-            if os.path.isfile(build_apk):
-                try:
-                    shutil.copyfile(build_apk, candidate)
-                    self.log(f"✔ Đã tự động sao chép APK mới build sang: {candidate}")
-                    return candidate
-                except Exception as e:
-                    self.write_debug(f"Loi copy build_apk: {e}")
-                    return build_apk
+            for build_apk in (
+                os.path.join(BASE_DIR, "android_agent", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
+                r"D:\Code\AutoSetup\app\build\outputs\apk\debug\app-debug.apk",
+            ):
+                if os.path.isfile(build_apk):
+                    try:
+                        shutil.copyfile(build_apk, candidate)
+                        self.log(f"✔ Đã tự động sao chép APK mới build sang: {candidate}")
+                        return candidate
+                    except Exception as e:
+                        self.write_debug(f"Loi copy build_apk: {e}")
+                        return build_apk
 
         # 4. Tìm kiếm đệm ở thư mục cha nếu có
         parent_candidate = os.path.join(os.path.dirname(BASE_DIR), os.path.basename(apk_filename))
@@ -88,8 +160,13 @@ class AdbEngine:
 
         return candidate
 
-    def ensure_device_online(self, ip):
-        target = f"{ip}:{ADB_PORT}"
+    def ensure_device_online(self, ip, force=False):
+        target = self._target_for(ip)
+        if not force:
+            with self._online_lock:
+                if target in self._online_targets:
+                    return True
+
         for attempt in range(1, 4):
             res = subprocess.run(
                 [self.adb_bin, "devices", "-l"],
@@ -104,6 +181,7 @@ class AdbEngine:
             self.write_debug(f"[{ip}] ensure_device_online (try {attempt}):\n{out.strip()}")
 
             if re.search(rf"{re.escape(target)}\s+device\b", out):
+                self.mark_target_online(ip)
                 return True
 
             if target in out:
@@ -125,6 +203,7 @@ class AdbEngine:
                     creationflags=CREATE_NO_WINDOW,
                 )
                 if re.search(rf"{re.escape(target)}\s+device\b", res2.stdout or ""):
+                    self.mark_target_online(ip)
                     return True
 
             subprocess.run(
@@ -145,10 +224,11 @@ class AdbEngine:
                 creationflags=CREATE_NO_WINDOW,
             )
             time.sleep(1.2)
+        self.invalidate_target(ip)
         return False
 
     def run_adb(self, ip, args_list, timeout=60, step_name="ADB_CMD"):
-        target = f"{ip}:{ADB_PORT}"
+        target = self._target_for(ip)
         for attempt in range(1, 3):
             self.ensure_device_online(ip)
             cmd = [self.adb_bin, "-s", target] + args_list
@@ -170,30 +250,17 @@ class AdbEngine:
                     f"[{ip}] [{step_name}] (try {attempt}, {elapsed:.2f}s, rc={res.returncode}) CMD: {' '.join(cmd)}\n"
                     f"   -> OUTPUT: {out}"
                 )
-                if (
-                    "device offline" in out
-                    or "device not found" in out
-                    or "Error: closed" in out
-                    or "protocol fault" in out
-                ) and attempt == 1:
-                    self.log(f"🔄 [{ip}] ADB báo '{out[:60]}', đang khôi phục kết nối...")
-                    subprocess.run(
-                        [self.adb_bin, "disconnect", target],
-                        capture_output=True,
-                        cwd=BASE_DIR,
-                        creationflags=CREATE_NO_WINDOW,
-                    )
-                    time.sleep(0.8)
-                    subprocess.run(
-                        [self.adb_bin, "connect", target],
-                        capture_output=True,
-                        cwd=BASE_DIR,
-                        creationflags=CREATE_NO_WINDOW,
-                    )
-                    time.sleep(1.2)
-                    continue
+                if self._is_transport_error(out):
+                    self.invalidate_target(ip)
+                    if attempt == 1:
+                        self.log(f"🔄 [{ip}] ADB báo '{out[:60]}', đang khôi phục kết nối...")
+                        self._reconnect_target(ip)
+                        continue
+                else:
+                    self.mark_target_online(ip)
                 return out
             except Exception as e:
+                self.invalidate_target(ip)
                 self.write_debug(f"[{ip}] [{step_name}] EXCEPTION (try {attempt}): {e}\n{traceback.format_exc()}")
                 if attempt == 1:
                     time.sleep(1.0)
@@ -202,8 +269,7 @@ class AdbEngine:
         return "ERR: device offline"
 
     def run_adb_root(self, ip, shell_cmd, timeout=60, step_name="ROOT_CMD"):
-        target = f"{ip}:{ADB_PORT}"
-        self.ensure_device_online(ip)
+        target = self._target_for(ip)
         script = (
             'if [ "$(id -u)" = "0" ]; then\n'
             "  if command -v nsenter >/dev/null 2>&1; then\n"
@@ -227,29 +293,44 @@ class AdbEngine:
             "fi\n"
             "exit\n"
         )
-        t0 = time.time()
-        try:
-            res = subprocess.run(
-                [self.adb_bin, "-s", target, "shell"],
-                input=script,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                cwd=BASE_DIR,
-                creationflags=CREATE_NO_WINDOW,
-            )
-            elapsed = time.time() - t0
-            out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-            self.write_debug(
-                f"[{ip}] [{step_name}] ({elapsed:.2f}s, rc={res.returncode}) SCRIPT:\n{shell_cmd}\n"
-                f"   -> OUTPUT: {out}"
-            )
-            return out
-        except Exception as e:
-            self.write_debug(f"[{ip}] [{step_name}] EXCEPTION: {e}\n{traceback.format_exc()}")
-            return f"ERR: {e}"
+        for attempt in range(1, 3):
+            self.ensure_device_online(ip)
+            t0 = time.time()
+            try:
+                res = subprocess.run(
+                    [self.adb_bin, "-s", target, "shell"],
+                    input=script,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    cwd=BASE_DIR,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                elapsed = time.time() - t0
+                out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+                self.write_debug(
+                    f"[{ip}] [{step_name}] (try {attempt}, {elapsed:.2f}s, rc={res.returncode}) SCRIPT:\n{shell_cmd}\n"
+                    f"   -> OUTPUT: {out}"
+                )
+                if self._is_transport_error(out):
+                    self.invalidate_target(ip)
+                    if attempt == 1:
+                        self.log(f"🔄 [{ip}] ADB Root báo '{out[:60]}', đang khôi phục kết nối...")
+                        self._reconnect_target(ip)
+                        continue
+                else:
+                    self.mark_target_online(ip)
+                return out
+            except Exception as e:
+                self.invalidate_target(ip)
+                self.write_debug(f"[{ip}] [{step_name}] EXCEPTION (try {attempt}): {e}\n{traceback.format_exc()}")
+                if attempt == 1:
+                    time.sleep(1.0)
+                    continue
+                return f"ERR: {e}"
+        return "ERR: device offline"
 
     def collect_device_diagnostics(self, ip, reason=""):
         self.write_debug(f"\n--- CHAN DOAN CHO MACH [{ip}] (Ly do: {reason}) ---")
@@ -275,16 +356,16 @@ class AdbEngine:
 
         self.run_adb(ip, ["shell", f"rm -f {remote_tmp}"], timeout=10, step_name="CLEAN_TMP")
 
-        # 1. Push + pm install Root
+        # 1. Push 1 lần + pm install Root (giữ nguyên file tạm nếu Root pm install lỗi để nhánh Shell tái sử dụng ngay)
         push_res = self.run_adb(ip, ["push", full_apk_path, remote_tmp], timeout=timeout, step_name=f"PUSH_{os.path.basename(apk_filename)}")
         if "error:" not in push_res.lower() and "offline" not in push_res.lower():
-            install_cmd = f"chmod 644 {remote_tmp} ; pm install -r -g {remote_tmp} 2>&1 ; rm -f {remote_tmp}"
+            install_cmd = f"chmod 644 {remote_tmp} ; pm install -r -g {remote_tmp} 2>&1"
             res_root = self.run_adb_root(ip, install_cmd, timeout=timeout, step_name=f"PM_INSTALL_ROOT_{os.path.basename(apk_filename)}")
             if "Success" in res_root:
+                self.run_adb(ip, ["shell", f"rm -f {remote_tmp}"], timeout=10, step_name="CLEAN_TMP_DONE")
                 return res_root
 
-            # 2. pm install Shell thường
-            self.run_adb(ip, ["push", full_apk_path, remote_tmp], timeout=timeout, step_name=f"RE_PUSH_{os.path.basename(apk_filename)}")
+            # 2. pm install Shell thường (dùng luôn remote_tmp đã push ở bước 1, không push lại)
             res_shell = self.run_adb(ip, ["shell", f"chmod 644 {remote_tmp} ; pm install -r -g {remote_tmp} 2>&1 ; rm -f {remote_tmp}"], timeout=timeout, step_name=f"PM_INSTALL_SHELL_{os.path.basename(apk_filename)}")
             if "Success" in res_shell:
                 return res_shell
@@ -307,7 +388,8 @@ class AdbEngine:
             "cat /sys/class/net/wlan0/address 2>/dev/null ; "
             "ip link show eth0 2>/dev/null ; "
             "ifconfig eth0 2>/dev/null ; "
-            "getprop ro.boot.mac 2>/dev/null"
+            "getprop ro.boot.mac 2>/dev/null ; "
+            "getprop ro.mac 2>/dev/null"
         )
         out = self.run_adb(ip, ["shell", cmd], timeout=8, step_name="READ_MAC")
         m = re.search(r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})", out)
@@ -320,8 +402,9 @@ class AdbEngine:
             return m2.group(1).upper()
         return "KHÔNG_RÕ_MAC"
 
-    def read_anydesk_id(self, ip):
-        cmd = (
+    @staticmethod
+    def _anydesk_id_shell_snippet():
+        return (
             "for base in "
             "/data_mirror/data_de/null/0/com.anydesk.anydeskandroid "
             "/data_mirror/data_ce/null/0/com.anydesk.anydeskandroid "
@@ -335,16 +418,23 @@ class AdbEngine:
             "  done; "
             "done 2>/dev/null"
         )
-        out = self.run_adb_root(ip, cmd, timeout=8, step_name="READ_ANYDESK_ID")
+
+    def read_anydesk_id(self, ip):
+        out = self.run_adb_root(ip, self._anydesk_id_shell_snippet(), timeout=8, step_name="READ_ANYDESK_ID")
         m = re.search(r"ad\.anynet\.id=(\d{7,12})", out)
         if m:
             return m.group(1)
         return ""
 
     def check_anydesk_installed(self, ip):
-        pkg_out = self.run_adb(ip, ["shell", "pm list packages com.anydesk.anydeskandroid 2>/dev/null"], timeout=8, step_name="CHECK_ANYDESK_PKG")
-        has_pkg = "package:com.anydesk.anydeskandroid" in pkg_out
-        ad_id = self.read_anydesk_id(ip)
+        cmd = (
+            "pm list packages com.anydesk.anydeskandroid 2>/dev/null ; "
+            + self._anydesk_id_shell_snippet()
+        )
+        out = self.run_adb_root(ip, cmd, timeout=8, step_name="CHECK_ANYDESK_BATCHED")
+        has_pkg = "package:com.anydesk.anydeskandroid" in out
+        m = re.search(r"ad\.anynet\.id=(\d{7,12})", out)
+        ad_id = m.group(1) if m else ""
         if has_pkg or bool(ad_id):
             return True, (ad_id if ad_id else "Đã cài APK")
         return False, ""
@@ -390,7 +480,7 @@ class AdbEngine:
             except Exception:
                 pass
 
-    def install_stage1_flow(self, ip, radio_user, radio_pass, copy_backup, status_cb=None, project_name="Kho thiết bị"):
+    def install_stage1_flow(self, ip, radio_user, radio_pass, copy_backup=False, status_cb=None, project_name="Kho thiết bị"):
         def upd(msg, state="running"):
             if status_cb:
                 status_cb(msg, state)
@@ -411,14 +501,7 @@ class AdbEngine:
         # Tạm đóng Radio
         self.run_adb_root(ip, "am force-stop vn.phitn.app.radiostation ; am force-stop com.radiostation", step_name="STOP_RADIO")
 
-        # 2. Chép bộ cài dự phòng
-        if copy_backup:
-            upd("⏳ [2/7] Đang chép bộ cài dự phòng vào mạch...")
-            self.run_adb_root(ip, f"mkdir -p {LOCAL_BACKUP_DIR}", step_name="MKDIR_BACKUP")
-            for b_apk in [APK_RADIO_36, APK_RADIO_166, APK_ICS]:
-                full_b_path = self.get_apk_full_path(b_apk)
-                if os.path.isfile(full_b_path):
-                    self.run_adb(ip, ["push", full_b_path, f"{LOCAL_BACKUP_DIR}/{b_apk}"], timeout=180, step_name=f"PUSH_{b_apk}")
+        # (Đã bỏ bước chép bộ cài dự phòng vào mạch - chỉ dùng USB)
 
         # 3. Cấp quyền AnyDesk
         upd("⏳ [3/7] Cấp quyền Root & hệ thống cho AnyDesk...")
@@ -530,6 +613,8 @@ class AdbEngine:
         upd(f"⏳ [7/7] Đăng nhập tức thì Radio 3.6 ({radio_user})...")
         if radio_user and radio_pass:
             md5_pass = hashlib.md5(str(radio_pass).encode("utf-8")).hexdigest()
+            xml_user = xml_escape(str(radio_user), {'"': '&quot;', "'": '&apos;'})
+            safe_user = xml_user.replace("'", "'\\''")
             login_cmd = (
                 "for pkg in vn.phitn.app.radiostation com.radiostation; do "
                 "  am force-stop $pkg 2>/dev/null ; "
@@ -537,7 +622,7 @@ class AdbEngine:
                 "    if [ -d \"$base\" ]; then "
                 "      mkdir -p \"$base/shared_prefs\" 2>/dev/null ; "
                 "      printf '<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\" ?>\\n<map>\\n    <string name=\"user_info\">{&quot;username&quot;:&quot;%s&quot;,&quot;password&quot;:&quot;%s&quot;}</string>\\n</map>\\n' "
-                f"'{radio_user}' '{md5_pass}' > \"$base/shared_prefs/${{pkg}}_preferences.xml\" ; "
+                f"'{safe_user}' '{md5_pass}' > \"$base/shared_prefs/${{pkg}}_preferences.xml\" ; "
                 "      OWNER=$(stat -c '%u:%g' \"$base\" 2>/dev/null) ; "
                 "      if [ -n \"$OWNER\" ]; then chown -R $OWNER \"$base/shared_prefs\" 2>/dev/null; fi ; "
                 "      chmod 660 \"$base/shared_prefs/\"*.xml 2>/dev/null ; "

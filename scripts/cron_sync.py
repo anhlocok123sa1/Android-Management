@@ -189,6 +189,29 @@ def main() -> int:
         f"removed={qa_res.get('removed', 0)} | changed={qa_res.get('changed', False)}"
     )
 
+    if args.mode == "qa-sync":
+        try:
+            clean_res = post_supabase_rpc(
+                supabase_url,
+                supabase_key,
+                {
+                    "action": "cleanup_old_heartbeats",
+                    "retention_days": 14,
+                    "batch_limit": 5000,
+                    **auth_fields,
+                },
+            )
+            if isinstance(clean_res, dict) and clean_res.get("status") == "ok":
+                print(
+                    f"[OK] Supabase Heartbeat Cleanup: deleted={clean_res.get('deleted', 0)} "
+                    f"(retention_days={clean_res.get('retention_days', 14)})"
+                )
+            else:
+                msg = clean_res.get("message", "Unknown") if isinstance(clean_res, dict) else "Invalid response"
+                print(f"[WARN] Supabase Heartbeat Cleanup skipped: {msg}")
+        except Exception as exc:
+            print(f"[WARN] Supabase Heartbeat Cleanup error ({type(exc).__name__}): {exc}")
+
     # 3. Full Sync mode: also refresh DASHBOARD sheet from Supabase & prune old heartbeats
     if args.mode == "full-sync":
         dash_res = call_with_retry(
@@ -206,24 +229,28 @@ def main() -> int:
         )
 
         try:
-            clean_res = post_supabase_rpc(
-                supabase_url,
-                supabase_key,
-                {
-                    "action": "cleanup_old_heartbeats",
-                    "retention_days": 14,
-                    "batch_limit": 20000,
-                    **auth_fields,
-                },
-            )
-            if isinstance(clean_res, dict) and clean_res.get("status") == "ok":
-                print(
-                    f"[OK] Supabase Heartbeat Cleanup: deleted={clean_res.get('deleted', 0)} "
-                    f"(retention_days={clean_res.get('retention_days', 14)})"
+            for _ in range(3):
+                clean_res = post_supabase_rpc(
+                    supabase_url,
+                    supabase_key,
+                    {
+                        "action": "cleanup_old_heartbeats",
+                        "retention_days": 14,
+                        "batch_limit": 20000,
+                        **auth_fields,
+                    },
                 )
-            else:
-                msg = clean_res.get("message", "Unknown") if isinstance(clean_res, dict) else "Invalid response"
-                print(f"[WARN] Supabase Heartbeat Cleanup skipped: {msg}")
+                if isinstance(clean_res, dict) and clean_res.get("status") == "ok":
+                    print(
+                        f"[OK] Supabase Heartbeat Cleanup: deleted={clean_res.get('deleted', 0)} "
+                        f"(retention_days={clean_res.get('retention_days', 14)})"
+                    )
+                else:
+                    msg = clean_res.get("message", "Unknown") if isinstance(clean_res, dict) else "Invalid response"
+                    print(f"[WARN] Supabase Heartbeat Cleanup skipped: {msg}")
+                    break
+                if int(clean_res.get("deleted", 0)) < 20000:
+                    break
         except Exception as exc:
             print(f"[WARN] Supabase Heartbeat Cleanup error ({type(exc).__name__}): {exc}")
 

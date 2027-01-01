@@ -511,5 +511,11 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         out = buf.getvalue().decode("cp1252")
         self.assertIn("[USB Queue]", out)
 
+    def test_detect_active_local_bridge_matches_running_server(self):
+        info = web_server.detect_active_local_bridge(port=self.port, timeout=1.0)
+        self.assertIsInstance(info, dict)
+        self.assertEqual(info.get("status"), "ok")
+        self.assertIsNone(web_server.detect_active_local_bridge(port=9, timeout=0.2))
+
 if __name__ == "__main__":
     unittest.main()

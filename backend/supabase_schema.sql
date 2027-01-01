@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS public.devices (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.devices ADD COLUMN IF NOT EXISTS meta_updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS idx_devices_updated_at_mac ON public.devices (updated_at ASC, mac ASC);
+
 CREATE INDEX IF NOT EXISTS idx_devices_anydesk ON public.devices (anydesk_id);
 CREATE INDEX IF NOT EXISTS idx_devices_project ON public.devices (project);
 CREATE INDEX IF NOT EXISTS idx_devices_iot_id  ON public.devices (iot_id);
@@ -987,7 +990,7 @@ BEGIN
       task_id = CASE WHEN EXCLUDED.task_id <> '' THEN EXCLUDED.task_id ELSE public.devices.task_id END,
       notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE public.devices.notes END,
       qa_date = CASE WHEN public.devices.qa_date <> '' THEN public.devices.qa_date ELSE EXCLUDED.qa_date END,
-      updated_at = now();
+      meta_updated_at = now(), updated_at = now();
   ELSE
     BEGIN
       UPDATE public.devices
@@ -1006,7 +1009,7 @@ BEGIN
           notes = v_target.notes,
           qa_date = v_target.qa_date,
           created_at = CASE WHEN v_bump_order THEN clock_timestamp() ELSE created_at END,
-          updated_at = now()
+          meta_updated_at = now(), updated_at = now()
       WHERE mac = v_old_pk;
     EXCEPTION WHEN unique_violation THEN
       IF v_target.mac <> v_old_pk THEN
@@ -1026,7 +1029,7 @@ BEGIN
             notes = CASE WHEN v_target.notes <> '' THEN v_target.notes ELSE notes END,
             qa_date = CASE WHEN qa_date <> '' THEN qa_date ELSE v_target.qa_date END,
             created_at = CASE WHEN v_bump_order THEN clock_timestamp() ELSE created_at END,
-            updated_at = now()
+            meta_updated_at = now(), updated_at = now()
         WHERE mac = v_target.mac;
       END IF;
     END;
@@ -1175,6 +1178,9 @@ DECLARE
   v_has_log BOOLEAN;
   v_since_ts TIMESTAMPTZ;
   v_max_upd TEXT;
+  v_since_mac TEXT;
+  v_next_mac TEXT;
+  v_compact BOOLEAN;
   v_username TEXT;
   v_password TEXT;
   v_old_password TEXT;
@@ -1443,17 +1449,34 @@ BEGIN
     END IF;
     v_ad := public.sgl_norm_ad(payload->>'anydesk_id');
 
-    PERFORM public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
-      'mac', v_mac,
-      'anydesk_id', v_ad,
-      'status', 'online',
-      'last_seen', v_now_iso,
-      'app_version', left(coalesce(payload->>'app_version', ''), 64),
-      'storage_mb', left(coalesce(payload->>'storage_mb', ''), 32),
-      'task_id', left(coalesce(payload->>'current_task', ''), 128),
-      'software', left(trim(coalesce(payload->>'software', '')), 64),
-      'mac_ics', left(trim(coalesce(payload->>'mac_ics', '')), 64)
-    ));
+    PERFORM 1 FROM public.devices d
+    WHERE d.mac = v_mac
+      AND (v_ad = '' OR v_ad = d.anydesk_id)
+      AND (trim(coalesce(payload->>'software', '')) = '' OR trim(coalesce(payload->>'software', '')) = d.software)
+      AND (trim(coalesce(payload->>'mac_ics', '')) = '' OR trim(coalesce(payload->>'mac_ics', '')) = d.mac_ics)
+      AND (coalesce(payload->>'app_version', '') = '' OR coalesce(payload->>'app_version', '') = d.app_version)
+      AND (coalesce(payload->>'storage_mb', '') = '' OR coalesce(payload->>'storage_mb', '') = d.storage_mb)
+      AND coalesce(payload->>'current_task', '') = d.task_id
+    FOR UPDATE;
+    IF FOUND THEN
+      UPDATE public.devices
+      SET last_seen = v_now_iso,
+          status = CASE WHEN lower(status) = 'busy' THEN status ELSE 'online' END,
+          updated_at = now()
+      WHERE mac = v_mac;
+    ELSE
+      PERFORM public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
+        'mac', v_mac,
+        'anydesk_id', v_ad,
+        'status', 'online',
+        'last_seen', v_now_iso,
+        'app_version', left(coalesce(payload->>'app_version', ''), 64),
+        'storage_mb', left(coalesce(payload->>'storage_mb', ''), 32),
+        'task_id', left(coalesce(payload->>'current_task', ''), 128),
+        'software', left(trim(coalesce(payload->>'software', '')), 64),
+        'mac_ics', left(trim(coalesce(payload->>'mac_ics', '')), 64)
+      ));
+    END IF;
 
     v_num_txt := regexp_replace(coalesce(payload->>'ram_mb', ''), '[^0-9.]', '', 'g');
     INSERT INTO public.heartbeats(mac, "timestamp", ram_mb, storage_mb, current_task, app_version, ip)
@@ -1497,17 +1520,34 @@ BEGIN
       END IF;
       v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
 
-      PERFORM public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
-        'mac', v_mac,
-        'anydesk_id', v_ad,
-        'status', 'online',
-        'last_seen', v_now_iso,
-        'app_version', coalesce(v_item->>'app_version', ''),
-        'storage_mb', coalesce(v_item->>'storage_mb', ''),
-        'task_id', coalesce(v_item->>'current_task', ''),
-        'software', trim(coalesce(v_item->>'software', '')),
-        'mac_ics', trim(coalesce(v_item->>'mac_ics', ''))
-      ));
+      PERFORM 1 FROM public.devices d
+      WHERE d.mac = v_mac
+        AND (v_ad = '' OR v_ad = d.anydesk_id)
+        AND (trim(coalesce(v_item->>'software', '')) = '' OR trim(coalesce(v_item->>'software', '')) = d.software)
+        AND (trim(coalesce(v_item->>'mac_ics', '')) = '' OR trim(coalesce(v_item->>'mac_ics', '')) = d.mac_ics)
+        AND (coalesce(v_item->>'app_version', '') = '' OR coalesce(v_item->>'app_version', '') = d.app_version)
+        AND (coalesce(v_item->>'storage_mb', '') = '' OR coalesce(v_item->>'storage_mb', '') = d.storage_mb)
+        AND coalesce(v_item->>'current_task', '') = d.task_id
+      FOR UPDATE;
+      IF FOUND THEN
+        UPDATE public.devices
+        SET last_seen = v_now_iso,
+            status = CASE WHEN lower(status) = 'busy' THEN status ELSE 'online' END,
+            updated_at = now()
+        WHERE mac = v_mac;
+      ELSE
+        PERFORM public.sgl_upsert_device(v_mac, v_ad, jsonb_build_object(
+          'mac', v_mac,
+          'anydesk_id', v_ad,
+          'status', 'online',
+          'last_seen', v_now_iso,
+          'app_version', coalesce(v_item->>'app_version', ''),
+          'storage_mb', coalesce(v_item->>'storage_mb', ''),
+          'task_id', coalesce(v_item->>'current_task', ''),
+          'software', trim(coalesce(v_item->>'software', '')),
+          'mac_ics', trim(coalesce(v_item->>'mac_ics', ''))
+        ));
+      END IF;
 
       INSERT INTO public.heartbeats(mac, "timestamp", ram_mb, storage_mb, current_task, app_version, ip)
       VALUES (
@@ -1544,7 +1584,7 @@ BEGIN
     IF lower(v_task.status) <> 'pending' THEN RETURN jsonb_build_object('status', 'already_claimed'); END IF;
 
     UPDATE public.tasks SET status = 'claimed', claimed_at = v_now_iso WHERE task_id = v_task.task_id;
-    UPDATE public.devices SET status = 'busy', task_id = v_task.task_id, last_seen = v_now_iso, updated_at = now() WHERE mac = v_task.target_mac;
+    UPDATE public.devices SET status = 'busy', task_id = v_task.task_id, last_seen = v_now_iso, meta_updated_at = now(), updated_at = now() WHERE mac = v_task.target_mac;
     RETURN jsonb_build_object('status', 'ok', 'task_id', v_task.task_id);
   END IF;
 
@@ -1580,7 +1620,7 @@ BEGIN
         last_seen = v_now_iso,
         mac_ics = left(coalesce(nullif(trim(coalesce(payload->>'mac_ics', '')), ''), CASE WHEN v_m IS NOT NULL THEN v_m[1] ELSE mac_ics END), 64),
         software = left(coalesce(nullif(trim(coalesce(payload->>'software', '')), ''), software), 64),
-        updated_at = now()
+        meta_updated_at = now(), updated_at = now()
     WHERE mac = v_task.target_mac;
     RETURN jsonb_build_object('status', 'ok');
   END IF;
@@ -1688,7 +1728,7 @@ BEGIN
         v_actor_user
       );
       IF v_qa_ev->>'action' = 'created' AND coalesce(v_qa_ev->>'qa_date', '') <> '' THEN
-        UPDATE public.devices SET qa_date = v_qa_ev->>'qa_date', updated_at = now() WHERE mac = v_res->>'mac';
+        UPDATE public.devices SET qa_date = v_qa_ev->>'qa_date', meta_updated_at = now(), updated_at = now() WHERE mac = v_res->>'mac';
         v_res := jsonb_set(v_res, '{qa_date}', to_jsonb(v_qa_ev->>'qa_date'));
       END IF;
       PERFORM public.sgl_write_audit(v_actor, 'register_device', coalesce(v_res->>'mac', v_mac), jsonb_build_object(
@@ -2364,19 +2404,17 @@ BEGIN
       v_since_ts := now() - interval '30 seconds';
     END IF;
 
+    v_since_mac := public.sgl_norm_mac(payload->>'since_mac');
+    v_compact := coalesce((payload->>'compact')::BOOLEAN, FALSE);
+
     SELECT
-      coalesce(jsonb_agg(sub.obj ORDER BY sub.updated_at ASC), '[]'::JSONB),
-      to_char(max(sub.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-    INTO v_res, v_max_upd
+      coalesce(jsonb_agg(sub.obj ORDER BY sub.updated_at ASC, sub.mac ASC), '[]'::JSONB),
+      to_char(max(sub.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      (array_agg(sub.mac ORDER BY sub.updated_at DESC, sub.mac DESC))[1]
+    INTO v_res, v_max_upd, v_next_mac
     FROM (
-      SELECT d.updated_at, jsonb_build_object(
+      SELECT d.updated_at, d.mac, jsonb_build_object(
         'mac', d.mac,
-        'anydesk_id', d.anydesk_id,
-        'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
-        'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
-        'mac_ics', d.mac_ics,
-        'iot_id', d.iot_id,
-        'imei_sim', d.imei_sim,
         'status', CASE
           WHEN lower(d.status) = 'busy' THEN 'busy'
           WHEN d.last_seen <> '' AND (
@@ -2391,17 +2429,26 @@ BEGIN
           ELSE 'offline'
         END,
         'last_seen', d.last_seen,
-        'app_version', d.app_version,
-        'storage_mb', d.storage_mb,
-        'task_id', d.task_id,
-        'notes', d.notes,
-        'qa_date', d.qa_date,
         'updated_at', to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-      ) AS obj
+      ) || CASE WHEN v_compact AND d.meta_updated_at <= v_since_ts
+        THEN jsonb_build_object('_hb_only', TRUE)
+        ELSE jsonb_build_object(
+          'anydesk_id', d.anydesk_id,
+          'project', coalesce(nullif(d.project, ''), 'Kho thiết bị'),
+          'software', coalesce(nullif(d.software, ''), 'Radio 3.6'),
+          'mac_ics', d.mac_ics,
+          'iot_id', d.iot_id,
+          'imei_sim', d.imei_sim,
+          'app_version', d.app_version,
+          'storage_mb', d.storage_mb,
+          'task_id', d.task_id,
+          'notes', d.notes,
+          'qa_date', d.qa_date
+        ) END AS obj
       FROM public.devices d
-      WHERE d.updated_at > v_since_ts
+      WHERE (d.updated_at > v_since_ts OR (v_since_mac <> '' AND d.updated_at = v_since_ts AND d.mac > v_since_mac))
         AND (NOT v_has_proj_filter OR public.sgl_project_allowed(v_allowed_projs, coalesce(nullif(d.project, ''), 'Kho thiết bị')))
-      ORDER BY d.updated_at ASC
+      ORDER BY d.updated_at ASC, d.mac ASC
       LIMIT 200
     ) sub;
 
@@ -2414,6 +2461,8 @@ BEGIN
         v_max_upd,
         to_char(GREATEST(v_since_ts, now() - interval '3 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
       ),
+      'next_cursor_mac', coalesce(v_next_mac, CASE WHEN v_max_upd IS NULL AND v_since_ts >= now() - interval '3 seconds' THEN v_since_mac ELSE '' END),
+      'has_more', jsonb_array_length(v_res) = 200,
       'devices', v_res
     );
   END IF;
@@ -2625,7 +2674,7 @@ BEGIN
             notes = v_final_notes,
             qa_date = v_qa_date,
             created_at = clock_timestamp(),
-            updated_at = now()
+            meta_updated_at = now(), updated_at = now()
         WHERE mac = v_target_dev.mac;
 
         DELETE FROM public.devices WHERE mac = v_dev.mac;
@@ -2693,7 +2742,7 @@ BEGIN
             imei_sim = coalesce(nullif(trim(imei_sim), ''), v_target_dev.imei_sim),
             notes = v_final_notes,
             qa_date = v_qa_date,
-            updated_at = now()
+            meta_updated_at = now(), updated_at = now()
         WHERE mac = v_dev.mac;
 
         DELETE FROM public.qa_logs WHERE mac = v_target_dev.mac;
@@ -2748,13 +2797,13 @@ BEGIN
             notes = v_final_notes,
             qa_date = v_qa_date,
             created_at = clock_timestamp(),
-            updated_at = now()
+            meta_updated_at = now(), updated_at = now()
         WHERE mac = v_target_dev.mac;
 
         UPDATE public.devices
         SET iot_id = '',
             project = CASE WHEN coalesce(trim(project), '') NOT IN ('', 'Kho thiết bị') THEN 'Kho thiết bị' ELSE project END,
-            updated_at = now()
+            meta_updated_at = now(), updated_at = now()
         WHERE mac = v_dev.mac;
 
         PERFORM public.sgl_record_qa_event(v_ad, v_target_dev.mac, v_iot, v_final_proj, v_qa_date, 'update_iot_id', v_final_notes, v_actor_user);
@@ -2793,7 +2842,7 @@ BEGIN
           mac = v_final_mac,
           notes = v_final_notes,
           qa_date = v_qa_date,
-          updated_at = now()
+          meta_updated_at = now(), updated_at = now()
       WHERE mac = v_dev.mac;
 
       IF v_ad <> '' AND (v_dev.anydesk_id <> v_ad OR v_dev.mac <> v_final_mac) THEN
@@ -2875,7 +2924,7 @@ BEGIN
               OR (v_qa_ev->>'action' = 'created' AND coalesce(v_qa_ev->>'qa_date', '') <> '')
             THEN v_qa_date ELSE qa_date END,
           created_at = clock_timestamp(),
-          updated_at = now()
+          meta_updated_at = now(), updated_at = now()
       WHERE mac = v_dev.mac;
 
       IF (coalesce(v_dev.qa_date, '') = '' AND public.sgl_should_auto_qa(v_proj, v_dev.iot_id))
@@ -2909,7 +2958,7 @@ BEGIN
       AND public.sgl_project_allowed(v_allowed_projs, d.project)
     LOOP
       IF v_only_missing AND coalesce(v_dev.qa_date, '') <> '' THEN CONTINUE; END IF;
-      UPDATE public.devices SET qa_date = v_qa_date, updated_at = now() WHERE mac = v_dev.mac;
+      UPDATE public.devices SET qa_date = v_qa_date, meta_updated_at = now(), updated_at = now() WHERE mac = v_dev.mac;
       v_cnt := v_cnt + 1;
 
       IF v_qa_date <> '' THEN

@@ -143,6 +143,7 @@ let state = {
   currentPage: 1,
   pageSize: 100,
   lastDeltaSyncTs: "",
+  lastDeltaSyncMac: "",
   deltaSupported: true,
   deltaBusy: false,
   dashboardTableDirty: false,
@@ -1393,6 +1394,7 @@ function handleLogout(customMsg) {
   }
   state.iotStatusMap = {};
   state.lastDeltaSyncTs = "";
+  state.lastDeltaSyncMac = "";
   state.localTokenSynced = false;
   state.dashboardTableDirty = false;
   lastProjectOptionsSig = "";
@@ -2421,6 +2423,7 @@ async function refreshAllData() {
       state.devices = mergeDuplicateAnydeskRows(devRes.devices);
       if (isUsingSupabaseBackend()) {
         state.lastDeltaSyncTs = devRes.server_time || new Date(Date.now() - 5000).toISOString();
+        state.lastDeltaSyncMac = "";
       }
     }
 
@@ -2479,33 +2482,46 @@ async function pollDeltaDeviceUpdates() {
   state.deltaBusy = true;
   const seqBefore = state.refreshSeq;
   try {
-    const res = await apiGet({
-      action: "get_device_updates",
-      since: state.lastDeltaSyncTs
-    });
-
-    if (seqBefore !== state.refreshSeq) return;
-
-    if (!res || res.status !== "ok") {
-      const msg = String((res && res.message) || "");
-      if (msg.includes("chưa hỗ trợ")) {
-        state.deltaSupported = false;
+    const updates = [];
+    let curSince = state.lastDeltaSyncTs;
+    let curSinceMac = state.lastDeltaSyncMac;
+    for (let page = 0; page < 5; page++) {
+      let res;
+      try {
+        res = await apiGet({
+          action: "get_device_updates",
+          since: curSince,
+          since_mac: curSinceMac,
+          compact: true
+        });
+      } catch (err) {
+        if (updates.length === 0) throw err;
+        break;
       }
-      return;
-    }
+      if (seqBefore !== state.refreshSeq) return;
+      if (!res || res.status !== "ok") {
+        const msg = String((res && res.message) || "");
+        if (msg.includes("chưa hỗ trợ")) {
+          state.deltaSupported = false;
+        }
+        break;
+      }
 
-    if (res.next_cursor) {
-      state.lastDeltaSyncTs = res.next_cursor;
-    } else if (res.server_time) {
-      state.lastDeltaSyncTs = res.server_time;
+      updates.push(...(Array.isArray(res.devices) ? res.devices : []));
+      curSince = res.next_cursor || res.server_time || curSince;
+      curSinceMac = res.next_cursor_mac || "";
+      if (res.has_more !== true) break;
     }
-
-    const updates = Array.isArray(res.devices) ? res.devices : [];
+    state.lastDeltaSyncTs = curSince;
+    state.lastDeltaSyncMac = curSinceMac;
     if (updates.length === 0) return;
 
     const newIcsAlerts = [];
     let anyChanged = false;
     let structureChanged = false;
+    let heartbeatOnly = true;
+    const nowMs = Date.now();
+    const patchedDevices = new Map();
     let needFullRefresh = false;
 
     const macToIdx = new Map();
@@ -2557,7 +2573,18 @@ async function pollDeltaDeviceUpdates() {
         }
 
         upd._rawIndex = oldDev._rawIndex !== undefined ? oldDev._rawIndex : matchIdx;
-        state.devices[matchIdx] = Object.assign({}, oldDev, upd);
+        const updatedDev = Object.assign({}, oldDev, upd);
+        delete updatedDev._hb_only;
+        const onlyHeartbeatFields = Object.keys(upd).every(key =>
+          ["_hb_only", "_rawIndex", "last_seen", "status", "updated_at"].includes(key) ||
+          upd[key] === oldDev[key]
+        );
+        if (!onlyHeartbeatFields ||
+            evaluateDeviceStatus(oldDev, nowMs).tag !== evaluateDeviceStatus(updatedDev, nowMs).tag) {
+          heartbeatOnly = false;
+        }
+        state.devices[matchIdx] = updatedDev;
+        patchedDevices.set(uMac || uAd, updatedDev);
         const updatedMeta = getDeviceMeta(state.devices[matchIdx]);
         if (updatedMeta.normMac && !macToIdx.has(updatedMeta.normMac)) macToIdx.set(updatedMeta.normMac, matchIdx);
         if (updatedMeta.normAd && !adToIdx.has(updatedMeta.normAd)) adToIdx.set(updatedMeta.normAd, matchIdx);
@@ -2569,6 +2596,10 @@ async function pollDeltaDeviceUpdates() {
       } else {
         // Nếu có dòng chờ CHUA_MAC_ cũ cùng IoT & Dự án (do tab khác vừa đổi AnyDesk/xóa dòng chờ),
         // đồng bộ lại toàn bộ danh sách thay vì chèn thêm dòng trùng!
+        if (upd._hb_only === true) {
+          needFullRefresh = true;
+          continue;
+        }
         const hasStalePlaceholderSameIot = uIot && state.devices.some(d => {
           const dm = getDeviceMeta(d);
           return dm.isPending && dm.iotRaw === uIot && dm.proj === uProj;
@@ -2600,8 +2631,29 @@ async function pollDeltaDeviceUpdates() {
       if (structureChanged) {
         state.devices = mergeDuplicateAnydeskRows(state.devices);
       }
-      updateProjectFiltersAndPills({ skipQa: !structureChanged });
-      renderDeviceTable({ fromBackgroundDelta: true });
+      if (!structureChanged && heartbeatOnly) {
+        const prev = lastRenderedTableState;
+        if (prev) {
+          prev.rowKeys.forEach((key, i) => {
+            const device = patchedDevices.get(key);
+            if (!device) return;
+            const row = prev.tbody.children[i];
+            const relEl = row && typeof row.querySelector === "function"
+              ? row.querySelector(".js-rel-time") : null;
+            const lastSeen = device.last_seen || "";
+            const relTime = formatRelativeTime(lastSeen, evaluateDeviceStatus(device, nowMs).mins);
+            if (relEl) {
+              if (typeof relEl.setAttribute === "function") relEl.setAttribute("title", lastSeen);
+              relEl.textContent = relTime;
+            }
+            if (prev.rowLastSeens) prev.rowLastSeens[i] = lastSeen;
+            if (prev.rowRelTimes) prev.rowRelTimes[i] = relTime;
+          });
+        }
+      } else {
+        updateProjectFiltersAndPills({ skipQa: !structureChanged });
+        renderDeviceTable({ fromBackgroundDelta: true });
+      }
 
       const lblSync = document.getElementById("lblLastSync");
       if (lblSync) {

@@ -783,6 +783,19 @@ def run_self_test() -> int:
     return 0
 
 
+def detect_active_local_bridge(port: int = PORT, timeout: float = 0.6):
+    """Return the active local bridge information when its health endpoint responds."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/api/tunnel_info", timeout=timeout) as response:
+            data = json.load(response)
+        if isinstance(data, dict) and data.get("status") == "ok":
+            return data
+    except Exception:
+        pass
+    return None
+
+
 def main():
     args = set(sys.argv[1:])
     if "--self-test" in args:
@@ -791,14 +804,21 @@ def main():
     no_tunnel = ("--no-tunnel" in args) or (os.environ.get("SGL_NO_TUNNEL", "").strip() == "1")
     no_browser = ("--no-browser" in args) or (os.environ.get("SGL_NO_BROWSER", "").strip() == "1")
 
+    existing = detect_active_local_bridge(PORT)
+    if existing:
+        _safe_print(f"An active SGL Local Bridge is already serving port {PORT}.")
+        if not no_browser:
+            webbrowser.open(f"http://localhost:{PORT}")
+        return 0
+
     os.chdir(BASE_DIR)
     queue_stop_event = None
     usb_host_id = ""
-    if not no_tunnel:
-        start_cloudflared_tunnel(PORT)
-        queue_stop_event, usb_host_id = start_supabase_print_queue_worker()
     bind_host = os.environ.get("SGL_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
     with SGLThreadingTCPServer((bind_host, PORT), SGLWebHandler) as httpd:
+        if not no_tunnel:
+            start_cloudflared_tunnel(PORT)
+            queue_stop_event, usb_host_id = start_supabase_print_queue_worker()
         url = f"http://localhost:{PORT}"
         print("============================================================")
         print("  SGL SMART BROADCAST CLOUD — WEB SERVER QUAN TRI ANDROID")

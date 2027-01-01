@@ -5,7 +5,14 @@ const http = require("node:http");
 const https = require("node:https");
 const { URL } = require("node:url");
 
-const { createMemoryTokenStore, mergeTokenSave } = require("./local-bridge");
+const {
+  createMemoryTokenStore,
+  mergeTokenSave,
+  readJsonBody,
+  isDirectLocalhostRequest,
+  executeOpenAnydeskAction,
+  executePrintLabelAction,
+} = require("./bridge-core");
 const { openAnydeskSession } = require("./anydesk");
 const {
   detectLocalUsbPrinter,
@@ -17,15 +24,6 @@ const DEFAULT_SUPABASE_RPC_URL = "https://ecxzwxjalcifpiuskdty.supabase.co/rest/
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-GlsGNPcgUkdJQ9Bhmfn8g_a9f1Cd46";
 const ALLOWED_ORIGIN_EXACT = new Set(["https://anhlocok123sa1.github.io"]);
 const LOCALHOST_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
-const MAX_BODY_BYTES = 65536;
-const PROXY_HEADERS = [
-  "cf-connecting-ip",
-  "cf-ray",
-  "x-forwarded-for",
-  "x-real-ip",
-  "forwarded",
-];
-const LOOPBACK_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 function isAllowedCompatOrigin(origin, env = process.env) {
   const clean = String(origin || "").trim().replace(/\/+$/, "");
@@ -251,81 +249,6 @@ async function pushTunnelUrlToSupabase(tunnelUrl, tokenStore, options = {}) {
   }
 }
 
-function isDirectLocalhostRequest(req) {
-  const remoteAddr = req.socket && req.socket.remoteAddress ? String(req.socket.remoteAddress) : "";
-  if (!LOOPBACK_ADDRS.has(remoteAddr)) return false;
-  for (const hdr of PROXY_HEADERS) {
-    if (req.headers[hdr]) return false;
-  }
-  const hostHdr = String(req.headers.host || "").trim();
-  if (hostHdr) {
-    const hostOnly = hostHdr.startsWith("[")
-      ? hostHdr.slice(1, hostHdr.indexOf("]")).toLowerCase()
-      : hostHdr.split(":")[0].toLowerCase();
-    if (hostOnly !== "localhost" && hostOnly !== "127.0.0.1" && hostOnly !== "::1") {
-      return false;
-    }
-  }
-  return true;
-}
-
-function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
-  return new Promise((resolve) => {
-    const rawLen = req.headers["content-length"];
-    if (rawLen !== undefined) {
-      const parsedLen = Number(rawLen);
-      if (!Number.isInteger(parsedLen) || parsedLen < 0) {
-        req.resume();
-        resolve({ error: { code: 400, message: "Invalid Content-Length" } });
-        return;
-      }
-      if (parsedLen > maxBytes) {
-        req.resume();
-        resolve({ error: { code: 413, message: "Payload too large" } });
-        return;
-      }
-    }
-
-    const chunks = [];
-    let total = 0;
-    let aborted = false;
-
-    req.on("data", (chunk) => {
-      if (aborted) return;
-      total += chunk.length;
-      if (total > maxBytes) {
-        aborted = true;
-        req.resume();
-        resolve({ error: { code: 413, message: "Payload too large" } });
-        return;
-      }
-      chunks.push(chunk);
-    });
-
-    req.on("end", () => {
-      if (aborted) return;
-      const text = Buffer.concat(chunks).toString("utf8");
-      if (!text) {
-        resolve({ data: {} });
-        return;
-      }
-      try {
-        const parsed = JSON.parse(text);
-        resolve({ data: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {} });
-      } catch (_) {
-        resolve({ error: { code: 400, message: "Invalid JSON" } });
-      }
-    });
-
-    req.on("error", () => {
-      if (!aborted) {
-        aborted = true;
-        resolve({ error: { code: 400, message: "Request stream error" } });
-      }
-    });
-  });
-}
-
 function createCompatServer(options = {}) {
   const requestedPort = options.port === undefined ? 8080 : Number(options.port);
   const env = options.env || process.env;
@@ -516,18 +439,7 @@ function createCompatServer(options = {}) {
         }, 503);
         return;
       }
-      try {
-        const result = await anydeskRunner(data.anydesk_id, data.password);
-        sendJson(req, res, {
-          status: result && result.ok ? "ok" : "error",
-          message: (result && result.message) || "",
-        });
-      } catch (err) {
-        sendJson(req, res, {
-          status: "error",
-          message: err && err.message ? err.message : String(err),
-        });
-      }
+      sendJson(req, res, await executeOpenAnydeskAction(data, anydeskRunner));
       return;
     }
 
@@ -555,41 +467,11 @@ function createCompatServer(options = {}) {
         return;
       }
 
-      const anydeskId = String(data.anydesk_id || "").trim();
-      const iotId = String(data.iot_id || "").trim();
-      if (!anydeskId) {
-        sendJson(req, res, { status: "error", message: "Thiếu AnyDesk ID để in nhãn" });
-        return;
-      }
-
-      let rasterB64 = String(data.raster_base64 || "").trim();
-      if (!rasterB64 && renderRaster) {
-        try {
-          rasterB64 = String(await renderRaster(anydeskId, iotId, data.label_type || "box_15x40") || "").trim();
-        } catch (_) {
-          rasterB64 = "";
-        }
-      }
-
-      try {
-        const result = await printerHandler({
-          ...data,
-          anydesk_id: anydeskId,
-          iot_id: iotId,
-          raster_base64: rasterB64,
-        });
-        const resp = {
-          status: result && result.ok ? "ok" : "error",
-          message: (result && result.message) || "",
-        };
-        if (result && result.code) resp.code = result.code;
-        sendJson(req, res, resp);
-      } catch (err) {
-        sendJson(req, res, {
-          status: "error",
-          message: err && err.message ? err.message : String(err),
-        });
-      }
+      sendJson(req, res, await executePrintLabelAction(data, {
+        printerHandler,
+        renderRaster,
+        normalizeLabel: true,
+      }));
       return;
     }
 
