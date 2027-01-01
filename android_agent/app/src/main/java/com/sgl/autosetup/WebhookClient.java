@@ -5,6 +5,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.InterruptedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.SecureRandom;
@@ -131,6 +132,79 @@ public class WebhookClient {
         public boolean systemDisabled;
         public String message;
         public String pendingTaskJson;
+    }
+
+    public static class ClaimTaskResult {
+        public boolean claimed;
+        public boolean systemDisabled;
+        public boolean networkOk;
+        public String message;
+    }
+
+    public static class CompleteTaskResult {
+        public boolean success;
+        public boolean networkOk;
+        public boolean systemDisabled;
+        public boolean terminalRejection;
+        public String errorCode;
+        public String message;
+    }
+
+    static boolean shouldLockUiForSystemStatus(SystemStatusResult st) {
+        return st == null || !st.reachable || !st.systemEnabled || st.killSwitchEnabled;
+    }
+
+    private static final String ALLOWED_SUPABASE_RPC_PATH = "/rest/v1/rpc/sgl_webhook";
+    private static final String ALLOWED_GAS_PATH = extractPathOrEmpty(Constants.GAS_EXTERNAL_SYNC_URL);
+
+    private static String extractPathOrEmpty(String rawUrl) {
+        try {
+            return rawUrl != null ? new URI(rawUrl.trim()).getRawPath() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    static boolean isAllowedWebhookUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        for (int i = 0; i < rawUrl.length(); i++) {
+            char c = rawUrl.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                return false;
+            }
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (trimmed.charAt(i) == ' ') {
+                return false;
+            }
+        }
+        URI uri;
+        try {
+            uri = new URI(trimmed);
+        } catch (Exception e) {
+            return false;
+        }
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+        if (!"https".equals(scheme)) return false;
+        String rawAuthority = uri.getRawAuthority();
+        if (uri.getRawUserInfo() != null || (rawAuthority != null && rawAuthority.indexOf('@') >= 0)) {
+            return false;
+        }
+        int port = uri.getPort();
+        if (port != -1 && port != 443) {
+            return false;
+        }
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
+        String path = uri.getRawPath() != null ? uri.getRawPath() : "";
+        if ("ecxzwxjalcifpiuskdty.supabase.co".equals(host)) {
+            return ALLOWED_SUPABASE_RPC_PATH.equals(path);
+        }
+        if ("script.google.com".equals(host)) {
+            return !ALLOWED_GAS_PATH.isEmpty() && ALLOWED_GAS_PATH.equals(path);
+        }
+        return false;
     }
 
     /**
@@ -436,23 +510,98 @@ public class WebhookClient {
     }
 
     /**
-     * Claim task, trả về true nếu thành công
+     * Claim task, trả về kết quả chi tiết (kèm cờ systemDisabled khi bật Phích cắm).
      */
-    public boolean claimTask(String mac, String taskId) {
+    public ClaimTaskResult claimTaskDetailed(String mac, String taskId) {
+        ClaimTaskResult res = new ClaimTaskResult();
         try {
             JSONObject payload = new JSONObject();
             payload.put("action", "claim_task");
             payload.put("mac", mac);
             payload.put("task_id", taskId);
 
-            String responseBody = post(payload.toString());
-            if (responseBody == null) return false;
+            HttpResult httpRes = postDetailedWithSslRecovery(payload.toString());
+            res.networkOk = httpRes.networkOk;
+            if (!httpRes.networkOk || httpRes.body == null || httpRes.body.trim().isEmpty()) {
+                res.message = httpRes.errorMessage != null ? httpRes.errorMessage : "Không thể kết nối máy chủ.";
+                return res;
+            }
 
-            JSONObject resp = new JSONObject(responseBody);
-            return "ok".equalsIgnoreCase(resp.optString("status", ""));
+            JSONObject resp = new JSONObject(httpRes.body.trim());
+            String code = resp.optString("code", "");
+            if ("SYSTEM_DISABLED".equalsIgnoreCase(code)
+                    || (resp.has("system_enabled") && !resp.optBoolean("system_enabled", true))) {
+                res.systemDisabled = true;
+                res.claimed = false;
+                res.message = resp.optString("message", "Hệ thống đang tạm ngưng hoạt động.");
+                return res;
+            }
+            res.claimed = "ok".equalsIgnoreCase(resp.optString("status", ""));
+            res.message = resp.optString("message", "");
+            return res;
         } catch (Exception e) {
-            Log.e(Constants.TAG, "claimTask error: " + e.getMessage(), e);
-            return false;
+            res.message = e.getMessage();
+            logError("claimTask error: " + e.getMessage(), e);
+            return res;
+        }
+    }
+
+    /**
+     * Claim task, trả về true nếu thành công
+     */
+    public boolean claimTask(String mac, String taskId) {
+        return claimTaskDetailed(mac, taskId).claimed;
+    }
+
+    /**
+     * Báo cáo task hoàn thành kèm kết quả chi tiết để caller retry bền vững khi rớt 4G.
+     */
+    public CompleteTaskResult completeTaskDetailed(String mac, String taskId, String result, boolean success) {
+        CompleteTaskResult res = new CompleteTaskResult();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("action", "complete_task");
+            payload.put("mac", mac);
+            payload.put("task_id", taskId);
+            payload.put("result", result != null ? result : "");
+            payload.put("success", success);
+
+            HttpResult httpRes = postDetailedWithSslRecovery(payload.toString());
+            res.networkOk = httpRes.networkOk;
+            if (!httpRes.networkOk || httpRes.body == null || httpRes.body.trim().isEmpty()) {
+                res.message = httpRes.errorMessage != null ? httpRes.errorMessage : "Không thể kết nối máy chủ.";
+                return res;
+            }
+
+            JSONObject resp = new JSONObject(httpRes.body.trim());
+            String code = resp.optString("code", "");
+            res.errorCode = code;
+            if ("SYSTEM_DISABLED".equalsIgnoreCase(code)
+                    || (resp.has("system_enabled") && !resp.optBoolean("system_enabled", true))) {
+                res.systemDisabled = true;
+                res.success = false;
+                res.message = resp.optString("message", "Hệ thống đang tạm ngưng hoạt động.");
+                return res;
+            }
+            res.success = "ok".equalsIgnoreCase(resp.optString("status", ""));
+            res.message = resp.optString("message", "");
+            if (!res.success) {
+                String lowerMsg = res.message.toLowerCase(Locale.ROOT);
+                if ("INVALID_STATE".equalsIgnoreCase(code)
+                        || "FORBIDDEN".equalsIgnoreCase(code)
+                        || "INVALID_MAC".equalsIgnoreCase(code)
+                        || (!isTransientServerMessage(res.message)
+                        && (lowerMsg.contains("không tìm thấy task")
+                        || lowerMsg.contains("thiếu task_id")
+                        || lowerMsg.contains("đã kết thúc trước đó")))) {
+                    res.terminalRejection = true;
+                }
+            }
+            return res;
+        } catch (Exception e) {
+            res.message = e.getMessage();
+            logError("completeTask error: " + e.getMessage(), e);
+            return res;
         }
     }
 
@@ -460,18 +609,7 @@ public class WebhookClient {
      * Báo cáo task hoàn thành
      */
     public void completeTask(String mac, String taskId, String result, boolean success) {
-        try {
-            JSONObject payload = new JSONObject();
-            payload.put("action", "complete_task");
-            payload.put("mac", mac);
-            payload.put("task_id", taskId);
-            payload.put("result", result);
-            payload.put("success", success);
-
-            post(payload.toString());
-        } catch (Exception e) {
-            Log.e(Constants.TAG, "completeTask error: " + e.getMessage(), e);
-        }
+        completeTaskDetailed(mac, taskId, result, success);
     }
 
     /**

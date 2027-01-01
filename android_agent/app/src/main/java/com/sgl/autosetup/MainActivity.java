@@ -13,9 +13,12 @@ import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -29,13 +32,9 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.DataOutputStream;
-import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.util.UUID;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
 
@@ -84,6 +83,13 @@ public class MainActivity extends Activity {
     private Button btnSyncWifiAndDelete;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean wifiFlowRunning = new AtomicBoolean(false);
+    private final AtomicBoolean userActionStarted = new AtomicBoolean(false);
+    private int wifiSessionSeq = 0;
+    private AlertDialog activeWifiDialog;
+    private WebView activeWifiWebView;
+    private Runnable activeWifiPollTask;
+    private Runnable activeWifiTimeoutGuard;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -298,7 +304,11 @@ public class MainActivity extends Activity {
         btnDisableWifi4G.setBackgroundColor(Color.parseColor("#00838F"));
         btnDisableWifi4G.setTextColor(Color.WHITE);
         btnDisableWifi4G.setLayoutParams(btnParams);
-        btnDisableWifi4G.setOnClickListener(v -> new Thread(this::runDisableSmartWifi4G).start());
+        btnDisableWifi4G.setOnClickListener(v -> {
+            if (!wifiFlowRunning.compareAndSet(false, true)) return;
+            setButtonsEnabled(false);
+            new Thread(() -> runDisableSmartWifi4G(null, null), "SGL-Wifi4G-Only").start();
+        });
         utilRow.addView(btnDisableWifi4G);
 
         btnUtilDeleteSelf = new Button(this);
@@ -323,7 +333,11 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         comboParams.setMargins(5, 2, 5, 8);
         btnSyncWifiAndDelete.setLayoutParams(comboParams);
-        btnSyncWifiAndDelete.setOnClickListener(v -> new Thread(this::runDisableWifiAndSelfDelete).start());
+        btnSyncWifiAndDelete.setOnClickListener(v -> {
+            if (!wifiFlowRunning.compareAndSet(false, true)) return;
+            setButtonsEnabled(false);
+            new Thread(this::runDisableWifiAndSelfDelete, "SGL-Wifi4G-OneClick").start();
+        });
         root.addView(btnSyncWifiAndDelete);
 
         ScrollView scroll = new ScrollView(this);
@@ -335,6 +349,8 @@ public class MainActivity extends Activity {
         root.addView(scroll);
 
         setContentView(root);
+        // Fail-closed: khóa tạm các nút hành động cho tới khi xác minh được trạng thái hệ thống từ Cloud
+        setButtonsEnabled(false);
         boolean autoStartStage1 = getIntent() != null && getIntent().getBooleanExtra("AUTO_START_STAGE1", false);
         new Thread(() -> {
             if (!refreshSystemKillSwitchUi()) {
@@ -370,8 +386,16 @@ public class MainActivity extends Activity {
     private boolean refreshSystemKillSwitchUi() {
         WebhookClient client = new WebhookClient(GOOGLE_SHEET_WEBHOOK_URL);
         WebhookClient.SystemStatusResult st = client.checkSystemStatus();
-        if (st != null && st.killSwitchEnabled) {
-            applySystemLockState(true, st.message);
+        if (WebhookClient.shouldLockUiForSystemStatus(st)) {
+            String lockMsg;
+            if (st != null && st.killSwitchEnabled && st.message != null && !st.message.trim().isEmpty()) {
+                lockMsg = st.message.trim();
+            } else if (st == null || !st.reachable) {
+                lockMsg = "Không xác minh được trạng thái Phích cắm hệ thống (mất mạng hoặc máy chủ lỗi). Tạm khóa thao tác để an toàn — bấm [KIỂM TRA LẠI] khi có mạng.";
+            } else {
+                lockMsg = "Hệ thống đang tạm ngưng hoạt động theo lệnh Quản trị viên.";
+            }
+            applySystemLockState(true, lockMsg);
             return false;
         }
         applySystemLockState(false, "");
@@ -407,6 +431,9 @@ public class MainActivity extends Activity {
         }
         boolean syncedOk = false;
         try {
+            if (isAutoStartup && userActionStarted.get()) {
+                return false;
+            }
             String anydeskId = readAnydeskId();
             if (anydeskId != null) {
                 anydeskId = anydeskId.replaceAll("[^0-9]", "").trim();
@@ -414,21 +441,39 @@ public class MainActivity extends Activity {
                 anydeskId = "";
             }
             // Nếu chưa đọc được AnyDesk ID ngay (do đang chờ cấp quyền Root hoặc AnyDesk chưa khởi tạo),
-            // thử lại tối đa 5 lần hoặc tự kích hoạt AnyDesk để lấy bằng được AnyDesk ID + MAC ngay lần đầu!
+            // kiểm tra AnyDesk đã cài chưa rồi mới thử lại tối đa 5 lần hoặc tự kích hoạt AnyDesk.
             if (anydeskId.isEmpty()) {
-                for (int r = 0; r < 5; r++) {
-                    try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
-                    anydeskId = readAnydeskId();
-                    if (anydeskId != null) {
-                        anydeskId = anydeskId.replaceAll("[^0-9]", "").trim();
-                    } else {
-                        anydeskId = "";
+                if (isAutoStartup && userActionStarted.get()) {
+                    return false;
+                }
+                boolean anydeskInstalled = !runRootCommand("pm path com.anydesk.anydeskandroid 2>/dev/null").isEmpty();
+                if (anydeskInstalled) {
+                    for (int r = 0; r < 5; r++) {
+                        if (isAutoStartup && userActionStarted.get()) {
+                            return false;
+                        }
+                        try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+                        if (isAutoStartup && userActionStarted.get()) {
+                            return false;
+                        }
+                        anydeskId = readAnydeskId();
+                        if (anydeskId != null) {
+                            anydeskId = anydeskId.replaceAll("[^0-9]", "").trim();
+                        } else {
+                            anydeskId = "";
+                        }
+                        if (!anydeskId.isEmpty()) break;
                     }
-                    if (!anydeskId.isEmpty()) break;
+                    if (isAutoStartup && userActionStarted.get()) {
+                        return false;
+                    }
+                    if (anydeskId.isEmpty()) {
+                        anydeskId = ensureAnydeskIdReady();
+                    }
                 }
             }
-            if (anydeskId.isEmpty()) {
-                anydeskId = ensureAnydeskIdReady();
+            if (isAutoStartup && userActionStarted.get()) {
+                return false;
             }
 
             String mac = DeviceInfo.getMac();
@@ -465,6 +510,10 @@ public class MainActivity extends Activity {
                 if (ts.timeSynced) {
                     log("✔ Đã chỉnh lại giờ hệ thống: " + ts.formattedNow + " (GMT+7)");
                 }
+            }
+
+            if (isAutoStartup && userActionStarted.get()) {
+                return false;
             }
 
             WebhookClient client = new WebhookClient(getWebhookUrl(findUsbAppFolder()));
@@ -528,17 +577,34 @@ public class MainActivity extends Activity {
         log(">>> [GIAI ĐOẠN 1/3] Đang tắt Wi-Fi 4G (192.168.8.1)...");
 
         runDisableSmartWifi4G(
-                () -> {
-                    log("✔ [GIAI ĐOẠN 1/3] Đã tắt Wi-Fi 4G thành công! Chờ 2 giây trước khi dọn sạch Box...");
-                    mainHandler.postDelayed(() -> new Thread(() -> {
+                () -> new Thread(() -> {
+                    try {
+                        log("✔ [GIAI ĐOẠN 1/3] Đã tắt Wi-Fi 4G thành công! Bắt đầu dọn sạch Box ngay...");
                         log(">>> [GIAI ĐOẠN 2/3] Đang dọn rác QA và quên/tắt Wi-Fi nội bộ xưởng...");
-                        PreShipCleaner.runCleanup(true, true, this::runRootCommand, this::log);
+                        PreShipCleaner.CleanupResult cleanRes = PreShipCleaner.runCleanup(
+                                true,
+                                true,
+                                cmd -> runRootCommand(cmd, 20_000L),
+                                this::log
+                        );
+                        if (!cleanRes.tempFilesCleaned || !cleanRes.wifiCleaned) {
+                            log("❌ [DỪNG] Chưa xác minh dọn sạch thành công (file tạm=" + cleanRes.tempFilesCleaned
+                                    + ", Wi-Fi=" + cleanRes.wifiCleaned + ") -> GIỮ LẠI 00_AutoSetup để bạn kiểm tra!");
+                            wifiFlowRunning.set(false);
+                            setButtonsEnabled(true);
+                            return;
+                        }
                         log(">>> [GIAI ĐOẠN 3/3] Đang dừng watchdog và tự xóa 00_AutoSetup...");
-                        uninstallSelfApp();
-                    }).start(), 2000L);
-                },
+                        uninstallSelfApp(true);
+                    } catch (Exception e) {
+                        log("❌ [DỪNG] Lỗi trong bước dọn sạch Box: " + e.getMessage() + " -> GIỮ LẠI 00_AutoSetup để kiểm tra!");
+                        wifiFlowRunning.set(false);
+                        setButtonsEnabled(true);
+                    }
+                }, "SGL-PreShip-Cleanup").start(),
                 () -> {
                     log("❌ [DỪNG] Tắt Wi-Fi 4G chưa hoàn tất -> GIỮ LẠI 00_AutoSetup để bạn kiểm tra!");
+                    wifiFlowRunning.set(false);
                     setButtonsEnabled(true);
                 }
         );
@@ -548,6 +614,7 @@ public class MainActivity extends Activity {
     // GIAI ĐOẠN 1: CÀI CHUẨN MẠCH MỚI (3.6 + TEST Z755-01) -> SHEET "Android Mới"
     // =========================================================================
     private void runStage1StandardInstall(String radioUser, String radioPass) {
+        userActionStarted.set(true);
         setButtonsEnabled(false);
         log("==================================================");
         log(">>> BẮT ĐẦU GIAI ĐOẠN 1: CÀI CHUẨN MẠCH MỚI (XUẤT SHEET '" + SHEET_ANDROID_MOI + "') <<<");
@@ -572,7 +639,7 @@ public class MainActivity extends Activity {
         }
 
         String radio36Pkg = resolvePackageName(usbDir, APK_RADIO_36, "radio|audio|station|streamer");
-        if (!radio36Pkg.isEmpty()) {
+        if (isSafePkgName(radio36Pkg)) {
             runRootCommand("am force-stop " + radio36Pkg);
         }
         bringAutoSetupToFront();
@@ -597,10 +664,11 @@ public class MainActivity extends Activity {
         }
         bringAutoSetupToFront();
 
+        String qUsbDir = ApkInstallHelper.shDoubleQuote(usbDir);
         String hasTemplate = runRootCommand(
-                "if [ -s \"" + usbDir + "/anydesk_config/system.conf\" ] || " +
-                        "[ -s \"" + usbDir + "/anydesk_config/service.conf\" ] || " +
-                        "[ -s \"" + usbDir + "/anydesk_config/user.conf\" ]; then echo 'YES'; fi"
+                "if [ -s \"" + qUsbDir + "/anydesk_config/system.conf\" ] || " +
+                        "[ -s \"" + qUsbDir + "/anydesk_config/service.conf\" ] || " +
+                        "[ -s \"" + qUsbDir + "/anydesk_config/user.conf\" ]; then echo 'YES'; fi"
         );
 
         if ("YES".equals(hasTemplate) && !confDir.isEmpty()) {
@@ -617,12 +685,12 @@ public class MainActivity extends Activity {
                             "  target=\"$base/files/.anydesk\"; " +
                             "  if [ -d \"$target\" ]; then " +
                             "    for f in service.conf system.conf user.conf; do " +
-                            "      if [ -s \"" + usbDir + "/anydesk_config/$f\" ]; then " +
+                            "      if [ -s \"" + qUsbDir + "/anydesk_config/$f\" ]; then " +
                             "        rm -f \"$target/$f.new\"; " +
                             "        if [ -f \"$target/$f\" ]; then " +
                             "          grep -E '^ad\\.anynet\\.(id|cert|pkey|alias|register)' \"$target/$f\" > \"$target/$f.new\" 2>/dev/null || true; " +
                             "        fi; " +
-                            "        cat \"" + usbDir + "/anydesk_config/$f\" >> \"$target/$f.new\"; " +
+                            "        cat \"" + qUsbDir + "/anydesk_config/$f\" >> \"$target/$f.new\"; " +
                             "        mv \"$target/$f.new\" \"$target/$f\"; " +
                             "      fi; " +
                             "    done; " +
@@ -630,9 +698,9 @@ public class MainActivity extends Activity {
                             "    if [ -n \"$OWNER\" ]; then chown -R $OWNER \"$base/files\" 2>/dev/null; fi; " +
                             "    chmod 600 \"$target\"/*.conf 2>/dev/null; " +
                             "  fi; " +
-                            "  if [ -d \"$base\" ] && [ -d \"" + usbDir + "/anydesk_config/shared_prefs\" ]; then " +
+                            "  if [ -d \"$base\" ] && [ -d \"" + qUsbDir + "/anydesk_config/shared_prefs\" ]; then " +
                             "    mkdir -p \"$base/shared_prefs\" 2>/dev/null; " +
-                            "    cp -f \"" + usbDir + "/anydesk_config/shared_prefs/\"*.xml \"$base/shared_prefs/\" 2>/dev/null || true; " +
+                            "    cp -f \"" + qUsbDir + "/anydesk_config/shared_prefs/\"*.xml \"$base/shared_prefs/\" 2>/dev/null || true; " +
                             "    OWNER=$(stat -c '%u:%g' \"$base\" 2>/dev/null); " +
                             "    if [ -n \"$OWNER\" ]; then chown -R $OWNER \"$base/shared_prefs\" 2>/dev/null; fi; " +
                             "    chmod 660 \"$base/shared_prefs/\"*.xml 2>/dev/null; " +
@@ -669,15 +737,16 @@ public class MainActivity extends Activity {
     // GIAI ĐOẠN 2 - NÚT 1: CHỐT DỰ ÁN RADIO 3.6 -> XUẤT SHEET "Radio 3.6"
     // =========================================================================
     private void runStage2ProjectRadio36(boolean autoRemoveSelf) {
+        userActionStarted.set(true);
         setButtonsEnabled(false);
         log("==================================================");
         log(">>> GIAI ĐOẠN 2: CHỐT DỰ ÁN [RADIO 3.6] -> XUẤT SHEET '" + SHEET_RADIO_36 + "' <<<");
 
         String usbDir = findUsbAppFolder();
 
-        // 1. Gỡ ICS và Radio 1.66 (nếu có) để máy sạch sẽ
+        // 1. Gỡ ICS và Radio 1.66 (nếu có) bằng 1 lệnh su duy nhất, không copy APK từ USB
         log("[1/4] Kiểm tra và gỡ các ứng dụng dự án khác (ICS / Radio 1.66)...");
-        uninstallAppSilently(usbDir, APK_ICS, ICS_PACKAGE_NAME);
+        uninstallKnownPackagesFast(new String[]{ICS_PACKAGE_NAME, "vnpt.smartcomm.radio"}, true);
 
         // 2. Cài đặt chuẩn lại bản Radio 3.6
         log("[2/4] Đảm bảo cài đặt đúng phiên bản Radio 3.6 (" + APK_RADIO_36 + ")...");
@@ -704,22 +773,37 @@ public class MainActivity extends Activity {
     // GIAI ĐOẠN 2 - NÚT 2: CHỐT DỰ ÁN RADIO 1.66 -> XUẤT SHEET "Radio 1.66"
     // =========================================================================
     private void runStage2ProjectRadio166(boolean autoRemoveSelf) {
+        userActionStarted.set(true);
         setButtonsEnabled(false);
         log("==================================================");
         log(">>> GIAI ĐOẠN 2: CHỐT DỰ ÁN [RADIO 1.66] -> XUẤT SHEET '" + SHEET_RADIO_166 + "' <<<");
 
         String usbDir = findUsbAppFolder();
 
-        // 1. Gỡ bản Radio 3.6 test và ICS (nếu có)
+        // Đọc sẵn AnyDesk ID, MAC và URL webhook song song với bước gỡ app cũ và cài APK Radio 1.66
+        final String[] prefetchedAd = {""};
+        final String[] prefetchedMac = {""};
+        final String[] prefetchedUrl = {Constants.WEBHOOK_URL};
+        final String usbDirFinal = usbDir;
+        Thread prefetchThread = new Thread(() -> {
+            prefetchedAd[0] = readAnydeskId();
+            prefetchedMac[0] = readFormattedMacAddress();
+            prefetchedUrl[0] = getWebhookUrl(usbDirFinal);
+        }, "SGL-Radio166Prefetch");
+        prefetchThread.start();
+
+        // 1. Gỡ bản Radio 3.6 test và ICS (nếu có) bằng 1 lệnh su duy nhất, không copy APK từ USB
         log("[1/4] Đang gỡ bản Radio 3.6 test (và ICS nếu có)...");
-        uninstallAppSilently(usbDir, APK_RADIO_36, "radio|audio|station|streamer");
-        uninstallAppSilently(usbDir, APK_ICS, ICS_PACKAGE_NAME);
+        uninstallKnownPackagesFast(new String[]{
+                "vn.phitn.app.radiostation", "com.radiostation",
+                ICS_PACKAGE_NAME, "vnpt.smartcomm.radio"
+        }, true);
 
         // 2. Cài đặt bản Radio 1.66 (radio.apk)
         log("[2/4] Đang cài đặt Radio 1.66 (" + APK_RADIO_166 + ")...");
         ApkInstallHelper.InstallResult radio166Res = installApkFromUsbDetailed(APK_RADIO_166, usbDir);
-        bringAutoSetupToFront();
         if (!radio166Res.isSuccess()) {
+            bringAutoSetupToFront();
             if (radio166Res.status == ApkInstallHelper.InstallStatus.NOT_FOUND) {
                 log("❌ Không tìm thấy bộ cài " + APK_RADIO_166 + "! Hãy cắm USB chứa file " + APK_RADIO_166 + ".");
             } else {
@@ -729,13 +813,37 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // 3. Xuất AnyDesk & MAC ra Sheet "Radio 1.66"
-        log("[3/4] Đang xuất [AnyDesk | MAC] ra Sheet '" + SHEET_RADIO_166 + "'...");
-        String anydeskId = ensureAnydeskIdReady();
-        String mac = readFormattedMacAddress();
+        try {
+            prefetchThread.join(3000L);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+
+        // 3. Xuất AnyDesk & MAC ra Sheet "Radio 1.66" song song với ngắt USB an toàn
+        log("[3/4] Đang xuất [AnyDesk | MAC] ra Sheet '" + SHEET_RADIO_166 + "' & ngắt USB song song...");
+        String anydeskId = !prefetchedAd[0].isEmpty() ? prefetchedAd[0] : ensureAnydeskIdReady();
+        String mac = !prefetchedMac[0].isEmpty() ? prefetchedMac[0] : readFormattedMacAddress();
+        String resolvedWebhookUrl = (prefetchedUrl[0] != null && !prefetchedUrl[0].isEmpty())
+                ? prefetchedUrl[0]
+                : getWebhookUrl(usbDirFinal);
         setStatusBanner(anydeskId, mac, "");
-        sendToProjectSheet(SHEET_RADIO_166, anydeskId, mac, "", usbDir);
-        safeUnmountUsbAfterInstall(usbDir);
+
+        final String fAd = anydeskId;
+        final String fMac = mac;
+        final String fUrl = resolvedWebhookUrl;
+        Thread unmountThread = null;
+        if (usbDirFinal != null && !usbDirFinal.trim().isEmpty()) {
+            unmountThread = new Thread(() -> safeUnmountUsbAfterInstall(usbDirFinal), "SGL-UsbUnmount-166");
+            unmountThread.start();
+        }
+        sendToProjectSheetWithUrl(SHEET_RADIO_166, fAd, fMac, "", fUrl);
+        if (unmountThread != null) {
+            try {
+                unmountThread.join(15_000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
 
         log("[4/4] Hoàn tất chốt dự án Radio 1.66!");
         if (autoRemoveSelf) {
@@ -749,6 +857,7 @@ public class MainActivity extends Activity {
     // GIAI ĐOẠN 2 - NÚT 3: CHỐT DỰ ÁN VNPT ICS -> XUẤT SHEET "ICS"
     // =========================================================================
     private void runStage2ProjectIcs(boolean autoRemoveSelf) {
+        userActionStarted.set(true);
         setButtonsEnabled(false);
         log("==================================================");
         log(">>> GIAI ĐOẠN 2: CHỐT DỰ ÁN [VNPT ICS] -> XUẤT SHEET '" + SHEET_ICS + "' <<<");
@@ -759,18 +868,58 @@ public class MainActivity extends Activity {
 
         String usbDir = findUsbAppFolder();
 
-        // 1. Gỡ bản Radio 3.6 / 1.66 trước khi cài ICS
-        log("[1/6] Đang gỡ ứng dụng RadioStation cũ...");
-        uninstallAppSilently(usbDir, APK_RADIO_36, "radio|audio|station|streamer");
-        uninstallAppSilently(usbDir, APK_RADIO_166, "radio|audio|station|streamer");
+        // 1. Gỡ bản Radio 3.6 / 1.66 & kiểm tra ICS bằng 1 lệnh pm list packages + su duy nhất
+        log("[1/6] Đang gỡ ứng dụng RadioStation cũ và kiểm tra VNPT ICS...");
+        String prepOut = runRootCommand(
+                "PKGS=$(pm list packages 2>/dev/null); " +
+                        "for pkg in vn.phitn.app.radiostation com.radiostation; do " +
+                        "  if printf '%s\\n' \"$PKGS\" | grep -q \"^package:$pkg$\"; then " +
+                        "    am force-stop \"$pkg\" >/dev/null 2>&1; " +
+                        "    pm uninstall \"$pkg\" >/dev/null 2>&1 || true; " +
+                        "    if pm list packages \"$pkg\" 2>/dev/null | grep -q \"^package:$pkg$\"; then " +
+                        "      echo \"SGL_UNINST_FAIL:$pkg\"; " +
+                        "    else echo \"SGL_UNINST_OK:$pkg\"; fi; " +
+                        "  fi; " +
+                        "done; " +
+                        "if printf '%s\\n' \"$PKGS\" | grep -q \"^package:" + ICS_PACKAGE_NAME + "$\"; then " +
+                        "  echo \"SGL_ICS_PRESENT:1\"; else echo \"SGL_ICS_PRESENT:0\"; fi"
+        );
+        for (String line : prepOut.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("SGL_UNINST_OK:")) {
+                log("   -> Đã xác minh gỡ ứng dụng cũ: " + trimmed.substring("SGL_UNINST_OK:".length()));
+            } else if (trimmed.startsWith("SGL_UNINST_FAIL:")) {
+                log("   ⚠ Chưa gỡ được ứng dụng cũ: " + trimmed.substring("SGL_UNINST_FAIL:".length()));
+            }
+        }
+        boolean icsAlreadyInstalled = prepOut.contains("SGL_ICS_PRESENT:1");
 
-        // 2. Cài đặt ứng dụng ICS (ics-android-box-202.apk)
-        String checkIcsInstalled = runRootCommand("pm list packages " + ICS_PACKAGE_NAME + " 2>/dev/null");
-        if (checkIcsInstalled.isEmpty()) {
+        // Đọc sẵn MAC, AnyDesk ID (không mở UI AnyDesk) và URL webhook từ USB song song với bước cài APK ICS
+        final String[] prefetchedAd = {""};
+        final String[] prefetchedMac = {""};
+        final String[] prefetchedUrl = {Constants.WEBHOOK_URL};
+        final String usbDirFinal = usbDir;
+        Thread prefetchThread = new Thread(() -> {
+            prefetchedAd[0] = readAnydeskId();
+            prefetchedMac[0] = readFormattedMacAddress();
+            prefetchedUrl[0] = getWebhookUrl(usbDirFinal);
+        }, "SGL-IcsPrefetch");
+        prefetchThread.start();
+
+        // 2. Cài đặt ứng dụng ICS (ics-android-box-202.apk ~68MB) trực tiếp từ USB với timeout 180s
+        final java.util.concurrent.atomic.AtomicBoolean accEnabledByUs = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread accEnableThread = null;
+        if (!icsAlreadyInstalled) {
+            // Bật sẵn SglUiAccessService song song với bước cài APK 68MB (tốn 0ms trên đường găng)
+            accEnabledByUs.set(true);
+            accEnableThread = new Thread(() -> SglUiAccessService.ensureEnabledAndConnected(2000L), "SGL-AccEnable");
+            accEnableThread.start();
             log("[2/6] Đang cài đặt ứng dụng ICS (" + APK_ICS + ")...");
             ApkInstallHelper.InstallResult icsRes = installApkFromUsbDetailed(APK_ICS, usbDir);
-            bringAutoSetupToFront();
             if (!icsRes.isSuccess()) {
+                try { accEnableThread.join(2500L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                SglUiAccessService.disableCleanly();
+                bringAutoSetupToFront();
                 if (icsRes.status == ApkInstallHelper.InstallStatus.NOT_FOUND) {
                     log("❌ Không tìm thấy bộ cài " + APK_ICS + "! Hãy cắm USB chứa file " + APK_ICS + ".");
                 } else {
@@ -783,48 +932,117 @@ public class MainActivity extends Activity {
             log("[2/6] Ứng dụng ICS (" + ICS_PACKAGE_NAME + ") đã có sẵn trên mạch.");
         }
 
-        // 3 & 4. Mở ICS 1 lần duy nhất -> trích xuất Mã ICS + tái sử dụng ngay XML để bấm Đăng ký thiết bị
-        log("[3/6] Đang mở ứng dụng ICS để đọc Mã ICS (tối ưu tốc độ)...");
-        String icsPkg = resolvePackageName(usbDir, APK_ICS, "ics_content_management|ics");
-        if (icsPkg.isEmpty()) {
-            icsPkg = ICS_PACKAGE_NAME;
+        // Chờ đọc xong sheet_url.txt từ USB rồi ngắt USB sớm song song với Bước 3-4 (không còn cần USB nữa)
+        try {
+            prefetchThread.join(3000L);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         }
-        DeviceInfo.IcsUiCapture icsCapture = DeviceInfo.extractIcsCodeWithUiDump(this, icsPkg, "vnpt.smartcomm.radio");
-        String icsCode = icsCapture.icsCode;
-        if (icsCode.isEmpty()) {
-            icsCode = DeviceInfo.extractIcsMacIfPresent(this);
-        }
-        if (icsCode.isEmpty()) {
-            bringAutoSetupToFront();
-            log("❌ Không đọc được Mã ICS trên màn hình!");
-            setButtonsEnabled(true);
-            return;
-        }
-        log("✔ Đã lấy được Mã ICS chuẩn: " + icsCode);
-
-        // 4. Tự động bấm đăng ký thiết bị VNPT ICS ngay bằng XML vừa dump (-> | OK Bước 1 Token | OK Bước 2 Topic)
-        log("[4/6] Đang tự động đăng ký thiết bị trên app VNPT ICS...");
-        String resolvedIcsPkg = !icsCapture.resolvedPkg.isEmpty() ? icsCapture.resolvedPkg : icsPkg;
-        IcsUiAutomator.RegistrationResult regRes = IcsUiAutomator.registerDevice(
-                this, resolvedIcsPkg, "vnpt.smartcomm.radio", icsCapture.uiXml, this::log);
-        bringAutoSetupToFront();
-        if (regRes.success) {
-            log("✔ " + regRes.message);
-        } else {
-            log("⚠ Đăng ký thiết bị VNPT ICS chưa hoàn tất: " + regRes.message);
+        Thread unmountThread = null;
+        if (usbDirFinal != null && !usbDirFinal.trim().isEmpty()) {
+            unmountThread = new Thread(() -> safeUnmountUsbAfterInstall(usbDirFinal), "SGL-UsbUnmount");
+            unmountThread.start();
         }
 
-        // 5. Xuất [AnyDesk | Mã ICS | MAC] ra Sheet "ICS"
+        // 3 & 4. Nếu ICS đã đăng ký sẵn trong ics_home_life_box.gs thì đọc nhanh ~40ms, bỏ qua mở UI & dump
+        String icsCode = "";
+        IcsUiAutomator.RegistrationResult regRes = null;
+        if (icsAlreadyInstalled) {
+            DeviceInfo.IcsStorageState gsState = DeviceInfo.readIcsStorageState();
+            if (gsState.loggedIn && !gsState.icsCode.isEmpty()) {
+                icsCode = gsState.icsCode;
+                DeviceInfo.saveCachedIcsCodeAsync(this, icsCode);
+                regRes = new IcsUiAutomator.RegistrationResult();
+                regRes.success = true;
+                regRes.alreadyRegistered = true;
+                regRes.message = "Thiết bị ICS đã đăng ký trước đó (đọc nhanh từ ics_home_life_box.gs).";
+                log("[3/6] ✔ Đã đọc nhanh Mã ICS từ bộ nhớ (thiết bị đã đăng ký sẵn): " + icsCode);
+                log("[4/6] ✔ " + regRes.message);
+            }
+        }
+
+        Thread accDisableThread = null;
+        if (regRes == null) {
+            try {
+                if (accEnableThread != null) {
+                    try { accEnableThread.join(2500L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                } else {
+                    accEnabledByUs.set(true);
+                    SglUiAccessService.ensureEnabledAndConnected(1500L);
+                }
+
+                log("[3/6] Đang mở ứng dụng ICS để đọc Mã ICS (" +
+                        (SglUiAccessService.isConnected() ? "Accessibility siêu nhanh" : "fallback uiautomator") + ")...");
+                DeviceInfo.IcsUiCapture icsCapture = DeviceInfo.extractIcsCodeWithUiDump(
+                        this, ICS_PACKAGE_NAME, "vnpt.smartcomm.radio", true);
+                icsCode = icsCapture.icsCode;
+                if (icsCode.isEmpty()) {
+                    icsCode = DeviceInfo.extractIcsMacIfPresent(this);
+                }
+                if (icsCode.isEmpty()) {
+                    if (unmountThread != null) {
+                        try { unmountThread.join(5000L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                    }
+                    bringAutoSetupToFront();
+                    log("❌ Không đọc được Mã ICS trên màn hình!");
+                    setButtonsEnabled(true);
+                    return;
+                }
+                log("✔ Đã lấy được Mã ICS chuẩn: " + icsCode);
+
+                // 4. Tự động bấm đăng ký thiết bị VNPT ICS ngay bằng node/XML vừa đọc (-> | OK Bước 1 Token | OK Bước 2 Topic)
+                log("[4/6] Đang tự động đăng ký thiết bị trên app VNPT ICS...");
+                String resolvedIcsPkg = isSafePkgName(icsCapture.resolvedPkg) ? icsCapture.resolvedPkg : ICS_PACKAGE_NAME;
+                regRes = IcsUiAutomator.registerDevice(
+                        this, resolvedIcsPkg, "vnpt.smartcomm.radio", icsCapture.uiXml, icsCapture.uiNodes, this::log);
+                bringAutoSetupToFront();
+                if (regRes.success) {
+                    log("✔ " + regRes.message);
+                } else {
+                    log("⚠ Đăng ký thiết bị VNPT ICS chưa hoàn tất: " + regRes.message);
+                }
+            } finally {
+                if (accEnabledByUs.getAndSet(false)) {
+                    accDisableThread = new Thread(SglUiAccessService::disableCleanly, "SGL-AccDisable");
+                    accDisableThread.start();
+                }
+            }
+        }
+
+        // 5. Đọc đủ AnyDesk/MAC (nếu chưa có AnyDesk mới mở UI AnyDesk sau khi đã xong UI ICS)
         log("[5/6] Đang xuất [AnyDesk | Mã ICS | MAC] ra Sheet '" + SHEET_ICS + "'...");
-        String anydeskId = ensureAnydeskIdReady();
-        String mac = readFormattedMacAddress();
+        String anydeskId = !prefetchedAd[0].isEmpty() ? prefetchedAd[0] : ensureAnydeskIdReady();
+        String mac = !prefetchedMac[0].isEmpty() ? prefetchedMac[0] : readFormattedMacAddress();
+        String resolvedWebhookUrl = (prefetchedUrl[0] != null && !prefetchedUrl[0].isEmpty())
+                ? prefetchedUrl[0]
+                : Constants.WEBHOOK_URL;
         setStatusBanner(anydeskId, mac, icsCode);
-        sendToProjectSheet(SHEET_ICS, anydeskId, mac, icsCode, usbDir);
-        safeUnmountUsbAfterInstall(usbDir);
+
+        // Gửi Google Sheet (USB đã bắt đầu ngắt nền ngay sau Bước 2, Accessibility đang tắt nền)
+        sendToProjectSheetWithUrl(SHEET_ICS, anydeskId, mac, icsCode, resolvedWebhookUrl);
+        if (unmountThread != null) {
+            try {
+                unmountThread.join(15_000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (accDisableThread != null) {
+            try {
+                accDisableThread.join(5_000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
 
         log("[6/6] Hoàn tất chốt dự án VNPT ICS!");
         if (autoRemoveSelf) {
-            uninstallSelfApp();
+            if (!regRes.success) {
+                log("❌ [DỪNG TỰ XÓA] Đăng ký VNPT ICS chưa thành công -> GIỮ LẠI 00_AutoSetup để bạn kiểm tra!");
+                setButtonsEnabled(true);
+            } else {
+                uninstallSelfApp(false);
+            }
         } else {
             setButtonsEnabled(true);
         }
@@ -838,10 +1056,18 @@ public class MainActivity extends Activity {
     }
 
     private ApkInstallHelper.InstallResult installApkFromUsbDetailed(String apkFileName, String usbDir) {
-        String rawCandidates = runRootCommand(
-                ApkInstallHelper.buildFindApkCandidatesCommand(apkFileName, usbDir)
-        );
+        String rawCandidates = "";
+        String directCmd = ApkInstallHelper.buildCheckDirectApkCommand(usbDir, apkFileName);
+        if (!directCmd.isEmpty()) {
+            rawCandidates = runRootCommand(directCmd);
+        }
         java.util.List<String> candidates = ApkInstallHelper.parseCandidatePaths(rawCandidates);
+        if (candidates.isEmpty()) {
+            rawCandidates = runRootCommand(
+                    ApkInstallHelper.buildFindApkCandidatesCommand(apkFileName, usbDir)
+            );
+            candidates = ApkInstallHelper.parseCandidatePaths(rawCandidates);
+        }
         if (candidates.isEmpty()) {
             log("   ❌ Không tìm thấy file " + apkFileName + " trên USB!");
             return new ApkInstallHelper.InstallResult(ApkInstallHelper.InstallStatus.NOT_FOUND, "", "File not found on USB");
@@ -855,7 +1081,7 @@ public class MainActivity extends Activity {
             log("   (Nguồn USB: " + sourcePath + ")");
 
             log("⏳ Đang cài đặt: " + apkFileName + " ...");
-            String rawRes = runRootCommand(ApkInstallHelper.buildInstallApkCommand(sourcePath));
+            String rawRes = runRootCommand(ApkInstallHelper.buildInstallApkCommand(sourcePath), 180_000L);
             long fileSize = ApkInstallHelper.parseReportedFileSize(rawRes);
             String cleanRes = ApkInstallHelper.stripInternalMarkers(rawRes);
 
@@ -883,14 +1109,46 @@ public class MainActivity extends Activity {
         return new ApkInstallHelper.InstallResult(ApkInstallHelper.InstallStatus.INSTALL_FAILED, lastSource, lastError);
     }
 
+    private static boolean isSafePkgName(String pkg) {
+        return pkg != null && !pkg.isEmpty() && pkg.matches("^[a-zA-Z0-9_.]+$");
+    }
+
+    private void uninstallKnownPackagesFast(String[] knownPkgs, boolean clearIcsCache) {
+        if (knownPkgs == null || knownPkgs.length == 0) return;
+        StringBuilder script = new StringBuilder();
+        for (String pkg : knownPkgs) {
+            if (!isSafePkgName(pkg)) continue;
+            script.append("if printf '%s\\n' \"$PKGS\" | grep -q \"^package:").append(pkg).append("$\"; then ")
+                    .append("am force-stop ").append(pkg).append(" >/dev/null 2>&1; ")
+                    .append("pm uninstall ").append(pkg).append(" >/dev/null 2>&1 || true; ")
+                    .append("if pm list packages ").append(pkg).append(" 2>/dev/null | grep -q \"^package:").append(pkg).append("$\"; then ")
+                    .append("echo \"SGL_UNINST_FAIL:").append(pkg).append("\"; ")
+                    .append("else echo \"SGL_UNINST_OK:").append(pkg).append("\"; fi; fi; ");
+        }
+        if (script.length() == 0) return;
+        String out = runRootCommand("PKGS=$(pm list packages 2>/dev/null); " + script);
+        boolean removedAnyIcs = false;
+        for (String line : out.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("SGL_UNINST_OK:")) {
+                String p = trimmed.substring("SGL_UNINST_OK:".length());
+                log("   -> Đã xác minh gỡ ứng dụng cũ: " + p);
+                if (p.contains("ics_content_management") || p.contains("vnpt.smartcomm.radio")) {
+                    removedAnyIcs = true;
+                }
+            } else if (trimmed.startsWith("SGL_UNINST_FAIL:")) {
+                log("   ⚠ Chưa gỡ được ứng dụng cũ: " + trimmed.substring("SGL_UNINST_FAIL:".length()));
+            }
+        }
+        if (clearIcsCache && removedAnyIcs) {
+            DeviceInfo.clearCachedIcsCode(this);
+        }
+    }
+
     private void uninstallAppSilently(String usbDir, String apkFileName, String fallbackRegex) {
         String pkg = resolvePackageName(usbDir, apkFileName, fallbackRegex);
-        if (!pkg.isEmpty()) {
-            runRootCommand("am force-stop " + pkg + " ; pm uninstall " + pkg + " >/dev/null 2>&1");
-            if (APK_ICS.equals(apkFileName) || pkg.contains("ics_content_management") || pkg.contains("vnpt.smartcomm.radio")) {
-                DeviceInfo.clearCachedIcsCode(this);
-            }
-            log("   -> Đã gỡ ứng dụng cũ: " + pkg);
+        if (isSafePkgName(pkg)) {
+            uninstallKnownPackagesFast(new String[]{pkg}, true);
         }
     }
 
@@ -898,14 +1156,17 @@ public class MainActivity extends Activity {
     // HÀM DÙNG CHUNG: GỬI DỮ LIỆU LÊN ĐÚNG SHEET CỦA TỪNG DỰ ÁN
     // =========================================================================
     private void sendToProjectSheet(String sheetName, String anydeskId, String mac, String icsCode, String usbDir) {
+        sendToProjectSheetWithUrl(sheetName, anydeskId, mac, icsCode, getWebhookUrl(usbDir));
+    }
+
+    private void sendToProjectSheetWithUrl(String sheetName, String anydeskId, String mac, String icsCode, String webhookUrl) {
         if (mac == null || mac.isEmpty() || "UNKNOWN".equals(mac)) {
             mac = readFormattedMacAddress();
         }
         String cleanAd = anydeskId != null ? anydeskId.replaceAll("[^0-9]", "").trim() : "";
 
         // Bắn dữ liệu lên Google Sheet bằng OkHttp (timeout 60s + retry tự động + kiểm tra JSON)
-        String webhookUrl = getWebhookUrl(usbDir);
-        if (webhookUrl.isEmpty() || webhookUrl.contains("DAN_LINK_GOOGLE_SCRIPT")) {
+        if (webhookUrl == null || webhookUrl.isEmpty() || webhookUrl.contains("DAN_LINK_GOOGLE_SCRIPT")) {
             log("⚠ Bạn chưa dán link Google Apps Script (hoặc file sheet_url.txt trên USB).");
             return;
         }
@@ -973,7 +1234,7 @@ public class MainActivity extends Activity {
 
     private String extractIcsCodeFromUi(String usbDir, boolean bringToFrontAfter) {
         String icsPkg = resolvePackageName(usbDir, APK_ICS, "ics_content_management|ics");
-        if (icsPkg.isEmpty()) {
+        if (!isSafePkgName(icsPkg)) {
             icsPkg = ICS_PACKAGE_NAME;
         }
 
@@ -997,14 +1258,19 @@ public class MainActivity extends Activity {
     }
 
     private void uninstallSelfApp() {
+        uninstallSelfApp(false);
+    }
+
+    private void uninstallSelfApp(boolean skipTempCleanup) {
         setButtonsEnabled(false);
         log("==================================================");
-        log("⏳ Đang dừng watchdog, xóa bộ nhớ tạm và tự động gỡ ứng dụng 00_AutoSetup khỏi mạch...");
-        String myPkg = getPackageName();
-        String cleanupCmd = PreShipCleaner.buildStopWatchdogCommand()
-                + "; " + PreShipCleaner.buildTempCleanupCommand()
-                + "; input keyevent 3; sleep 1; pm uninstall " + myPkg;
-        runRootCommand("nohup sh -c '" + cleanupCmd + "' >/dev/null 2>&1 &");
+        log(skipTempCleanup
+                ? "⏳ Đang dừng watchdog và tự động gỡ ứng dụng 00_AutoSetup khỏi mạch..."
+                : "⏳ Đang dừng watchdog, xóa bộ nhớ tạm và tự động gỡ ứng dụng 00_AutoSetup khỏi mạch...");
+        runRootCommand(PreShipCleaner.buildDetachedSelfUninstallCommand(
+                getPackageName(),
+                skipTempCleanup
+        ));
     }
 
     private void setStatusBanner(String anydeskId, String mac, String icsCode) {
@@ -1106,8 +1372,8 @@ public class MainActivity extends Activity {
         String usbDir = findUsbAppFolder();
         String pkg = resolvePackageName(usbDir, apkFileName, fallbackRegex);
 
-        if (pkg.isEmpty()) {
-            log("⚠ Không tìm thấy ứng dụng " + appLabel + " trên thiết bị!");
+        if (!isSafePkgName(pkg)) {
+            log("⚠ Không tìm thấy ứng dụng " + appLabel + " hợp lệ trên thiết bị!");
             setButtonsEnabled(true);
             return;
         }
@@ -1135,20 +1401,26 @@ public class MainActivity extends Activity {
     }
 
     private void setButtonsEnabled(boolean enabled) {
-        mainHandler.post(() -> {
-            btnStage1NewBox.setEnabled(enabled);
-            if (btnSyncOldBox != null) btnSyncOldBox.setEnabled(enabled);
-            btnStage2Radio36.setEnabled(enabled);
-            btnStage2Radio166.setEnabled(enabled);
-            btnStage2Ics.setEnabled(enabled);
-            btnUtilInstall.setEnabled(enabled);
-            btnUtilUninstall.setEnabled(enabled);
-            btnUtilDateTime.setEnabled(enabled);
-            btnUtilSaveMk.setEnabled(enabled);
-            if (btnDisableWifi4G != null) btnDisableWifi4G.setEnabled(enabled);
-            btnUtilDeleteSelf.setEnabled(enabled);
-            if (btnSyncWifiAndDelete != null) btnSyncWifiAndDelete.setEnabled(enabled);
-        });
+        final boolean effective = enabled && !systemKillSwitchActive;
+        Runnable action = () -> {
+            btnStage1NewBox.setEnabled(effective);
+            if (btnSyncOldBox != null) btnSyncOldBox.setEnabled(effective);
+            btnStage2Radio36.setEnabled(effective);
+            btnStage2Radio166.setEnabled(effective);
+            btnStage2Ics.setEnabled(effective);
+            btnUtilInstall.setEnabled(effective);
+            btnUtilUninstall.setEnabled(effective);
+            btnUtilDateTime.setEnabled(effective);
+            btnUtilSaveMk.setEnabled(effective);
+            if (btnDisableWifi4G != null) btnDisableWifi4G.setEnabled(effective);
+            btnUtilDeleteSelf.setEnabled(effective);
+            if (btnSyncWifiAndDelete != null) btnSyncWifiAndDelete.setEnabled(effective);
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            mainHandler.post(action);
+        }
     }
 
     // =========================================================================
@@ -1159,22 +1431,28 @@ public class MainActivity extends Activity {
     }
 
     private void runDisableSmartWifi4G(Runnable onSuccess, Runnable onFailure) {
+        wifiFlowRunning.set(true);
         setButtonsEnabled(false);
         log("==================================================");
         log(">>> BẮT ĐẦU QUY TRÌNH TỰ ĐỘNG TẮT WIFI MODULE 4G (192.168.8.1) <<<");
         log("[Bước 1/4] Đang kiểm tra kết nối tới trang quản trị " + SmartWifiHelper.DEFAULT_ROUTER_URL + " ...");
 
         boolean reachable = false;
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(SmartWifiHelper.DEFAULT_ROUTER_URL).openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4000);
+            conn = (HttpURLConnection) new URL(SmartWifiHelper.DEFAULT_ROUTER_URL).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(1500);
+            conn.setReadTimeout(1500);
             conn.setRequestMethod("GET");
             int code = conn.getResponseCode();
-            conn.disconnect();
             reachable = (code >= 200 && code < 500);
         } catch (Exception e) {
             log("   (Kiểm tra HTTP lỗi: " + e.getMessage() + ")");
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
         }
 
         if (!reachable) {
@@ -1184,6 +1462,7 @@ public class MainActivity extends Activity {
 
         if (!reachable) {
             log("❌ Không kết nối được tới mạch 4G (192.168.8.1)! Hãy kiểm tra module 4G đã cắm vào mạch chưa.");
+            wifiFlowRunning.set(false);
             if (onFailure != null) {
                 onFailure.run();
             } else {
@@ -1192,12 +1471,51 @@ public class MainActivity extends Activity {
             return;
         }
 
-        log("✔ Đã kết nối tới Smart Wifi System (192.168.8.1). Đang khởi chạy trình tự động tắt Wi-Fi...");
+        log("✔ Đã kết nối tới Smart Wifi System (192.168.8.1). Đang thử tắt Wi-Fi 2.4G nhanh qua API...");
+        SmartWifiHelper.ApiResult apiRes = SmartWifiHelper.disableWifi24gViaApi(SmartWifiHelper.DEFAULT_ADMIN_PASSWORD);
+        if (apiRes.isSuccess()) {
+            if (apiRes.status == SmartWifiHelper.ApiStatus.ALREADY_DISABLED) {
+                log("✔ [API nhanh] Wi-Fi 2.4G trên module 4G vốn đã tắt sẵn (không cần mở WebView).");
+            } else {
+                log("✔ [API nhanh] Đã tắt Wi-Fi 2.4G trực tiếp qua /protocol.csp thành công!");
+            }
+            log("🎉 ĐÃ XÁC NHẬN TẮT WIFI 2.4G TRÊN MODULE 4G (192.168.8.1) THÀNH CÔNG!");
+            if (apiRes.status == SmartWifiHelper.ApiStatus.DISABLED_NOW) {
+                log("ℹ Lưu ý: Module 4G sẽ tự khởi động lại mạng trong khoảng 10-15 giây.");
+            }
+            mainHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    wifiFlowRunning.set(false);
+                    return;
+                }
+                if (onSuccess != null) {
+                    onSuccess.run();
+                } else {
+                    wifiFlowRunning.set(false);
+                    setButtonsEnabled(true);
+                }
+            });
+            return;
+        }
+        log("ℹ API nhanh chưa áp dụng được (" + apiRes.detail + ") -> chuyển sang WebView tự động...");
         mainHandler.post(() -> showSmartWifiAutomationDialog(onSuccess, onFailure));
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
     private void showSmartWifiAutomationDialog(Runnable onSuccess, Runnable onFailure) {
+        if (isFinishing() || isDestroyed()
+                || getWindow() == null
+                || getWindow().getDecorView() == null
+                || getWindow().getDecorView().getWindowToken() == null) {
+            wifiFlowRunning.set(false);
+            if (onFailure != null) {
+                onFailure.run();
+            } else {
+                setButtonsEnabled(true);
+            }
+            return;
+        }
+
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(16, 12, 16, 12);
@@ -1220,16 +1538,56 @@ public class MainActivity extends Activity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
-        try {
-            CookieManager.getInstance().removeAllCookies(null);
-            CookieManager.getInstance().setAcceptCookie(true);
-        } catch (Exception ignored) {}
+        cleanupSmartWifiDialog(-1);
+        final int sessionId = ++wifiSessionSeq;
+        final boolean[] finished = {false};
+        final long startTimeMs = System.currentTimeMillis();
+        final long[] saveClickedTimeMs = {0L};
+        final SmartWifiHelper.StepStatus[] lastLoggedStatus = {SmartWifiHelper.StepStatus.WAITING};
 
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String targetUrl = (request != null && request.getUrl() != null) ? request.getUrl().toString() : "";
+                return !SmartWifiHelper.isAllowedRouterUrl(targetUrl);
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return !SmartWifiHelper.isAllowedRouterUrl(url);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request == null || !request.isForMainFrame()) {
+                    return;
+                }
+                if (finished[0] || sessionId != wifiSessionSeq || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (saveClickedTimeMs[0] > 0L) {
+                    log("ℹ Mất kết nối tạm sau khi bấm Save (modem có thể đang khởi động lại mạng) — vẫn chờ xác nhận lưu...");
+                    return;
+                }
+                finished[0] = true;
+                String desc = error != null ? (error.getErrorCode() + ": " + error.getDescription()) : "unknown";
+                log("❌ Lỗi tải trang 192.168.8.1 (" + desc + ").");
+                cleanupSmartWifiDialog(sessionId);
+                wifiFlowRunning.set(false);
+                if (onFailure != null) {
+                    onFailure.run();
+                } else {
+                    setButtonsEnabled(true);
+                }
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
@@ -1245,21 +1603,15 @@ public class MainActivity extends Activity {
         });
         container.addView(webView);
 
-        final boolean[] finished = {false};
-        final long startTimeMs = System.currentTimeMillis();
-        final long[] saveClickedTimeMs = {0L};
-        final SmartWifiHelper.StepStatus[] lastLoggedStatus = {SmartWifiHelper.StepStatus.WAITING};
-
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("TỰ ĐỘNG TẮT WIFI MODULE 4G (192.168.8.1)")
                 .setView(container)
                 .setCancelable(false)
                 .setNegativeButton("Đóng / Dừng", (d, w) -> {
+                    if (finished[0] || sessionId != wifiSessionSeq) return;
                     finished[0] = true;
-                    try {
-                        webView.stopLoading();
-                        webView.destroy();
-                    } catch (Exception ignored) {}
+                    cleanupSmartWifiDialog(sessionId);
+                    wifiFlowRunning.set(false);
                     log("⚠ Đã đóng cửa sổ tự động tắt Wi-Fi 4G.");
                     if (onFailure != null) {
                         onFailure.run();
@@ -1269,26 +1621,72 @@ public class MainActivity extends Activity {
                 })
                 .create();
 
-        dialog.show();
-        webView.loadUrl(SmartWifiHelper.DEFAULT_ROUTER_URL);
+        activeWifiDialog = dialog;
+        activeWifiWebView = webView;
+        if (isFinishing() || isDestroyed()) {
+            cleanupSmartWifiDialog(sessionId);
+            wifiFlowRunning.set(false);
+            if (onFailure != null) {
+                onFailure.run();
+            } else {
+                setButtonsEnabled(true);
+            }
+            return;
+        }
+        try {
+            dialog.show();
+        } catch (WindowManager.BadTokenException e) {
+            cleanupSmartWifiDialog(sessionId);
+            wifiFlowRunning.set(false);
+            if (onFailure != null) {
+                onFailure.run();
+            } else {
+                setButtonsEnabled(true);
+            }
+            return;
+        }
 
-        final String automationJs = SmartWifiHelper.buildAutomationJs(SmartWifiHelper.DEFAULT_ADMIN_PASSWORD);
+        final String jsBeforeSave = SmartWifiHelper.buildAutomationJs(SmartWifiHelper.DEFAULT_ADMIN_PASSWORD, false);
+        final String jsAfterSave = SmartWifiHelper.buildAutomationJs(SmartWifiHelper.DEFAULT_ADMIN_PASSWORD, true);
+
+        // Bộ hẹn giờ tổng độc lập với callback evaluateJavascript để phòng JS/WebView treo
+        Runnable timeoutGuard = () -> {
+            if (finished[0] || sessionId != wifiSessionSeq || isFinishing() || isDestroyed()) {
+                return;
+            }
+            finished[0] = true;
+            log("⚠ Hết thời gian chờ (28 giây) khi tự động tắt Wi-Fi 4G. Vui lòng kiểm tra lại.");
+            cleanupSmartWifiDialog(sessionId);
+            wifiFlowRunning.set(false);
+            if (onFailure != null) {
+                onFailure.run();
+            } else {
+                setButtonsEnabled(true);
+            }
+        };
+        activeWifiTimeoutGuard = timeoutGuard;
+        mainHandler.postDelayed(timeoutGuard, 28000L);
 
         Runnable pollTask = new Runnable() {
             @Override
             public void run() {
-                if (finished[0] || isFinishing()) {
+                if (finished[0] || sessionId != wifiSessionSeq || isFinishing() || isDestroyed()) {
+                    cleanupSmartWifiDialog(sessionId);
                     return;
                 }
 
-                long elapsed = System.currentTimeMillis() - startTimeMs;
-                if (elapsed > 28000L) {
+                long now = System.currentTimeMillis();
+                long elapsed = now - startTimeMs;
+                boolean saveWaitTimedOut = saveClickedTimeMs[0] > 0L && (now - saveClickedTimeMs[0] >= 10000L);
+                if (elapsed > 28000L || saveWaitTimedOut) {
                     finished[0] = true;
-                    log("⚠ Hết thời gian chờ (28 giây) khi tự động tắt Wi-Fi 4G. Vui lòng kiểm tra lại.");
-                    try {
-                        if (dialog.isShowing()) dialog.dismiss();
-                        webView.destroy();
-                    } catch (Exception ignored) {}
+                    if (saveWaitTimedOut) {
+                        log("⚠ Chưa nhận xác nhận lưu từ module 4G (10 giây sau khi bấm Save) — giữ lại 00_AutoSetup để kiểm tra!");
+                    } else {
+                        log("⚠ Hết thời gian chờ (28 giây) khi tự động tắt Wi-Fi 4G. Vui lòng kiểm tra lại.");
+                    }
+                    cleanupSmartWifiDialog(sessionId);
+                    wifiFlowRunning.set(false);
                     if (onFailure != null) {
                         onFailure.run();
                     } else {
@@ -1297,13 +1695,30 @@ public class MainActivity extends Activity {
                     return;
                 }
 
-                if (saveClickedTimeMs[0] > 0L && (System.currentTimeMillis() - saveClickedTimeMs[0] >= 3200L)) {
-                    completeSuccess(dialog, webView, finished, onSuccess);
+                WebView wv = activeWifiWebView;
+                if (wv == null) {
+                    finished[0] = true;
+                    cleanupSmartWifiDialog(sessionId);
+                    wifiFlowRunning.set(false);
+                    if (onFailure != null) {
+                        onFailure.run();
+                    } else {
+                        setButtonsEnabled(true);
+                    }
                     return;
                 }
 
-                webView.evaluateJavascript(automationJs, rawResult -> {
-                    if (finished[0]) return;
+                String currentUrl = wv.getUrl();
+                if (!SmartWifiHelper.isAllowedRouterUrl(currentUrl)) {
+                    mainHandler.postDelayed(this, 300);
+                    return;
+                }
+
+                String automationJs = (saveClickedTimeMs[0] > 0L) ? jsAfterSave : jsBeforeSave;
+                wv.evaluateJavascript(automationJs, rawResult -> {
+                    if (finished[0] || sessionId != wifiSessionSeq || isFinishing() || isDestroyed()) {
+                        return;
+                    }
                     SmartWifiHelper.StepStatus status = SmartWifiHelper.parseStepStatus(rawResult);
 
                     if (status != SmartWifiHelper.StepStatus.WAITING && status != lastLoggedStatus[0]) {
@@ -1327,8 +1742,12 @@ public class MainActivity extends Activity {
                                 break;
                             case CLICKED_SAVE:
                                 saveClickedTimeMs[0] = System.currentTimeMillis();
-                                tvStepStatus.setText("[Bước 4/4] 💾 Đã bấm Save! Đang lưu cấu hình vào module 4G...");
-                                log("[Bước 4/4] 💾 Đã bấm Save! Đang đợi module 4G lưu cấu hình...");
+                                tvStepStatus.setText("[Bước 4/4] 💾 Đã bấm Save! Đang chờ xác nhận lưu từ module 4G...");
+                                log("[Bước 4/4] 💾 Đã bấm Save! Đang đợi xác nhận 'Save successful' từ module 4G...");
+                                break;
+                            case ALREADY_DISABLED:
+                                tvStepStatus.setText("[Hoàn tất] ✔ Wi-Fi 2.4G trên module 4G vốn đã tắt sẵn.");
+                                log("✔ Wi-Fi 2.4G trên module 4G vốn đã tắt sẵn.");
                                 break;
                             default:
                                 break;
@@ -1336,98 +1755,142 @@ public class MainActivity extends Activity {
                     }
 
                     if (SmartWifiHelper.isTerminalSuccess(status)) {
-                        completeSuccess(dialog, webView, finished, onSuccess);
-                    } else if (!finished[0]) {
-                        mainHandler.postDelayed(this, 600);
+                        completeSuccess(sessionId, finished, onSuccess);
+                    } else if (!finished[0] && sessionId == wifiSessionSeq) {
+                        mainHandler.postDelayed(this, 300);
                     }
                 });
             }
         };
 
-        mainHandler.postDelayed(pollTask, 800);
+        activeWifiPollTask = pollTask;
+        final Runnable startLoad = () -> {
+            if (finished[0] || sessionId != wifiSessionSeq || isFinishing() || isDestroyed()) {
+                return;
+            }
+            WebView wv = activeWifiWebView;
+            if (wv == null) {
+                finished[0] = true;
+                cleanupSmartWifiDialog(sessionId);
+                wifiFlowRunning.set(false);
+                if (onFailure != null) {
+                    onFailure.run();
+                } else {
+                    setButtonsEnabled(true);
+                }
+                return;
+            }
+            wv.loadUrl(SmartWifiHelper.DEFAULT_ROUTER_URL);
+            mainHandler.postDelayed(pollTask, 250);
+        };
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.removeAllCookies(removed -> mainHandler.post(startLoad));
+        } catch (Exception ignored) {
+            startLoad.run();
+        }
     }
 
-    private void completeSuccess(AlertDialog dialog, WebView webView, boolean[] finished, Runnable onSuccess) {
-        if (finished[0]) return;
+    private void completeSuccess(int sessionId, boolean[] finished, Runnable onSuccess) {
+        if (finished[0] || sessionId != wifiSessionSeq) return;
         finished[0] = true;
-        log("🎉 ĐÃ TẮT WIFI 2.4G TRÊN MODULE 4G (192.168.8.1) THÀNH CÔNG!");
+        if (activeWifiTimeoutGuard != null) {
+            mainHandler.removeCallbacks(activeWifiTimeoutGuard);
+            activeWifiTimeoutGuard = null;
+        }
+        if (activeWifiPollTask != null) {
+            mainHandler.removeCallbacks(activeWifiPollTask);
+            activeWifiPollTask = null;
+        }
+        log("🎉 ĐÃ XÁC NHẬN TẮT WIFI 2.4G TRÊN MODULE 4G (192.168.8.1) THÀNH CÔNG!");
         log("ℹ Lưu ý: Module 4G sẽ tự khởi động lại mạng trong khoảng 10-15 giây.");
         mainHandler.postDelayed(() -> {
-            try {
-                if (dialog.isShowing()) dialog.dismiss();
-                webView.stopLoading();
-                webView.destroy();
-            } catch (Exception ignored) {}
+            if (sessionId != wifiSessionSeq) {
+                return;
+            }
+            cleanupSmartWifiDialog(sessionId);
+            if (isFinishing() || isDestroyed()) {
+                wifiFlowRunning.set(false);
+                return;
+            }
             if (onSuccess != null) {
                 onSuccess.run();
             } else {
+                wifiFlowRunning.set(false);
                 setButtonsEnabled(true);
             }
-        }, 900);
+        }, 200);
+    }
+
+    private void cleanupSmartWifiDialog(int sessionId) {
+        if (sessionId >= 0 && sessionId != wifiSessionSeq) {
+            return;
+        }
+        if (activeWifiTimeoutGuard != null) {
+            mainHandler.removeCallbacks(activeWifiTimeoutGuard);
+            activeWifiTimeoutGuard = null;
+        }
+        if (activeWifiPollTask != null) {
+            mainHandler.removeCallbacks(activeWifiPollTask);
+            activeWifiPollTask = null;
+        }
+        if (activeWifiDialog != null) {
+            try {
+                if (activeWifiDialog.isShowing()) {
+                    activeWifiDialog.dismiss();
+                }
+            } catch (Exception ignored) {}
+            activeWifiDialog = null;
+        }
+        if (activeWifiWebView != null) {
+            try {
+                activeWifiWebView.stopLoading();
+                activeWifiWebView.loadUrl("about:blank");
+                activeWifiWebView.destroy();
+            } catch (Exception ignored) {}
+            activeWifiWebView = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        wifiSessionSeq++;
+        wifiFlowRunning.set(false);
+        cleanupSmartWifiDialog(-1);
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     private String readFormattedMacAddress() {
-        String mac = DeviceInfo.getMac();
-        if (mac != null && !mac.isEmpty() && !"UNKNOWN".equals(mac)) {
+        String mac = DeviceInfo.normalizeStrictMac12(DeviceInfo.getMac());
+        if (!mac.isEmpty()) {
             return mac;
         }
         String rawMac = runRootCommand(
-                "(cat /sys/class/net/eth0/address 2>/dev/null || " +
-                        "cat /sys/class/net/wlan0/address 2>/dev/null) | head -n 1"
+                "cat /sys/class/net/eth0/address 2>/dev/null; " +
+                        "cat /sys/class/net/wlan0/address 2>/dev/null; " +
+                        "cat /sys/class/net/eth1/address 2>/dev/null"
         );
-        if (rawMac == null) return "";
-        return rawMac.trim().toUpperCase().replace(":", "").replaceAll("[^A-F0-9]", "");
+        if (rawMac != null && !rawMac.isEmpty()) {
+            for (String line : rawMac.split("\\r?\\n")) {
+                String norm = DeviceInfo.normalizeStrictMac12(line);
+                if (!norm.isEmpty()) return norm;
+            }
+        }
+        return "";
     }
 
     private String runRootCommand(String command) {
-        StringBuilder output = new StringBuilder();
-        Process process = null;
-        String marker = "EOF_SGL_MAIN_" + UUID.randomUUID().toString().replace("-", "");
-        String markerFb = marker + "_FB";
-        try {
-            process = new ProcessBuilder("su").redirectErrorStream(true).start();
-            try (DataOutputStream os = new DataOutputStream(process.getOutputStream())) {
-                os.writeBytes("if command -v nsenter >/dev/null 2>&1; then\n");
-                os.writeBytes("  nsenter -t 1 -m -- /system/bin/sh << '" + marker + "'\n");
-                os.writeBytes(command + "\n");
-                os.writeBytes(marker + "\n");
-                os.writeBytes("  if [ $? -ne 0 ]; then\n");
-                os.writeBytes("    /system/bin/sh << '" + markerFb + "'\n");
-                os.writeBytes(command + "\n");
-                os.writeBytes(markerFb + "\n");
-                os.writeBytes("  fi\n");
-                os.writeBytes("else\n");
-                os.writeBytes(command + "\n");
-                os.writeBytes("fi\n");
-                os.writeBytes("exit\n");
-                os.flush();
-            }
+        return runRootCommand(command, 60_000L);
+    }
 
-            final Process procRef = process;
-            Thread readerThread = new Thread(() -> {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(procRef.getInputStream()))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        output.append(line).append("\n");
-                    }
-                } catch (Exception ignored) {}
-            }, "SGL-RootRead-Main");
-            readerThread.start();
-
-            boolean finished = process.waitFor(60, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                log("Cảnh báo: Lệnh Root quá thời gian chờ.");
-            }
-            readerThread.join(1000);
-        } catch (Exception e) {
-            log("Lỗi quyền Root: " + e.getMessage());
-        } finally {
-            if (process != null) {
-                try { process.destroy(); } catch (Exception ignored) {}
-            }
+    private String runRootCommand(String command, long timeoutMs) {
+        DeviceInfo.RootExecResult res = DeviceInfo.runRootCommandDetailed(command, timeoutMs);
+        if (res.timedOut) {
+            log("Cảnh báo: Lệnh Root quá thời gian chờ.");
         }
-        return output.toString().trim();
+        return res.output;
     }
 
     private void bringAutoSetupToFront() {
@@ -1438,14 +1901,25 @@ public class MainActivity extends Activity {
         String cmd = ApkInstallHelper.buildFindUsbAppFolderCommand(
                 new String[]{ APK_ANYDESK, APK_RADIO_36, APK_RADIO_166, APK_ICS }
         );
-        return runRootCommand(cmd);
+        String found = runRootCommand(cmd);
+        if (!ApkInstallHelper.isSafeUsbDir(found)) {
+            if (found != null && !found.trim().isEmpty()) {
+                log("⚠ Từ chối đường dẫn USB không an toàn: " + found);
+            }
+            return "";
+        }
+        return found.trim();
     }
 
     private void safeUnmountUsbAfterInstall(String usbDir) {
+        safeUnmountUsbAfterInstall(usbDir, false);
+    }
+
+    private void safeUnmountUsbAfterInstall(String usbDir, boolean flushBeforeUnmount) {
         if (usbDir == null || usbDir.trim().isEmpty()) {
             return;
         }
-        String rawOut = runRootCommand(ApkInstallHelper.buildSafeUnmountUsbCommand(usbDir));
+        String rawOut = runRootCommand(ApkInstallHelper.buildSafeUnmountUsbCommand(usbDir, flushBeforeUnmount));
         ApkInstallHelper.UsbUnmountResult res = ApkInstallHelper.parseUsbUnmountResult(rawOut);
         if (res.status == ApkInstallHelper.UsbUnmountStatus.UNMOUNTED) {
             log("✅ ĐÃ NGẮT USB AN TOÀN (" + res.detail + ") — Có thể rút USB khỏi Box ngay!");
@@ -1471,10 +1945,10 @@ public class MainActivity extends Activity {
             String checkIcs = runRootCommand("pm list packages " + ICS_PACKAGE_NAME + " 2>/dev/null");
             if (!checkIcs.isEmpty()) return ICS_PACKAGE_NAME;
         }
-        String checkSource = !usbDir.isEmpty() ? (usbDir + "/" + apkFileName) : "";
-        String copyRes = !checkSource.isEmpty() ? runRootCommand(
-                "if [ -f \"" + checkSource + "\" ]; then " +
-                        "  cp \"" + checkSource + "\" /data/local/tmp/probe.apk && chmod 644 /data/local/tmp/probe.apk && echo 'COPIED'; " +
+        String qCheckSource = !usbDir.isEmpty() ? ApkInstallHelper.shDoubleQuote(usbDir + "/" + apkFileName) : "";
+        String copyRes = !qCheckSource.isEmpty() ? runRootCommand(
+                "if [ -f \"" + qCheckSource + "\" ]; then " +
+                        "  cp \"" + qCheckSource + "\" /data/local/tmp/probe.apk && chmod 644 /data/local/tmp/probe.apk && echo 'COPIED'; " +
                         "fi"
         ) : "";
         if ("COPIED".equals(copyRes)) {
@@ -1497,10 +1971,15 @@ public class MainActivity extends Activity {
 
     private String getWebhookUrl(String usbDir) {
         String webhookUrl = Constants.WEBHOOK_URL;
-        if (!usbDir.isEmpty()) {
-            String urlFromUsb = runRootCommand("if [ -f \"" + usbDir + "/sheet_url.txt\" ]; then head -n 1 \"" + usbDir + "/sheet_url.txt\" | tr -d '\\r\\n '; fi");
-            if (urlFromUsb.startsWith("https://")) {
-                webhookUrl = urlFromUsb;
+        if (usbDir != null && !usbDir.isEmpty()) {
+            String qSheetUrl = ApkInstallHelper.shDoubleQuote(usbDir + "/sheet_url.txt");
+            String urlFromUsb = runRootCommand("if [ -f \"" + qSheetUrl + "\" ]; then head -n 1 \"" + qSheetUrl + "\" | tr -d '\\r\\n '; fi");
+            if (urlFromUsb != null && !urlFromUsb.isEmpty()) {
+                if (WebhookClient.isAllowedWebhookUrl(urlFromUsb)) {
+                    webhookUrl = urlFromUsb.trim();
+                } else {
+                    log("⚠ Bỏ qua URL trong sheet_url.txt do không thuộc host allowlist hợp lệ.");
+                }
             }
         }
         return webhookUrl;
@@ -1606,9 +2085,10 @@ public class MainActivity extends Activity {
         runRootCommand("am force-stop com.anydesk.anydeskandroid");
         try { Thread.sleep(800); } catch (InterruptedException ignored) {}
 
+        String qUsbDir = ApkInstallHelper.shDoubleQuote(usbDir);
         String saveCmd =
-                "rm -rf \"" + usbDir + "/anydesk_config\" ; " +
-                        "mkdir -p \"" + usbDir + "/anydesk_config/shared_prefs\" ; " +
+                "rm -rf \"" + qUsbDir + "/anydesk_config\" ; " +
+                        "mkdir -p \"" + qUsbDir + "/anydesk_config/shared_prefs\" ; " +
                         "for base in " +
                         "  /data_mirror/data_de/null/0/com.anydesk.anydeskandroid " +
                         "  /data_mirror/data_ce/null/0/com.anydesk.anydeskandroid " +
@@ -1618,21 +2098,21 @@ public class MainActivity extends Activity {
                         "  d=\"$base/files/.anydesk\"; " +
                         "  if [ -d \"$d\" ]; then " +
                         "    for f in service.conf system.conf user.conf; do " +
-                        "      if [ -s \"$d/$f\" ] && [ ! -s \"" + usbDir + "/anydesk_config/$f\" ]; then " +
-                        "        grep -vE '^ad\\.anynet\\.(id|cert|pkey|alias|register)' \"$d/$f\" > \"" + usbDir + "/anydesk_config/$f\" 2>/dev/null || true ; " +
+                        "      if [ -s \"$d/$f\" ] && [ ! -s \"" + qUsbDir + "/anydesk_config/$f\" ]; then " +
+                        "        grep -vE '^ad\\.anynet\\.(id|cert|pkey|alias|register)' \"$d/$f\" > \"" + qUsbDir + "/anydesk_config/$f\" 2>/dev/null || true ; " +
                         "      fi ; " +
                         "    done ; " +
                         "  fi ; " +
                         "  if [ -d \"$base/shared_prefs\" ]; then " +
-                        "    cp -f \"$base/shared_prefs/\"*.xml \"" + usbDir + "/anydesk_config/shared_prefs/\" 2>/dev/null || true ; " +
+                        "    cp -f \"$base/shared_prefs/\"*.xml \"" + qUsbDir + "/anydesk_config/shared_prefs/\" 2>/dev/null || true ; " +
                         "  fi ; " +
                         "done ; " +
                         "sync";
         runRootCommand(saveCmd);
 
-        String verifyFiles = runRootCommand("ls -la \"" + usbDir + "/anydesk_config/\" 2>&1");
+        String verifyFiles = runRootCommand("ls -la \"" + qUsbDir + "/anydesk_config/\" 2>&1");
         log("✔ ĐÃ LƯU MẪU MẬT KHẨU ANYDESK VÀO USB:\n" + verifyFiles);
-        safeUnmountUsbAfterInstall(usbDir);
+        safeUnmountUsbAfterInstall(usbDir, true);
         runRootCommand("monkey -p com.anydesk.anydeskandroid -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1");
         try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
         bringAutoSetupToFront();

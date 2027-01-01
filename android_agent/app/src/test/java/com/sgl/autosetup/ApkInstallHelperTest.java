@@ -81,6 +81,10 @@ public class ApkInstallHelperTest {
         assertTrue("Should reject empty files", cmd.contains("SGL_ERR_EMPTY_FILE"));
         assertTrue("Should report file size", cmd.contains("SGL_FILE_SIZE:"));
         assertTrue("Should stream via pipe to pm install -S", cmd.contains("cat \"$SRC\" | pm install -r -g -S \"$SZ\""));
+        assertTrue("Should use mksh-safe subshell syntax", cmd.contains("RES=$( (cat \"$SRC\" | pm install -r -g -S \"$SZ\") 2>&1 )"));
+        assertFalse("Must NOT use arithmetic expansion $((cat", cmd.contains("RES=$((cat"));
+        assertTrue("Should guard unsupported pm -S option responses", cmd.contains("unknown option|unknown command|unrecognized option|usage:"));
+        assertFalse("Should allow IOException to fall back to file install", cmd.contains("IOException"));
         assertTrue("Should verify copy size on fallback", cmd.contains("SGL_ERR_COPY_TRUNCATED"));
     }
 
@@ -124,6 +128,19 @@ public class ApkInstallHelperTest {
     }
 
     @Test
+    public void buildSafeUnmountUsbCommand_readOnlySkipsGlobalSyncButKeepsSmUnmountAndFallback() {
+        String cmd = ApkInstallHelper.buildSafeUnmountUsbCommand("/mnt/media_rw/1A2B-3C4D/App box", false);
+
+        assertFalse("Read-only unmount must not start with global sync", cmd.startsWith("sync ;"));
+        assertFalse("Must not run trailing global sync after unmount", cmd.contains("; sync ; if [ \"$UNMOUNTED\""));
+        assertTrue("Should target extracted mount root", cmd.contains("TARGET_ROOT=\"/mnt/media_rw/1A2B-3C4D\""));
+        assertTrue("Should use sm unmount for Android StorageManager", cmd.contains("sm unmount \"$vid\""));
+        assertTrue("Should have umount fallback", cmd.contains("umount \"$MP\""));
+        assertTrue("Should have read-only remount fallback", cmd.contains("mount -o remount,ro \"$MP\""));
+        assertTrue("Should exit 0 to avoid duplicate fallback execution", cmd.endsWith("exit 0"));
+    }
+
+    @Test
     public void parseUsbUnmountResult_parsesAllStatuses() {
         ApkInstallHelper.UsbUnmountResult unmounted =
                 ApkInstallHelper.parseUsbUnmountResult("SGL_USB_UNMOUNTED:public:8,1 (1A2B-3C4D)");
@@ -145,5 +162,22 @@ public class ApkInstallHelperTest {
                 ApkInstallHelper.parseUsbUnmountResult("SGL_USB_UNMOUNT_FAILED:/mnt/media_rw/1A2B-3C4D");
         assertEquals(ApkInstallHelper.UsbUnmountStatus.FAILED, failed.status);
         assertFalse(failed.isSafeToRemove());
+    }
+
+    @Test
+    public void isSafeUsbDir_validatesUsbMountsAndRejectsTraversalOrControlChars() {
+        assertTrue(ApkInstallHelper.isSafeUsbDir("/mnt/media_rw/1A2B-3C4D/App box"));
+        assertTrue(ApkInstallHelper.isSafeUsbDir("/storage/USB_01"));
+        assertFalse(ApkInstallHelper.isSafeUsbDir(""));
+        assertFalse(ApkInstallHelper.isSafeUsbDir("/sdcard/Download"));
+        assertFalse(ApkInstallHelper.isSafeUsbDir("/storage/emulated/0/App box"));
+        assertFalse(ApkInstallHelper.isSafeUsbDir("/mnt/media_rw/1A2B-3C4D/../evil"));
+        assertFalse(ApkInstallHelper.isSafeUsbDir("/mnt/media_rw/1A2B-3C4D\nrm -rf /"));
+        assertFalse(ApkInstallHelper.isSafeUsbDir("/mnt/media_rw/1A2B-3C4D\n"));
+        assertEquals(
+                "if [ -s \"/mnt/media_rw/1A2B-3C4D/App box/ics-android-box-202.apk\" ]; then echo \"/mnt/media_rw/1A2B-3C4D/App box/ics-android-box-202.apk\"; fi",
+                ApkInstallHelper.buildCheckDirectApkCommand("/mnt/media_rw/1A2B-3C4D/App box", APK_ICS)
+        );
+        assertEquals("", ApkInstallHelper.buildCheckDirectApkCommand("/sdcard/Download", APK_ICS));
     }
 }

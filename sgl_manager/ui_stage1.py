@@ -37,6 +37,12 @@ class Stage1Frame(tk.Frame):
 
         self.scan_mode = "OFF"
         self.is_scanning_now = False
+        self._scan_thread = None
+        self._cached_subnet = "192.168.1"
+        self._cached_interval = 4
+        self._cached_user = ""
+        self._cached_pass = ""
+        self._cached_project = "Kho thiết bị"
         self.install_executor = ThreadPoolExecutor(max_workers=10)
         self.radar_frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
         self.radar_idx = 0
@@ -129,12 +135,6 @@ class Stage1Frame(tk.Frame):
                                     highlightthickness=1, highlightbackground="#B45309")
         self.ent_project.insert(0, "Kho thiết bị")
         self.ent_project.pack(side=tk.LEFT, padx=(4, 12), ipady=2)
-
-        self.var_copy_backup = tk.BooleanVar(value=True)
-        cb_backup = tk.Checkbutton(cfg_frame, text="Chép bộ cài dự phòng (1.66 / ICS)", variable=self.var_copy_backup,
-                                   bg=BG_PANEL, fg=FG_TEXT, font=("Consolas", 9), selectcolor=BG_INPUT,
-                                   activebackground=BG_PANEL, activeforeground=FG_MATRIX)
-        cb_backup.pack(side=tk.LEFT, padx=4)
 
         # 3. THANH NÚT ĐIỀU KHIỂN
         btn_frame = tk.Frame(self, bg=BG_MAIN, padx=10, pady=4)
@@ -382,17 +382,41 @@ class Stage1Frame(tk.Frame):
         self.ent_subnet.delete(0, tk.END)
         self.ent_subnet.insert(0, subnet)
 
+    def _sync_cached_form_params(self):
+        subnet = self.ent_subnet.get().strip()
+        try:
+            interval = max(2, int(self.ent_interval.get().strip()))
+        except Exception:
+            interval = 4
+        user = self.ent_user.get().strip()
+        passwd = self.ent_pass.get().strip()
+        project_name = self.ent_project.get().strip() or "Kho thiết bị"
+        with self.state_lock:
+            self._cached_subnet = subnet
+            self._cached_interval = interval
+            self._cached_user = user
+            self._cached_pass = passwd
+            self._cached_project = project_name
+
+    def _ensure_scan_daemon(self):
+        with self.state_lock:
+            if self._scan_thread and self._scan_thread.is_alive():
+                return
+            self._scan_thread = threading.Thread(target=self._scan_daemon, daemon=True)
+            self._scan_thread.start()
+
     def toggle_auto_install_mode(self):
         if self.scan_mode == "AUTO_INSTALL":
             self.scan_mode = "OFF"
             self.btn_auto_install.config(text="[ 🔁 01 // AUTO DÒ & CÀI: OFF ]", fg=FG_MATRIX, bg=BG_PANEL)
             self.log("⏸ Đã TẮT [AUTO DÒ & CÀI].")
             return
+        self._sync_cached_form_params()
         self.scan_mode = "AUTO_INSTALL"
         self.btn_auto_install.config(text="[ 🟢 01 // AUTO DÒ & CÀI: ON ]", fg="#FFFFFF", bg="#0A471C")
         self.btn_auto_scan_only.config(text="[ 📡 02 // CHỈ AUTO DÒ: OFF ]", fg=FG_CYAN, bg=BG_PANEL)
         self.log("⚡ Đã BẬT [AUTO DÒ & CÀI]: Phát hiện mạch mới -> Cài luôn.")
-        threading.Thread(target=self._scan_daemon, daemon=True).start()
+        self._ensure_scan_daemon()
 
     def toggle_scan_only_mode(self):
         if self.scan_mode == "SCAN_ONLY":
@@ -400,28 +424,29 @@ class Stage1Frame(tk.Frame):
             self.btn_auto_scan_only.config(text="[ 📡 02 // CHỈ AUTO DÒ: OFF ]", fg=FG_CYAN, bg=BG_PANEL)
             self.log("⏸ Đã TẮT [CHỈ AUTO DÒ].")
             return
+        self._sync_cached_form_params()
         self.scan_mode = "SCAN_ONLY"
         self.btn_auto_scan_only.config(text="[ 🟢 02 // CHỈ AUTO DÒ: ON ]", fg="#FFFFFF", bg="#074352")
         self.btn_auto_install.config(text="[ 🔁 01 // AUTO DÒ & CÀI: OFF ]", fg=FG_MATRIX, bg=BG_PANEL)
         self.log("📡 Đã BẬT [CHỈ AUTO DÒ]: Tự dò đưa lên bảng, bạn tích [X] để cài.")
-        threading.Thread(target=self._scan_daemon, daemon=True).start()
+        self._ensure_scan_daemon()
 
     def _scan_daemon(self):
         while self.scan_mode != "OFF":
-            if not self.is_scanning_now:
-                subnet = self.ent_subnet.get().strip()
-                if subnet:
-                    self._execute_scan(subnet, auto_install=(self.scan_mode == "AUTO_INSTALL"))
-            try:
-                interval = max(2, int(self.ent_interval.get().strip()))
-            except Exception:
-                interval = 4
+            with self.state_lock:
+                scanning = self.is_scanning_now
+                subnet = self._cached_subnet
+                interval = self._cached_interval
+            if not scanning and subnet:
+                self._execute_scan(subnet, auto_install=(self.scan_mode == "AUTO_INSTALL"))
             for _ in range(interval * 4):
-                if self.scan_mode == "OFF": return
+                if self.scan_mode == "OFF":
+                    return
                 time.sleep(0.25)
 
     def trigger_manual_scan_once(self):
-        subnet = self.ent_subnet.get().strip()
+        self._sync_cached_form_params()
+        subnet = self._cached_subnet
         if not subnet:
             messagebox.showwarning("Thông báo", "Vui lòng nhập dải mạng LAN")
             return
@@ -429,8 +454,10 @@ class Stage1Frame(tk.Frame):
         threading.Thread(target=self._execute_scan, args=(subnet, False), daemon=True).start()
 
     def _execute_scan(self, subnet, auto_install=False):
-        if self.is_scanning_now: return
-        self.is_scanning_now = True
+        with self.state_lock:
+            if self.is_scanning_now:
+                return
+            self.is_scanning_now = True
         try:
             ips = [f"{subnet}.{i}" for i in range(1, 255)]
             discovered = []
@@ -454,12 +481,13 @@ class Stage1Frame(tk.Frame):
                     if auto_install:
                         self.upsert_device_row(ip, mac=mac, anydesk="Chưa cài", selected=True, state="running",
                                                status="🎯 [MẠCH MỚI] Đang tự động chạy GĐ1...")
-                        self._dispatch_install(ip)
+                        self._dispatch_install(ip, from_worker=True)
                     else:
                         self.upsert_device_row(ip, mac=mac, anydesk="Chưa cài", selected=False, state="ready",
                                                status="🎯 [MẠCH MỚI] Tích chọn [X] để cài đặt")
         finally:
-            self.is_scanning_now = False
+            with self.state_lock:
+                self.is_scanning_now = False
 
     def _probe_ip(self, ip):
         with self.state_lock:
@@ -478,6 +506,7 @@ class Stage1Frame(tk.Frame):
         return (ip, mac, has_anydesk, ad_id)
 
     def start_manual_install_selected(self):
+        self._sync_cached_form_params()
         with self.state_lock:
             selected_ips = [ip for ip, d in self.devices.items() if d["selected"] and ip not in self.active_installing_ips]
         if not selected_ips:
@@ -485,24 +514,24 @@ class Stage1Frame(tk.Frame):
             return
         self.log(f"🚀 Bắt đầu cài đặt cho {len(selected_ips)} mạch đã chọn...")
         for ip in selected_ips:
-            self._dispatch_install(ip)
+            self._dispatch_install(ip, from_worker=False)
 
-    def _dispatch_install(self, ip):
+    def _dispatch_install(self, ip, from_worker=False):
+        if not from_worker and threading.current_thread() is threading.main_thread():
+            self._sync_cached_form_params()
         with self.state_lock:
             if ip in self.active_installing_ips: return
             self.active_installing_ips.add(ip)
-
-        user = self.ent_user.get().strip()
-        passwd = self.ent_pass.get().strip()
-        backup = self.var_copy_backup.get()
-        project_name = self.ent_project.get().strip() or "Kho thiết bị"
+            user = self._cached_user
+            passwd = self._cached_pass
+            project_name = self._cached_project
 
         def _worker():
             try:
                 def _status_cb(msg, state="running"):
                     self.upsert_device_row(ip, status=msg, state=state)
                 ok, mac, ad_id = self.engine.install_stage1_flow(
-                    ip, user, passwd, backup, _status_cb, project_name=project_name
+                    ip, user, passwd, False, _status_cb, project_name=project_name
                 )
                 if ok:
                     with self.state_lock:

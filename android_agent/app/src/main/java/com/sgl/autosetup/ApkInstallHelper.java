@@ -43,6 +43,37 @@ public final class ApkInstallHelper {
                 .replace("`", "\\`");
     }
 
+    public static boolean isSafeUsbDir(String usbDir) {
+        if (usbDir == null) return false;
+        for (int i = 0; i < usbDir.length(); i++) {
+            char c = usbDir.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                return false;
+            }
+        }
+        String trimmed = usbDir.trim();
+        if (trimmed.isEmpty()) return false;
+        for (String seg : trimmed.split("/")) {
+            if ("..".equals(seg)) {
+                return false;
+            }
+        }
+        return !extractUsbMountRoot(trimmed).isEmpty();
+    }
+
+    /**
+     * Kiểm tra nhanh file APK ngay trong thư mục USB đã tìm thấy ở đầu quy trình,
+     * tránh quét lặp lại toàn bộ /mnt/media_rw/*, /mnt/usb_storage/*, /storage/*.
+     */
+    public static String buildCheckDirectApkCommand(String usbDir, String apkFileName) {
+        if (!isSafeUsbDir(usbDir) || apkFileName == null || apkFileName.trim().isEmpty()) {
+            return "";
+        }
+        String qPref = shDoubleQuote(usbDir.trim());
+        String qApk = shDoubleQuote(apkFileName.trim());
+        return "if [ -s \"" + qPref + "/" + qApk + "\" ]; then echo \"" + qPref + "/" + qApk + "\"; fi";
+    }
+
     /**
      * Chỉ quét các ổ USB thực tế (/mnt/media_rw/*, /mnt/usb_storage/*, /storage/* trừ emulated/self).
      * Không đọc từ bộ nhớ dự phòng nội bộ trên mạch.
@@ -113,9 +144,11 @@ public final class ApkInstallHelper {
                 "SZ=$(stat -c %s \"$SRC\" 2>/dev/null || wc -c < \"$SRC\" 2>/dev/null | tr -d ' ') ; " +
                 "if [ -z \"$SZ\" ] || [ \"$SZ\" -le 0 ] 2>/dev/null; then echo \"SGL_ERR_EMPTY_FILE\"; exit 0; fi ; " +
                 "echo \"SGL_FILE_SIZE:$SZ\" ; " +
-                "RES=$((cat \"$SRC\" | pm install -r -g -S \"$SZ\") 2>&1) ; " +
+                "RES=$( (cat \"$SRC\" | pm install -r -g -S \"$SZ\") 2>&1 ) ; " +
                 "if echo \"$RES\" | grep -q \"Success\"; then echo \"$RES\"; exit 0; fi ; " +
-                "if echo \"$RES\" | grep -qiE \"Failed to parse|INSTALL_PARSE_FAILED|Invalid APK|IOException|ZipException|INSTALL_FAILED_\"; then echo \"$RES\"; exit 0; fi ; " +
+                "if ! echo \"$RES\" | grep -qiE \"unknown option|unknown command|unrecognized option|usage:\" " +
+                "&& echo \"$RES\" | grep -qiE \"Failed to parse|INSTALL_PARSE_FAILED|Invalid APK|ZipException|INSTALL_FAILED_\"; " +
+                "then echo \"$RES\"; exit 0; fi ; " +
                 "rm -f /data/local/tmp/temp_install.apk ; " +
                 "CP_ERR=$(cp -f \"$SRC\" /data/local/tmp/temp_install.apk 2>&1) ; " +
                 "if [ $? -ne 0 ]; then echo \"SGL_ERR_COPY_FAILED:$CP_ERR\"; rm -f /data/local/tmp/temp_install.apk; exit 0; fi ; " +
@@ -233,12 +266,16 @@ public final class ApkInstallHelper {
      *    và cuối cùng khóa Read-Only (`mount -o remount,ro`) nếu ổ vẫn đang bị tiến trình hệ thống giữ.
      */
     public static String buildSafeUnmountUsbCommand(String usbDir) {
+        return buildSafeUnmountUsbCommand(usbDir, true);
+    }
+
+    public static String buildSafeUnmountUsbCommand(String usbDir, boolean flushBeforeUnmount) {
         String mountRoot = extractUsbMountRoot(usbDir);
         String mountName = extractUsbMountName(usbDir);
         String qRoot = shDoubleQuote(mountRoot);
         String qName = shDoubleQuote(mountName);
 
-        return "sync ; " +
+        return (flushBeforeUnmount ? "sync ; " : "") +
                 "TARGET_ROOT=\"" + qRoot + "\" ; " +
                 "TARGET_NAME=\"" + qName + "\" ; " +
                 "UNMOUNTED=0 ; " +
@@ -290,7 +327,6 @@ public final class ApkInstallHelper {
                 "    done ; " +
                 "  fi ; " +
                 "fi ; " +
-                "sync ; " +
                 "if [ \"$UNMOUNTED\" -eq 1 ]; then " +
                 "  echo \"SGL_USB_UNMOUNTED:$DETAIL\" ; " +
                 "elif [ \"$REMOUNTED_RO\" -eq 1 ]; then " +

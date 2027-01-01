@@ -24,7 +24,8 @@ public class IcsUiAutomator {
         STEP1_TOKEN_DIALOG,
         STEP2_TOPIC_DIALOG,
         GENERIC_OK_DIALOG,
-        MAIN_OR_OTHER
+        MAIN_OR_OTHER,
+        UNKNOWN_SCREEN
     }
 
     public static class UiPoint {
@@ -39,6 +40,7 @@ public class IcsUiAutomator {
 
     public static class UiNode {
         public final String cls;
+        public final String pkg;
         public final String text;
         public final String desc;
         public final boolean clickable;
@@ -48,7 +50,12 @@ public class IcsUiAutomator {
         public final int y2;
 
         public UiNode(String cls, String text, String desc, boolean clickable, int x1, int y1, int x2, int y2) {
+            this(cls, "", text, desc, clickable, x1, y1, x2, y2);
+        }
+
+        public UiNode(String cls, String pkg, String text, String desc, boolean clickable, int x1, int y1, int x2, int y2) {
             this.cls = cls;
+            this.pkg = pkg != null ? pkg : "";
             this.text = text;
             this.desc = desc;
             this.clickable = clickable;
@@ -83,12 +90,14 @@ public class IcsUiAutomator {
 
     private static final Pattern NODE_PATTERN = Pattern.compile("<node\\b[^>]*>");
     private static final Pattern ATTR_CLASS = Pattern.compile("class=\"([^\"]*)\"");
+    private static final Pattern ATTR_PACKAGE = Pattern.compile("package=\"([^\"]*)\"");
     private static final Pattern ATTR_TEXT = Pattern.compile("text=\"([^\"]*)\"");
     private static final Pattern ATTR_DESC = Pattern.compile("content-desc=\"([^\"]*)\"");
     private static final Pattern ATTR_CLICKABLE = Pattern.compile("clickable=\"([^\"]*)\"");
     private static final Pattern ATTR_BOUNDS = Pattern.compile("bounds=\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\"");
     private static final Pattern STATUS_CODE_PATTERN = Pattern.compile("status\\s*:\\s*(\\d{3})", Pattern.CASE_INSENSITIVE);
     private static final Pattern TRANG_THAI_GUI_PATTERN = Pattern.compile("trangthaigui\\s*:\\s*(-?\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SAFE_PKG_PATTERN = Pattern.compile("^[a-zA-Z0-9_.]+$");
 
     public static RegistrationResult registerDevice(Context context, String pkg, String fallbackPkg, LogSink logger) {
         return registerDevice(context, pkg, fallbackPkg, null, logger);
@@ -96,75 +105,118 @@ public class IcsUiAutomator {
 
     public static RegistrationResult registerDevice(Context context, String pkg, String fallbackPkg,
                                                     String preCapturedXml, LogSink logger) {
+        return registerDevice(context, pkg, fallbackPkg, preCapturedXml, null, logger);
+    }
+
+    public static RegistrationResult registerDevice(Context context, String pkg, String fallbackPkg,
+                                                    String preCapturedXml, List<UiNode> preCapturedNodes, LogSink logger) {
         RegistrationResult res = new RegistrationResult();
-        String targetPkg = (preCapturedXml != null && !preCapturedXml.isEmpty() && pkg != null && !pkg.isEmpty())
-                ? pkg
+        String safePrePkg = (pkg != null && SAFE_PKG_PATTERN.matcher(pkg.trim()).matches()) ? pkg.trim() : "";
+        boolean hasPreNodes = preCapturedNodes != null && !preCapturedNodes.isEmpty();
+        boolean hasPreXml = preCapturedXml != null && !preCapturedXml.isEmpty();
+        boolean usedPreCaptured = hasPreNodes || hasPreXml;
+        String targetPkg = (usedPreCaptured && !safePrePkg.isEmpty())
+                ? safePrePkg
                 : resolveInstalledIcsPackage(pkg, fallbackPkg);
-        if (targetPkg.isEmpty()) {
+        if (targetPkg.isEmpty() || !SAFE_PKG_PATTERN.matcher(targetPkg).matches()) {
             res.success = false;
             res.message = "Ứng dụng VNPT ICS chưa được cài đặt trên thiết bị.";
             return res;
         }
 
-        String xml = (preCapturedXml != null && !preCapturedXml.isEmpty()) ? preCapturedXml : dumpUiXml();
-        UiState state = detectScreenState(xml);
-        if (state == UiState.EMPTY_OR_LOADING || state == UiState.MAIN_OR_OTHER) {
+        List<UiNode> nodes = hasPreNodes
+                ? preCapturedNodes
+                : (hasPreXml ? parseNodes(preCapturedXml) : captureUiNodes(targetPkg));
+        UiState state = detectScreenState(nodes, targetPkg);
+        if (usedPreCaptured && state == UiState.MAIN_OR_OTHER && isConfirmedIcsScreen(nodes, targetPkg)) {
+            res.success = true;
+            res.alreadyRegistered = true;
+            res.message = "Thiết bị ICS đã đăng ký trước đó (đang ở màn hình chính).";
+            return res;
+        }
+        if (state == UiState.EMPTY_OR_LOADING || state == UiState.UNKNOWN_SCREEN
+                || (state == UiState.MAIN_OR_OTHER && !usedPreCaptured)) {
             // Đảm bảo app ICS đang ở màn hình trước
             DeviceInfo.runRootCommand("monkey -p " + targetPkg + " -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1");
             boolean ready = DeviceInfo.waitForPackageWindow(targetPkg, 2500L);
-            sleepQuietly(ready ? 600 : 1400);
-            xml = dumpUiXml();
-            state = detectScreenState(xml);
+            sleepQuietly(ready ? 300 : 900);
+            nodes = captureUiNodes(targetPkg);
+            state = detectScreenState(nodes, targetPkg);
         }
 
         if (state == UiState.MAIN_OR_OTHER) {
-            sleepQuietly(800);
-            xml = dumpUiXml();
-            state = detectScreenState(xml);
-            if (state == UiState.MAIN_OR_OTHER) {
+            sleepQuietly(350);
+            nodes = captureUiNodes(targetPkg);
+            state = detectScreenState(nodes, targetPkg);
+            if (state == UiState.MAIN_OR_OTHER && isConfirmedIcsScreen(nodes, targetPkg)) {
                 res.success = true;
                 res.alreadyRegistered = true;
                 res.message = "Thiết bị ICS đã đăng ký trước đó (đang ở màn hình chính).";
                 return res;
             }
+            if (state == UiState.MAIN_OR_OTHER) {
+                res.success = false;
+                res.message = "Không xác nhận được màn hình chính thuộc VNPT ICS (" + targetPkg + ").";
+                return res;
+            }
         }
 
-        // Nếu vừa mở form Đăng ký, đợi nhanh cho danh sách Site (HTTTN ICS) tải xong
-        if (state == UiState.REGISTRATION_FORM && !isRegistrationFormReady(xml)) {
-            for (int w = 0; w < 4; w++) {
-                sleepQuietly(700);
-                xml = dumpUiXml();
-                if (isRegistrationFormReady(xml) || detectScreenState(xml) != UiState.REGISTRATION_FORM) {
+        // Nếu vừa mở form Đăng ký, đợi nhanh cho danh sách Site (HTTTN ICS) tải xong (theo deadline 5s)
+        if (state == UiState.REGISTRATION_FORM && !isRegistrationFormReady(nodes)) {
+            long formDeadlineNs = System.nanoTime() + 5_000_000_000L;
+            int formAttempt = 0;
+            while (System.nanoTime() < formDeadlineNs) {
+                formAttempt++;
+                long seq = SglUiAccessService.currentUiSeq();
+                waitBeforeNextPoll(seq, formAttempt);
+                nodes = captureUiNodes(targetPkg);
+                state = detectScreenState(nodes, targetPkg);
+                if (isRegistrationFormReady(nodes) || state != UiState.REGISTRATION_FORM) {
                     break;
                 }
             }
-            state = detectScreenState(xml);
         }
 
-        if (state == UiState.REGISTRATION_FORM) {
-            UiPoint submitPt = findRegisterSubmitButton(xml);
-            emitLog(logger, "   ⏳ Đang bấm nút đăng ký thiết bị (->) tại (" + submitPt.x + ", " + submitPt.y + ")...");
-            tap(submitPt.x, submitPt.y);
+        boolean completedDialogFlow = false;
+        boolean step1Passed = false;
+        final long stepDeadlineNs = 18_000_000_000L;
+        final long retryTapCooldownNs = 3_500_000_000L;
 
-            // Chờ Bước 1: Token Response (quét nhanh mỗi 700ms, tối đa ~18 giây cho mạng 4G)
+        if (state == UiState.REGISTRATION_FORM) {
+            UiPoint submitPt = findRegisterSubmitButton(nodes);
+            emitLog(logger, "   ⏳ Đang bấm nút đăng ký thiết bị (->) tại (" + submitPt.x + ", " + submitPt.y + ")...");
+            long seq = SglUiAccessService.currentUiSeq();
+            tapSmart(submitPt.x, submitPt.y, targetPkg);
+            long lastTapNs = System.nanoTime();
+            int retryTaps = 0;
+
+            // Chờ Bước 1: Token Response (nhanh tức thì qua AccessibilityService, fallback uiautomator dump)
             boolean sawStep1 = false;
-            for (int attempt = 1; attempt <= 16; attempt++) {
-                sleepQuietly(700);
-                xml = dumpUiXml();
-                state = detectScreenState(xml);
+            long deadlineNs = System.nanoTime() + stepDeadlineNs;
+            int attempt = 0;
+            while (System.nanoTime() < deadlineNs) {
+                attempt++;
+                waitBeforeNextPoll(seq, attempt);
+                seq = SglUiAccessService.currentUiSeq();
+                nodes = captureUiNodes(targetPkg);
+                state = detectScreenState(nodes, targetPkg);
 
                 if (state == UiState.STEP1_TOKEN_DIALOG || state == UiState.GENERIC_OK_DIALOG) {
                     sawStep1 = true;
                     break;
                 }
-                if (state == UiState.STEP2_TOPIC_DIALOG || state == UiState.MAIN_OR_OTHER) {
+                if (state == UiState.STEP2_TOPIC_DIALOG) {
                     sawStep1 = true;
+                    step1Passed = true;
                     break;
                 }
-                if (state == UiState.REGISTRATION_FORM && attempt == 3) {
-                    // Thử bấm lại nếu lần đầu màn hình chưa kịp nhận chạm
-                    submitPt = findRegisterSubmitButton(xml);
-                    tap(submitPt.x, submitPt.y);
+                if (state == UiState.REGISTRATION_FORM
+                        && retryTaps < 2
+                        && (System.nanoTime() - lastTapNs) >= retryTapCooldownNs) {
+                    submitPt = findRegisterSubmitButton(nodes);
+                    tapSmart(submitPt.x, submitPt.y, targetPkg);
+                    lastTapNs = System.nanoTime();
+                    retryTaps++;
                 }
             }
             if (!sawStep1 && state != UiState.STEP1_TOKEN_DIALOG) {
@@ -176,65 +228,112 @@ public class IcsUiAutomator {
 
         // Xử lý Bước 1: Token Response
         if (state == UiState.STEP1_TOKEN_DIALOG || state == UiState.GENERIC_OK_DIALOG) {
-            DialogCheckResult step1Check = evaluateDialogSuccess(xml, true);
+            DialogCheckResult step1Check = evaluateDialogSuccess(nodes, true);
             emitLog(logger, "   -> Bước 1 (Token): " + step1Check.summary);
 
-            UiPoint okPt = findOkButton(xml);
+            long seq = SglUiAccessService.currentUiSeq();
+            UiPoint okPt = findOkButton(nodes);
             if (okPt != null) {
-                tap(okPt.x, okPt.y);
+                tapSmart(okPt.x, okPt.y, targetPkg);
             }
             if (!step1Check.success) {
                 res.success = false;
                 res.message = "Bước 1 Token thất bại (" + step1Check.summary + ")";
                 return res;
             }
+            step1Passed = true;
+            long lastTapNs = System.nanoTime();
+            int retryTaps = 0;
 
-            // Chờ Bước 2: Topic Response (quét nhanh mỗi 700ms, tối đa ~18 giây)
-            for (int attempt = 1; attempt <= 16; attempt++) {
-                sleepQuietly(700);
-                xml = dumpUiXml();
-                state = detectScreenState(xml);
+            // Chờ Bước 2: Topic Response (nhanh tức thì qua AccessibilityService, fallback uiautomator dump)
+            long deadlineNs = System.nanoTime() + stepDeadlineNs;
+            int attempt = 0;
+            while (System.nanoTime() < deadlineNs) {
+                attempt++;
+                waitBeforeNextPoll(seq, attempt);
+                seq = SglUiAccessService.currentUiSeq();
+                nodes = captureUiNodes(targetPkg);
+                state = detectScreenState(nodes, targetPkg);
 
                 if (state == UiState.STEP2_TOPIC_DIALOG || state == UiState.MAIN_OR_OTHER) {
                     break;
                 }
-                if ((state == UiState.STEP1_TOKEN_DIALOG || state == UiState.GENERIC_OK_DIALOG) && attempt % 3 == 0) {
-                    UiPoint retryOk = findOkButton(xml);
-                    if (retryOk != null) tap(retryOk.x, retryOk.y);
+                if ((state == UiState.STEP1_TOKEN_DIALOG || state == UiState.GENERIC_OK_DIALOG)
+                        && retryTaps < 2
+                        && (System.nanoTime() - lastTapNs) >= retryTapCooldownNs) {
+                    UiPoint retryOk = findOkButton(nodes);
+                    if (retryOk != null) {
+                        tapSmart(retryOk.x, retryOk.y, targetPkg);
+                        lastTapNs = System.nanoTime();
+                        retryTaps++;
+                    }
                 }
             }
         }
 
         // Xử lý Bước 2: Topic Response
         if (state == UiState.STEP2_TOPIC_DIALOG) {
-            DialogCheckResult step2Check = evaluateDialogSuccess(xml, false);
+            DialogCheckResult step2Check = evaluateDialogSuccess(nodes, false);
             emitLog(logger, "   -> Bước 2 (Topic): " + step2Check.summary);
 
-            UiPoint okPt = findOkButton(xml);
+            UiPoint okPt = findOkButton(nodes);
             if (okPt != null) {
-                tap(okPt.x, okPt.y);
+                tapSmart(okPt.x, okPt.y, targetPkg);
             }
             if (!step2Check.success) {
                 res.success = false;
                 res.message = "Bước 2 Topic thất bại (" + step2Check.summary + ")";
                 return res;
             }
+            completedDialogFlow = true;
 
-            sleepQuietly(900);
-            xml = dumpUiXml();
-            state = detectScreenState(xml);
-            if (state == UiState.STEP2_TOPIC_DIALOG || state == UiState.GENERIC_OK_DIALOG) {
-                UiPoint retryOk = findOkButton(xml);
-                if (retryOk != null) {
-                    tap(retryOk.x, retryOk.y);
-                    sleepQuietly(900);
-                    xml = dumpUiXml();
-                    state = detectScreenState(xml);
+            // Xác nhận nhanh qua file trạng thái ics_home_life_box.gs (~40ms) trước khi fallback dump UI (2.2s)
+            boolean usingAcc = SglUiAccessService.isConnected();
+            long[] gsPollWaitsMs = usingAcc ? new long[]{150L, 200L, 250L, 350L, 450L} : new long[]{0L, 200L, 300L, 400L, 500L};
+            for (long waitMs : gsPollWaitsMs) {
+                if (waitMs > 0L) {
+                    sleepQuietly(waitMs);
+                }
+                if (DeviceInfo.isIcsRegisteredInStorage()) {
+                    boolean focused = usingAcc
+                            ? (isConfirmedIcsScreen(captureUiNodes(targetPkg), targetPkg) || DeviceInfo.isPackageWindowFocused(targetPkg))
+                            : DeviceInfo.isPackageWindowFocused(targetPkg);
+                    if (focused) {
+                        res.success = true;
+                        res.alreadyRegistered = false;
+                        res.message = "Đã đăng ký thiết bị VNPT ICS thành công và vào màn hình chính!";
+                        return res;
+                    }
                 }
             }
+
+            if (!usingAcc) {
+                sleepQuietly(200);
+            }
+            nodes = captureUiNodes(targetPkg);
+            state = detectScreenState(nodes, targetPkg);
+            if (state == UiState.STEP2_TOPIC_DIALOG || state == UiState.GENERIC_OK_DIALOG) {
+                UiPoint retryOk = findOkButton(nodes);
+                if (retryOk != null) {
+                    tapSmart(retryOk.x, retryOk.y, targetPkg);
+                    sleepQuietly(usingAcc ? 250L : 450L);
+                    if (DeviceInfo.isIcsRegisteredInStorage()
+                            && (isConfirmedIcsScreen(captureUiNodes(targetPkg), targetPkg) || DeviceInfo.isPackageWindowFocused(targetPkg))) {
+                        res.success = true;
+                        res.alreadyRegistered = false;
+                        res.message = "Đã đăng ký thiết bị VNPT ICS thành công và vào màn hình chính!";
+                        return res;
+                    }
+                    nodes = captureUiNodes(targetPkg);
+                    state = detectScreenState(nodes, targetPkg);
+                }
+            }
+        } else if (step1Passed && state == UiState.MAIN_OR_OTHER) {
+            // Một số phiên bản ICS tự qua Bước 2 và vào thẳng màn hình chính sau OK Bước 1
+            completedDialogFlow = true;
         }
 
-        if (state == UiState.MAIN_OR_OTHER) {
+        if (state == UiState.MAIN_OR_OTHER && completedDialogFlow && isConfirmedIcsScreen(nodes, targetPkg)) {
             res.success = true;
             res.alreadyRegistered = false;
             res.message = "Đã đăng ký thiết bị VNPT ICS thành công và vào màn hình chính!";
@@ -242,8 +341,43 @@ public class IcsUiAutomator {
         }
 
         res.success = false;
-        res.message = "Đăng ký VNPT ICS chưa vào được màn hình chính (trạng thái cuối: " + state.name() + ").";
+        res.message = "Đăng ký VNPT ICS chưa xác nhận vào được màn hình chính của " + targetPkg
+                + " (trạng thái cuối: " + state.name() + ", dialogOk=" + completedDialogFlow + ").";
         return res;
+    }
+
+    private static long adaptivePollSleepMs(int attempt) {
+        if (attempt <= 1) return 0L;
+        if (attempt <= 3) return 250L;
+        if (attempt <= 6) return 450L;
+        return 650L;
+    }
+
+    private static boolean isConfirmedIcsScreen(List<UiNode> nodes, String targetPkg) {
+        if (xmlContainsPackage(nodes, targetPkg)) {
+            return true;
+        }
+        return DeviceInfo.isPackageWindowFocused(targetPkg);
+    }
+
+    static boolean xmlHasAnyPackageAttr(List<UiNode> nodes) {
+        if (nodes == null) return false;
+        for (UiNode n : nodes) {
+            if (n.pkg != null && !n.pkg.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean xmlContainsPackage(List<UiNode> nodes, String expectedPkg) {
+        if (nodes == null || expectedPkg == null || expectedPkg.isEmpty()) return false;
+        for (UiNode n : nodes) {
+            if (expectedPkg.equals(n.pkg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static List<UiNode> parseNodes(String xmlContent) {
@@ -254,6 +388,7 @@ public class IcsUiAutomator {
         while (m.find()) {
             String raw = m.group();
             String cls = unescapeXml(extractAttr(ATTR_CLASS, raw));
+            String pkg = unescapeXml(extractAttr(ATTR_PACKAGE, raw));
             String text = unescapeXml(extractAttr(ATTR_TEXT, raw));
             String desc = unescapeXml(extractAttr(ATTR_DESC, raw));
             boolean clickable = "true".equalsIgnoreCase(extractAttr(ATTR_CLICKABLE, raw));
@@ -266,19 +401,26 @@ public class IcsUiAutomator {
                 x2 = Integer.parseInt(bm.group(3));
                 y2 = Integer.parseInt(bm.group(4));
             }
-            nodes.add(new UiNode(cls, text, desc, clickable, x1, y1, x2, y2));
+            nodes.add(new UiNode(cls, pkg, text, desc, clickable, x1, y1, x2, y2));
         }
         return nodes;
     }
 
     static UiState detectScreenState(String xmlContent) {
-        List<UiNode> nodes = parseNodes(xmlContent);
-        if (nodes.isEmpty()) {
+        return detectScreenState(xmlContent, null);
+    }
+
+    static UiState detectScreenState(String xmlContent, String expectedPackage) {
+        return detectScreenState(parseNodes(xmlContent), expectedPackage);
+    }
+
+    static UiState detectScreenState(List<UiNode> nodes, String expectedPackage) {
+        if (nodes == null || nodes.isEmpty()) {
             return UiState.EMPTY_OR_LOADING;
         }
 
         String combined = collectCombinedText(nodes).toLowerCase(Locale.ROOT);
-        boolean hasOkBtn = findOkButton(xmlContent) != null;
+        boolean hasOkBtn = findOkButton(nodes) != null;
 
         if (combined.contains("token response") || combined.contains("bước 1")) {
             return UiState.STEP1_TOKEN_DIALOG;
@@ -295,16 +437,30 @@ public class IcsUiAutomator {
         if (hasOkBtn) {
             return UiState.GENERIC_OK_DIALOG;
         }
+        if (expectedPackage != null && !expectedPackage.isEmpty()
+                && xmlHasAnyPackageAttr(nodes) && !xmlContainsPackage(nodes, expectedPackage)) {
+            return UiState.UNKNOWN_SCREEN;
+        }
+        if (combined.contains("đang tải") || combined.contains("loading")) {
+            return UiState.EMPTY_OR_LOADING;
+        }
         return UiState.MAIN_OR_OTHER;
     }
 
     static boolean isRegistrationFormReady(String xmlContent) {
-        String lower = collectCombinedText(parseNodes(xmlContent)).toLowerCase(Locale.ROOT);
+        return isRegistrationFormReady(parseNodes(xmlContent));
+    }
+
+    static boolean isRegistrationFormReady(List<UiNode> nodes) {
+        String lower = collectCombinedText(nodes).toLowerCase(Locale.ROOT);
         return lower.contains("htttn ics") || lower.contains("audio box") || lower.contains("vnpt");
     }
 
     static UiPoint findRegisterSubmitButton(String xmlContent) {
-        List<UiNode> nodes = parseNodes(xmlContent);
+        return findRegisterSubmitButton(parseNodes(xmlContent));
+    }
+
+    private static UiPoint findRegisterSubmitButton(List<UiNode> nodes) {
         int rootW = 1280;
         int rootH = 720;
         if (!nodes.isEmpty()) {
@@ -350,7 +506,10 @@ public class IcsUiAutomator {
     }
 
     static UiPoint findOkButton(String xmlContent) {
-        List<UiNode> nodes = parseNodes(xmlContent);
+        return findOkButton(parseNodes(xmlContent));
+    }
+
+    private static UiPoint findOkButton(List<UiNode> nodes) {
         UiNode fallback = null;
         for (UiNode n : nodes) {
             if (n.width() <= 0 || n.height() <= 0) continue;
@@ -369,15 +528,32 @@ public class IcsUiAutomator {
     }
 
     static DialogCheckResult evaluateDialogSuccess(String xmlContent, boolean isStep1) {
-        List<UiNode> nodes = parseNodes(xmlContent);
+        return evaluateDialogSuccess(parseNodes(xmlContent), isStep1);
+    }
+
+    private static DialogCheckResult evaluateDialogSuccess(List<UiNode> nodes, boolean isStep1) {
         String combined = collectCombinedText(nodes);
         String lower = combined.toLowerCase(Locale.ROOT);
 
+        Integer statusCode = null;
         Matcher statusMatcher = STATUS_CODE_PATTERN.matcher(combined);
-        int statusCode = statusMatcher.find() ? Integer.parseInt(statusMatcher.group(1)) : -1;
+        if (statusMatcher.find()) {
+            try {
+                statusCode = Integer.parseInt(statusMatcher.group(1));
+            } catch (NumberFormatException ignored) {
+                statusCode = null;
+            }
+        }
 
+        Integer trangThaiGui = null;
         Matcher ttMatcher = TRANG_THAI_GUI_PATTERN.matcher(combined);
-        int trangThaiGui = ttMatcher.find() ? Integer.parseInt(ttMatcher.group(1)) : -1;
+        if (ttMatcher.find()) {
+            try {
+                trangThaiGui = Integer.parseInt(ttMatcher.group(1));
+            } catch (NumberFormatException ignored) {
+                trangThaiGui = null;
+            }
+        }
 
         boolean hasFailureWord = lower.contains("thất bại")
                 || lower.contains("failed")
@@ -385,23 +561,24 @@ public class IcsUiAutomator {
 
         boolean ok;
         if (isStep1) {
-            boolean statusOk = (statusCode == 200 || statusCode == -1);
-            boolean ttOk = (trangThaiGui == 0) || (trangThaiGui == -1 && statusCode == 200);
+            boolean statusOk = (statusCode == null || statusCode == 200);
+            boolean ttOk = (trangThaiGui != null && trangThaiGui == 0)
+                    || (trangThaiGui == null && statusCode != null && statusCode == 200);
             ok = statusOk && ttOk && !hasFailureWord;
         } else {
-            ok = (statusCode == 200) && !hasFailureWord;
+            ok = (statusCode != null && statusCode == 200) && !hasFailureWord;
         }
 
         String summary = buildShortSummary(statusCode, trangThaiGui, combined);
         return new DialogCheckResult(ok, summary);
     }
 
-    private static String buildShortSummary(int statusCode, int trangThaiGui, String combined) {
+    private static String buildShortSummary(Integer statusCode, Integer trangThaiGui, String combined) {
         StringBuilder sb = new StringBuilder();
-        if (statusCode != -1) {
+        if (statusCode != null) {
             sb.append("Status ").append(statusCode);
         }
-        if (trangThaiGui != -1) {
+        if (trangThaiGui != null) {
             if (sb.length() > 0) sb.append(", ");
             sb.append("TrangThaiGui=").append(trangThaiGui);
         }
@@ -454,6 +631,31 @@ public class IcsUiAutomator {
 
     private static String dumpUiXml() {
         return DeviceInfo.dumpUiXmlFast("/data/local/tmp/ics_reg_ui.xml");
+    }
+
+    private static List<UiNode> captureUiNodes(String expectedPkg) {
+        if (SglUiAccessService.isConnected()) {
+            List<UiNode> accNodes = SglUiAccessService.captureNodes(expectedPkg);
+            if (SglUiAccessService.hasMeaningfulContent(accNodes)) {
+                return accNodes;
+            }
+        }
+        return parseNodes(dumpUiXml());
+    }
+
+    private static void tapSmart(int x, int y, String expectedPkg) {
+        if (SglUiAccessService.isConnected() && SglUiAccessService.clickAt(x, y, expectedPkg)) {
+            return;
+        }
+        tap(x, y);
+    }
+
+    private static void waitBeforeNextPoll(long seq, int attempt) {
+        if (SglUiAccessService.isConnected()) {
+            SglUiAccessService.waitForUiChange(seq, attempt <= 5 ? 120L : 250L);
+        } else {
+            sleepQuietly(adaptivePollSleepMs(attempt));
+        }
     }
 
     private static void tap(int x, int y) {

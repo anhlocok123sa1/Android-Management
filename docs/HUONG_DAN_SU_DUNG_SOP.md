@@ -26,7 +26,7 @@ flowchart TD
    - `03_adcontrol-aosp.apk`
    - `04_Audio_3.6_productionRelease.apk`
    - `radio.apk` *(bản 1.66)*
-   - `ics-android-box (2.0.0).apk`
+   - `ics-android-box-202.apk`
    - `anydesk_config/` *(Thư mục mẫu mật khẩu nếu có)*
 2. **Cắm thiết bị:**
    - Cấp nguồn cho Android Box.

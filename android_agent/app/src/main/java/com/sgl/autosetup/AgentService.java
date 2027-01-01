@@ -21,6 +21,16 @@ public class AgentService extends Service {
 
     private static final String PREFS_NAME = "sgl_agent_prefs";
     private static final String KEY_CURRENT_TASK = "current_task";
+    private static final String KEY_PENDING_COMPLETE_TASK_ID = "pending_complete_task_id";
+    private static final String KEY_PENDING_COMPLETE_RESULT = "pending_complete_result";
+    private static final String KEY_PENDING_COMPLETE_SUCCESS = "pending_complete_success";
+    private static final long KILL_SWITCH_RECHECK_INTERVAL_NS = 3_000_000_000L;
+
+    private enum FlushStatus {
+        READY,
+        RETRY_LATER,
+        SYSTEM_DISABLED
+    }
 
     private volatile boolean isRunning = false;
     private volatile boolean systemPaused = false;
@@ -37,10 +47,10 @@ public class AgentService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_CURRENT_TASK, "idle")
-                .apply();
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.contains(KEY_CURRENT_TASK)) {
+            prefs.edit().putString(KEY_CURRENT_TASK, "idle").apply();
+        }
         webhookClient = new WebhookClient(Constants.WEBHOOK_URL);
         taskExecutor = new TaskExecutor();
         createNotificationChannel();
@@ -223,6 +233,10 @@ public class AgentService extends Service {
         }
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        FlushStatus flushStatus = flushPendingTaskCompletion(mac, prefs);
+        if (flushStatus == FlushStatus.SYSTEM_DISABLED) {
+            return;
+        }
         String currentTask = prefs.getString(KEY_CURRENT_TASK, "idle");
 
         Log.d(Constants.TAG, "Sending heartbeat for MAC: " + mac + ", AnyDesk: " + anydeskId + ", soft: " + software);
@@ -238,7 +252,7 @@ public class AgentService extends Service {
         }
         String pendingTaskJson = hbRes != null ? hbRes.pendingTaskJson : null;
 
-        if (pendingTaskJson != null && !pendingTaskJson.isEmpty() && "idle".equals(currentTask)) {
+        if (flushStatus == FlushStatus.READY && pendingTaskJson != null && !pendingTaskJson.isEmpty() && "idle".equals(currentTask)) {
             try {
                 JSONObject taskObj = new JSONObject(pendingTaskJson);
                 String taskId = taskObj.getString("task_id");
@@ -248,18 +262,88 @@ public class AgentService extends Service {
                 Log.i(Constants.TAG, "Received pending task: " + taskId + " (" + templateName + ")");
 
                 // Try to claim task
-                boolean claimed = webhookClient.claimTask(mac, taskId);
-                if (claimed) {
+                WebhookClient.ClaimTaskResult claimRes = webhookClient.claimTaskDetailed(mac, taskId);
+                if (claimRes.systemDisabled) {
+                    systemPaused = true;
+                    Log.w(Constants.TAG, "System kill switch triggered on claim_task: " + claimRes.message);
+                    updateNotification("⏸ SGL Agent tạm ngưng (Hệ thống đang tắt)");
+                    return;
+                }
+                if (claimRes.claimed) {
                     Log.i(Constants.TAG, "Claimed task " + taskId + " successfully. Starting execution...");
-                    prefs.edit().putString(KEY_CURRENT_TASK, taskId).apply();
+                    if (!prefs.edit().putString(KEY_CURRENT_TASK, taskId).commit()) {
+                        Log.w(Constants.TAG, "Failed to persist current_task=" + taskId + " before execution.");
+                    }
                     updateNotification("Đang chạy nhiệm vụ: " + templateName);
-                    try {
-                        TaskExecutor.ExecutionResult execRes = taskExecutor.execute(this, taskId, templateName, stepsJson, mac, webhookClient);
-                        Log.i(Constants.TAG, "Task execution finished. Success: " + execRes.success);
-                        webhookClient.completeTask(mac, taskId, execRes.result != null ? execRes.result : execRes.error, execRes.success);
-                    } finally {
-                        prefs.edit().putString(KEY_CURRENT_TASK, "idle").apply();
+
+                    final long[] lastKillCheckNs = {0L};
+                    final String[] cancelReason = {""};
+                    TaskExecutor.CancellationCheck cancelCheck = new TaskExecutor.CancellationCheck() {
+                        @Override
+                        public boolean isCancelled() {
+                            if (!isRunning) {
+                                cancelReason[0] = "AgentService stopping";
+                                return true;
+                            }
+                            if (systemPaused) {
+                                cancelReason[0] = "System kill switch active";
+                                return true;
+                            }
+                            long nowNs = System.nanoTime();
+                            if (lastKillCheckNs[0] == 0L || (nowNs - lastKillCheckNs[0]) >= KILL_SWITCH_RECHECK_INTERVAL_NS) {
+                                lastKillCheckNs[0] = nowNs;
+                                WebhookClient.SystemStatusResult st = webhookClient.checkSystemStatus();
+                                if (st != null && (st.killSwitchEnabled || (st.reachable && !st.systemEnabled))) {
+                                    systemPaused = true;
+                                    cancelReason[0] = (st.message != null && !st.message.trim().isEmpty())
+                                            ? st.message.trim()
+                                            : "Hệ thống đang tạm ngưng hoạt động.";
+                                    updateNotification("⏸ SGL Agent tạm ngưng (Hệ thống đang tắt)");
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }
+
+                        @Override
+                        public String getCancelReason() {
+                            return cancelReason[0];
+                        }
+                    };
+
+                    TaskExecutor.ExecutionResult execRes = taskExecutor.execute(
+                            this, taskId, templateName, stepsJson, mac, webhookClient, cancelCheck
+                    );
+                    Log.i(Constants.TAG, "Task execution finished. Success: " + execRes.success);
+                    String reportText = execRes.result != null ? execRes.result : execRes.error;
+                    if (reportText == null) reportText = "";
+
+                    // Lưu bền kết quả trước khi gọi complete_task để retry nếu rớt mạng 4G
+                    boolean savedPending = prefs.edit()
+                            .putString(KEY_PENDING_COMPLETE_TASK_ID, taskId)
+                            .putString(KEY_PENDING_COMPLETE_RESULT, reportText)
+                            .putBoolean(KEY_PENDING_COMPLETE_SUCCESS, execRes.success)
+                            .commit();
+                    if (!savedPending) {
+                        Log.w(Constants.TAG, "Failed to persist pending complete_task for " + taskId);
+                    }
+
+                    WebhookClient.CompleteTaskResult compRes = webhookClient.completeTaskDetailed(
+                            mac, taskId, reportText, execRes.success
+                    );
+                    if (compRes.systemDisabled) {
+                        systemPaused = true;
+                        Log.w(Constants.TAG, "System kill switch triggered on complete_task: " + compRes.message);
+                        updateNotification("⏸ SGL Agent tạm ngưng (Hệ thống đang tắt)");
+                    } else if (compRes.success || compRes.terminalRejection) {
+                        if (compRes.terminalRejection) {
+                            Log.w(Constants.TAG, "complete_task terminally rejected for " + taskId + " (" + compRes.errorCode + ": " + compRes.message + "); clearing pending flag.");
+                        }
+                        clearPendingCompletionAndIdle(prefs);
                         updateNotification("SGL Agent đang chạy nền...");
+                    } else {
+                        Log.w(Constants.TAG, "complete_task not acknowledged yet (" + compRes.message + "); will retry on next poll without blocking heartbeat.");
+                        updateNotification("Chờ gửi lại báo cáo nhiệm vụ: " + taskId);
                     }
                 } else {
                     Log.w(Constants.TAG, "Could not claim task " + taskId + " (already claimed or cancelled)");
@@ -267,6 +351,60 @@ public class AgentService extends Service {
             } catch (Exception e) {
                 Log.e(Constants.TAG, "Failed to parse/process pending task: " + e.getMessage(), e);
             }
+        }
+    }
+
+    private FlushStatus flushPendingTaskCompletion(String mac, SharedPreferences prefs) {
+        String pendingId = prefs.getString(KEY_PENDING_COMPLETE_TASK_ID, "");
+        String currentTask = prefs.getString(KEY_CURRENT_TASK, "idle");
+
+        // Nếu tiến trình từng bị kill đột ngột khi đang thực thi task (chưa kịp lưu kết quả)
+        if (pendingId.isEmpty() && currentTask != null && !currentTask.isEmpty() && !"idle".equals(currentTask)) {
+            pendingId = currentTask;
+            boolean savedRestartErr = prefs.edit()
+                    .putString(KEY_PENDING_COMPLETE_TASK_ID, pendingId)
+                    .putString(KEY_PENDING_COMPLETE_RESULT, "ERROR: Agent process restarted while executing task " + pendingId)
+                    .putBoolean(KEY_PENDING_COMPLETE_SUCCESS, false)
+                    .commit();
+            if (!savedRestartErr) {
+                Log.w(Constants.TAG, "Failed to persist restart recovery record for " + pendingId);
+            }
+        }
+
+        if (pendingId.isEmpty()) {
+            return FlushStatus.READY;
+        }
+        String pResult = prefs.getString(KEY_PENDING_COMPLETE_RESULT, "");
+        boolean pSuccess = prefs.getBoolean(KEY_PENDING_COMPLETE_SUCCESS, false);
+        WebhookClient.CompleteTaskResult res = webhookClient.completeTaskDetailed(mac, pendingId, pResult, pSuccess);
+        if (res.systemDisabled) {
+            systemPaused = true;
+            Log.w(Constants.TAG, "System kill switch active during pending complete_task flush: " + res.message);
+            updateNotification("⏸ SGL Agent tạm ngưng (Hệ thống đang tắt)");
+            return FlushStatus.SYSTEM_DISABLED;
+        }
+        if (res.success || res.terminalRejection) {
+            if (res.terminalRejection) {
+                Log.w(Constants.TAG, "Pending complete_task for " + pendingId + " terminally rejected (" + res.errorCode + ": " + res.message + "); clearing to avoid blocking agent.");
+            } else {
+                Log.i(Constants.TAG, "Flushed pending complete_task for " + pendingId);
+            }
+            clearPendingCompletionAndIdle(prefs);
+            updateNotification("SGL Agent đang chạy nền...");
+            return FlushStatus.READY;
+        }
+        Log.w(Constants.TAG, "Pending complete_task for " + pendingId + " still unacknowledged (" + res.message + "); keeping heartbeat alive.");
+        return FlushStatus.RETRY_LATER;
+    }
+
+    private void clearPendingCompletionAndIdle(SharedPreferences prefs) {
+        if (!prefs.edit()
+                .remove(KEY_PENDING_COMPLETE_TASK_ID)
+                .remove(KEY_PENDING_COMPLETE_RESULT)
+                .remove(KEY_PENDING_COMPLETE_SUCCESS)
+                .putString(KEY_CURRENT_TASK, "idle")
+                .commit()) {
+            Log.w(Constants.TAG, "Failed to clear pending completion state.");
         }
     }
 

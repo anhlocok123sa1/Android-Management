@@ -10,23 +10,22 @@ import android.os.Build;
 import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.io.BufferedReader;
-import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -43,8 +42,29 @@ import okhttp3.Response;
 public class TaskExecutor {
 
     private static final String PREFS_NAME = "sgl_agent_prefs";
+    private static final String KEY_VERIFIED_SHA_PREFIX = "verified_sha256_";
+    private static final String KEY_VERIFIED_SIGNER_PREFIX = "verified_signer_";
+    private static final String KEY_VERIFIED_PKG_PREFIX = "verified_pkg_";
     static final int MAX_DOWNLOAD_REDIRECTS = 5;
+    static final long MAX_DOWNLOAD_BYTES = 250L * 1024L * 1024L;
     private static final Pattern SHA256_HEX_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
+
+    public interface CancellationCheck {
+        boolean isCancelled();
+        String getCancelReason();
+    }
+
+    static final class VerifiedApkMeta {
+        final String sha256;
+        final String signerSha256;
+        final String expectedPackage;
+
+        VerifiedApkMeta(String sha256, String signerSha256, String expectedPackage) {
+            this.sha256 = sha256 != null ? sha256 : "";
+            this.signerSha256 = signerSha256 != null ? signerSha256 : "";
+            this.expectedPackage = expectedPackage != null ? expectedPackage : "";
+        }
+    }
     private static final Pattern GOOGLE_DRIVE_ID_PATTERN = Pattern.compile("(?:[?&]id=|/file/d/)([a-zA-Z0-9_-]{20,})");
 
     private static final Set<String> DEFAULT_ALLOWED_DOWNLOAD_HOSTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
@@ -126,19 +146,64 @@ public class TaskExecutor {
     // -------------------------------------------------------------------------
     public ExecutionResult execute(Context context, String taskId, String templateName,
                                    String stepsJson, String mac, WebhookClient webhookClient) {
+        return execute(context, taskId, templateName, stepsJson, mac, webhookClient, null);
+    }
+
+    static String buildVerifiedMetaKey(String prefix, String taskId, String fileName) {
+        String safeTid = (taskId != null && !taskId.trim().isEmpty()) ? taskId.trim() : "default";
+        String safeFile = (fileName != null) ? fileName.trim() : "";
+        return prefix + safeTid + "_" + safeFile;
+    }
+
+    private static void clearVerifiedMetaForTask(SharedPreferences prefs, String taskId, Set<String> fileNames, boolean removeCheckpoint) {
+        if (prefs == null) return;
+        SharedPreferences.Editor ed = prefs.edit();
+        if (removeCheckpoint && taskId != null && !taskId.isEmpty()) {
+            ed.remove("checkpoint_" + taskId);
+        }
+        if (fileNames != null) {
+            for (String key : fileNames) {
+                ed.remove(buildVerifiedMetaKey(KEY_VERIFIED_SHA_PREFIX, taskId, key));
+                ed.remove(buildVerifiedMetaKey(KEY_VERIFIED_SIGNER_PREFIX, taskId, key));
+                ed.remove(buildVerifiedMetaKey(KEY_VERIFIED_PKG_PREFIX, taskId, key));
+            }
+        }
+        ed.apply();
+    }
+
+    public ExecutionResult execute(Context context, String taskId, String templateName,
+                                   String stepsJson, String mac, WebhookClient webhookClient,
+                                   CancellationCheck cancelCheck) {
         ExecutionResult result = new ExecutionResult();
         StringBuilder log = new StringBuilder();
+        Map<String, VerifiedApkMeta> verifiedDownloads = new HashMap<>();
+        SharedPreferences prefs = (context != null)
+                ? context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                : null;
+        String checkpointKey = "checkpoint_" + taskId;
 
         try {
             JSONArray steps = new JSONArray(stepsJson);
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String checkpointKey = "checkpoint_" + taskId;
-            int startFrom = prefs.getInt(checkpointKey, 0);
+            int startFrom = prefs != null ? prefs.getInt(checkpointKey, 0) : 0;
 
             log.append("Task: ").append(templateName).append(" (").append(taskId).append(")\n");
             log.append("Steps: ").append(steps.length()).append(", resuming from: ").append(startFrom).append("\n");
 
             for (int i = startFrom; i < steps.length(); i++) {
+                if (cancelCheck != null && cancelCheck.isCancelled()) {
+                    String reason = cancelCheck.getCancelReason();
+                    String msg = "CANCELLED: " + ((reason != null && !reason.trim().isEmpty())
+                            ? reason.trim()
+                            : "Kill switch / task cancelled");
+                    log.append("  → ").append(msg).append("\n");
+                    clearVerifiedMetaForTask(prefs, taskId, verifiedDownloads.keySet(), false);
+                    result.success = false;
+                    result.failedStep = "kill_switch";
+                    result.error = msg;
+                    result.result = log.toString();
+                    return result;
+                }
+
                 JSONObject step = steps.getJSONObject(i);
                 String action = step.getString("action");
                 JSONObject params = step.optJSONObject("params");
@@ -146,7 +211,7 @@ public class TaskExecutor {
 
                 log.append("[Step ").append(i + 1).append("/").append(steps.length())
                    .append("] action=").append(action).append("\n");
-                Log.i(Constants.TAG, "Executing step " + (i + 1) + ": " + action);
+                try { Log.i(Constants.TAG, "Executing step " + (i + 1) + ": " + action); } catch (Throwable ignored) {}
 
                 boolean stepOk = false;
                 String stepOutput = "";
@@ -156,14 +221,32 @@ public class TaskExecutor {
                         case "download_apk":
                             stepOutput = executeDownloadApk(context, params);
                             stepOk = !stepOutput.startsWith("ERROR");
+                            if (stepOk) {
+                                String saveAs = sanitizeApkFileName(params.optString("save_as", ""));
+                                if (!saveAs.isEmpty()) {
+                                    VerifiedApkMeta meta = new VerifiedApkMeta(
+                                            params.optString("sha256", "").trim(),
+                                            params.optString("signer_sha256", "").trim(),
+                                            params.optString("expected_package", "").trim()
+                                    );
+                                    verifiedDownloads.put(saveAs, meta);
+                                    if (prefs != null) {
+                                        prefs.edit()
+                                                .putString(buildVerifiedMetaKey(KEY_VERIFIED_SHA_PREFIX, taskId, saveAs), meta.sha256)
+                                                .putString(buildVerifiedMetaKey(KEY_VERIFIED_SIGNER_PREFIX, taskId, saveAs), meta.signerSha256)
+                                                .putString(buildVerifiedMetaKey(KEY_VERIFIED_PKG_PREFIX, taskId, saveAs), meta.expectedPackage)
+                                                .apply();
+                                    }
+                                }
+                            }
                             break;
                         case "install_apk":
-                            stepOutput = executeInstallApk(context, params);
+                            stepOutput = executeInstallApk(context, params, taskId, verifiedDownloads, cancelCheck);
                             stepOk = stepOutput.contains("Success");
                             break;
                         case "uninstall_pkg":
                             stepOutput = executeUninstallPkg(context, params);
-                            stepOk = true; // best-effort
+                            stepOk = !stepOutput.startsWith("ERROR");
                             break;
                         case "report_field":
                             stepOutput = executeReportField(params, mac, taskId, webhookClient);
@@ -197,12 +280,13 @@ public class TaskExecutor {
                 } catch (Exception e) {
                     stepOutput = "Exception: " + e.getMessage();
                     stepOk = false;
-                    Log.e(Constants.TAG, "Step " + (i + 1) + " exception", e);
+                    try { Log.e(Constants.TAG, "Step " + (i + 1) + " exception", e); } catch (Throwable ignored) {}
                 }
 
                 log.append("  → ").append(stepOutput).append("\n");
 
                 if (!stepOk) {
+                    clearVerifiedMetaForTask(prefs, taskId, verifiedDownloads.keySet(), false);
                     result.success = false;
                     result.failedStep = action + " (step " + (i + 1) + ")";
                     result.error = stepOutput;
@@ -211,19 +295,22 @@ public class TaskExecutor {
                 }
 
                 // Save checkpoint after each successful step
-                prefs.edit().putInt(checkpointKey, i + 1).apply();
+                if (prefs != null) {
+                    prefs.edit().putInt(checkpointKey, i + 1).apply();
+                }
             }
 
-            // All steps done — clear checkpoint
-            prefs.edit().remove(checkpointKey).apply();
+            // All steps done — clear checkpoint and temporary download verification metadata
+            clearVerifiedMetaForTask(prefs, taskId, verifiedDownloads.keySet(), true);
             result.success = true;
             result.result = log.toString();
 
         } catch (Exception e) {
+            clearVerifiedMetaForTask(prefs, taskId, verifiedDownloads.keySet(), false);
             result.success = false;
             result.error = "Parse/setup error: " + e.getMessage();
             result.result = log.toString();
-            Log.e(Constants.TAG, "execute() error", e);
+            try { Log.e(Constants.TAG, "execute() error", e); } catch (Throwable ignored) {}
         }
 
         return result;
@@ -479,6 +566,27 @@ public class TaskExecutor {
             int maxRedirects,
             boolean allowGtsFallback
     ) {
+        return downloadFileWithValidatedRedirects(
+                baseClient,
+                initialUrl,
+                targetFile,
+                validator,
+                maxRedirects,
+                allowGtsFallback,
+                MAX_DOWNLOAD_BYTES
+        );
+    }
+
+    static String downloadFileWithValidatedRedirects(
+            OkHttpClient baseClient,
+            String initialUrl,
+            File targetFile,
+            UrlValidator validator,
+            int maxRedirects,
+            boolean allowGtsFallback,
+            long maxBytes
+    ) {
+        long effectiveMaxBytes = maxBytes > 0L ? maxBytes : MAX_DOWNLOAD_BYTES;
         String currentUrl = validator.validate(initialUrl);
         if (currentUrl.isEmpty()) {
             return "ERROR: Rejected download URL (HTTPS and allowlisted host required)";
@@ -535,11 +643,22 @@ public class TaskExecutor {
                 if (response.body() == null) {
                     return "ERROR: Empty response body";
                 }
+                long contentLength = response.body().contentLength();
+                if (contentLength > effectiveMaxBytes) {
+                    return "ERROR: Downloaded APK exceeds maximum allowed size";
+                }
                 try (InputStream is = response.body().byteStream();
                      FileOutputStream fos = new FileOutputStream(targetFile)) {
                     byte[] buf = new byte[8192];
+                    long totalBytes = 0L;
                     int len;
                     while ((len = is.read(buf)) != -1) {
+                        totalBytes += len;
+                        if (totalBytes > effectiveMaxBytes) {
+                            fos.close();
+                            safeDelete(targetFile);
+                            return "ERROR: Downloaded APK exceeds maximum allowed size";
+                        }
                         fos.write(buf, 0, len);
                     }
                     fos.flush();
@@ -583,16 +702,31 @@ public class TaskExecutor {
         }
     }
 
-    private static void copyFileJava(File src, File dst) throws IOException {
+    static void copyFileJavaWithLimit(File src, File dst, long maxBytes) throws IOException {
+        long effectiveMax = maxBytes > 0L ? maxBytes : MAX_DOWNLOAD_BYTES;
+        if (src.length() > effectiveMax) {
+            throw new IOException("File exceeds maximum allowed size");
+        }
+        long total = 0L;
         try (InputStream is = new FileInputStream(src);
              FileOutputStream fos = new FileOutputStream(dst)) {
             byte[] buf = new byte[8192];
             int len;
             while ((len = is.read(buf)) != -1) {
+                total += len;
+                if (total > effectiveMax) {
+                    fos.close();
+                    safeDelete(dst);
+                    throw new IOException("File exceeds maximum allowed size");
+                }
                 fos.write(buf, 0, len);
             }
             fos.flush();
         }
+    }
+
+    private static void copyFileJava(File src, File dst) throws IOException {
+        copyFileJavaWithLimit(src, dst, MAX_DOWNLOAD_BYTES);
     }
 
     // -------------------------------------------------------------------------
@@ -726,11 +860,55 @@ public class TaskExecutor {
     // -------------------------------------------------------------------------
     // Action: install_apk
     // -------------------------------------------------------------------------
-    private String executeInstallApk(Context context, JSONObject params) throws Exception {
+    String executeInstallApk(Context context, JSONObject params) throws Exception {
+        return executeInstallApk(context, params, "", Collections.emptyMap(), null);
+    }
+
+    private String executeInstallApk(Context context, JSONObject params,
+                                     String taskId,
+                                     Map<String, VerifiedApkMeta> verifiedDownloads,
+                                     CancellationCheck cancelCheck) throws Exception {
         String file = sanitizeApkFileName(params.getString("file"));
         if (file.isEmpty()) {
             return "ERROR: Invalid or unsafe APK filename";
         }
+
+        String rawSha256 = params.optString("sha256", "").trim();
+        String rawSignerSha256 = params.optString("signer_sha256", "").trim();
+        String rawExpectedPkg = params.optString("expected_package", "").trim();
+
+        VerifiedApkMeta taskMeta = verifiedDownloads != null ? verifiedDownloads.get(file) : null;
+        if (taskMeta != null) {
+            if (rawSha256.isEmpty()) rawSha256 = taskMeta.sha256;
+            if (rawSignerSha256.isEmpty()) rawSignerSha256 = taskMeta.signerSha256;
+            if (rawExpectedPkg.isEmpty()) rawExpectedPkg = taskMeta.expectedPackage;
+        }
+        if ((rawSha256.isEmpty() && rawSignerSha256.isEmpty() || rawExpectedPkg.isEmpty())
+                && context != null && taskId != null && !taskId.trim().isEmpty()) {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (rawSha256.isEmpty()) {
+                rawSha256 = prefs.getString(buildVerifiedMetaKey(KEY_VERIFIED_SHA_PREFIX, taskId, file), "").trim();
+            }
+            if (rawSignerSha256.isEmpty()) {
+                rawSignerSha256 = prefs.getString(buildVerifiedMetaKey(KEY_VERIFIED_SIGNER_PREFIX, taskId, file), "").trim();
+            }
+            if (rawExpectedPkg.isEmpty()) {
+                rawExpectedPkg = prefs.getString(buildVerifiedMetaKey(KEY_VERIFIED_PKG_PREFIX, taskId, file), "").trim();
+            }
+        }
+
+        boolean hasSha = !rawSha256.isEmpty();
+        boolean hasSigner = !rawSignerSha256.isEmpty();
+        if (!hasSha && !hasSigner) {
+            return "ERROR: Missing or invalid sha256/signer_sha256 integrity checksum";
+        }
+        if (hasSha && normalizeFileSha256(rawSha256).isEmpty()) {
+            return "ERROR: Missing or invalid sha256/signer_sha256 integrity checksum";
+        }
+        if (hasSigner && normalizeSignerSha256(rawSignerSha256).isEmpty()) {
+            return "ERROR: Missing or invalid sha256/signer_sha256 integrity checksum";
+        }
+
         File srcFile = new File(Constants.LOCAL_TASK_DIR, file);
         if (!srcFile.exists()) {
             srcFile = new File("/sdcard/SGL_Backup_Apks", file);
@@ -741,25 +919,116 @@ public class TaskExecutor {
         if (!srcFile.exists()) {
             return "ERROR: APK file not found in SGL_Tasks, SGL_Backup_Apks, or /data/local/tmp: " + file;
         }
-        String verifyErr = verifyApkIntegrity(
-                context,
-                srcFile,
-                params.optString("sha256", ""),
-                params.optString("signer_sha256", ""),
-                params.optString("expected_package", ""),
-                DEFAULT_SIGNER_INSPECTOR
-        );
-        if (!verifyErr.isEmpty()) {
-            return verifyErr;
+
+        // Copy-trước-verify-sau vào thư mục staging riêng tư để chống TOCTOU trên /sdcard
+        File stageDir = (context != null && context.getCacheDir() != null)
+                ? new File(context.getCacheDir(), "sgl_ota")
+                : new File("/data/local/tmp");
+        if (!stageDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            stageDir.mkdirs();
         }
-        boolean allowDowngrade = params.optBoolean("allow_downgrade", false);
-        String pmFlags = allowDowngrade ? "-r -d -g" : "-r -g";
-        String qSrc = ApkInstallHelper.shDoubleQuote(srcFile.getAbsolutePath());
-        String cmd = "cp \"" + qSrc + "\" /data/local/tmp/sgl_task_install.apk && "
-                + "chmod 644 /data/local/tmp/sgl_task_install.apk && "
-                + "pm install " + pmFlags + " /data/local/tmp/sgl_task_install.apk 2>&1 ; "
-                + "rm -f /data/local/tmp/sgl_task_install.apk";
-        return runRootCommand(cmd);
+        String instUuid = UUID.randomUUID().toString().replace("-", "");
+        File stagedFile = new File(stageDir, ".install_" + instUuid + "_" + file);
+        try {
+            boolean staged = false;
+            try {
+                copyFileJavaWithLimit(srcFile, stagedFile, MAX_DOWNLOAD_BYTES);
+                staged = stagedFile.exists() && stagedFile.length() > 0L;
+            } catch (IOException ioEx) {
+                if (ioEx.getMessage() != null && ioEx.getMessage().contains("exceeds maximum allowed size")) {
+                    return "ERROR: APK exceeds maximum allowed size";
+                }
+                try { Log.w(Constants.TAG, "Direct stage copy failed, copying via root: " + ioEx.getMessage()); } catch (Throwable ignored) {}
+            }
+            if (!staged) {
+                String qSrc = ApkInstallHelper.shDoubleQuote(srcFile.getAbsolutePath());
+                String qStage = ApkInstallHelper.shDoubleQuote(stagedFile.getAbsolutePath());
+                String qDir = ApkInstallHelper.shDoubleQuote(stageDir.getAbsolutePath());
+                runRootCommand(
+                        "SRC_SZ=$(stat -c %s \"" + qSrc + "\" 2>/dev/null || wc -c < \"" + qSrc + "\" 2>/dev/null | tr -d ' '); "
+                                + "if [ -z \"$SRC_SZ\" ] || [ \"$SRC_SZ\" -le 0 ] || [ \"$SRC_SZ\" -gt " + MAX_DOWNLOAD_BYTES + " ]; then exit 1; fi; "
+                                + "mkdir -p \"" + qDir + "\" && cp -f \"" + qSrc + "\" \"" + qStage + "\" && chmod 600 \"" + qStage + "\""
+                );
+                staged = stagedFile.exists() && stagedFile.length() > 0L && stagedFile.length() <= MAX_DOWNLOAD_BYTES;
+                if (!staged) {
+                    return "ERROR: Failed to stage APK for verification: " + file;
+                }
+            }
+
+            String verifyErr = verifyApkIntegrity(
+                    context,
+                    stagedFile,
+                    rawSha256,
+                    rawSignerSha256,
+                    rawExpectedPkg,
+                    DEFAULT_SIGNER_INSPECTOR
+            );
+            if (!verifyErr.isEmpty()) {
+                return verifyErr;
+            }
+
+            if (cancelCheck != null && cancelCheck.isCancelled()) {
+                String reason = cancelCheck.getCancelReason();
+                return "ERROR: CANCELLED: " + ((reason != null && !reason.trim().isEmpty())
+                        ? reason.trim()
+                        : "Kill switch / task cancelled");
+            }
+
+            // Stream trực tiếp từ stagedFile riêng tư qua pipe (pm install -S) để đóng hẳn TOCTOU
+            // và chỉ fallback sang tên tạm ngẫu nhiên (UUID) nếu firmware không hỗ trợ -S.
+            boolean allowDowngrade = params.optBoolean("allow_downgrade", false);
+            String pmFlags = allowDowngrade ? "-r -d -g" : "-r -g";
+            String cmd = buildOtaInstallCommand(
+                    stagedFile.getAbsolutePath(),
+                    stagedFile.length(),
+                    pmFlags,
+                    "/data/local/tmp/sgl_inst_" + instUuid + ".apk"
+            );
+            DeviceInfo.RootExecResult execRes = DeviceInfo.runRootCommandDetailed(cmd, 180_000L);
+            if (execRes.timedOut) {
+                return (execRes.output.isEmpty() ? "" : (execRes.output + "\n")) + "ERROR: Root command timed out";
+            }
+            return execRes.output;
+        } finally {
+            safeDelete(stagedFile);
+        }
+    }
+
+    static String buildOtaInstallCommand(
+            String stagedPath,
+            long stagedSize,
+            String pmFlags,
+            String tmpApkPath
+    ) {
+        if (stagedPath == null || stagedPath.isEmpty()) {
+            throw new IllegalArgumentException("stagedPath is empty");
+        }
+        if (tmpApkPath == null || tmpApkPath.isEmpty()) {
+            throw new IllegalArgumentException("tmpApkPath is empty");
+        }
+        if (stagedSize <= 0) {
+            throw new IllegalArgumentException("stagedSize must be positive");
+        }
+        if (pmFlags == null
+                || pmFlags.isEmpty()
+                || !pmFlags.matches("-[A-Za-z0-9-]+(?:\\s+-[A-Za-z0-9-]+)*")) {
+            throw new IllegalArgumentException("Invalid pmFlags");
+        }
+
+        String qStaged = ApkInstallHelper.shDoubleQuote(stagedPath);
+        String qTmp = ApkInstallHelper.shDoubleQuote(tmpApkPath);
+
+        return "SRC=\"" + qStaged + "\" ; "
+                + "SZ=" + stagedSize + " ; "
+                + "RES=$( (cat \"$SRC\" | pm install " + pmFlags + " -S \"$SZ\") 2>&1 ) ; "
+                + "if echo \"$RES\" | grep -q \"Success\"; then echo \"$RES\"; exit 0; fi ; "
+                + "if ! echo \"$RES\" | grep -qiE \"unknown option|unknown command|unrecognized option|usage:\" "
+                + "&& echo \"$RES\" | grep -qiE \"Failed to parse|INSTALL_PARSE_FAILED|Invalid APK|ZipException|INSTALL_FAILED_\"; "
+                + "then echo \"$RES\"; exit 0; fi ; "
+                + "TMP_APK=\"" + qTmp + "\" ; "
+                + "cp -f \"$SRC\" \"$TMP_APK\" && chmod 644 \"$TMP_APK\" && pm install " + pmFlags + " \"$TMP_APK\" 2>&1 ; "
+                + "RC=$? ; rm -f \"$TMP_APK\" ; exit $RC";
     }
 
     // -------------------------------------------------------------------------
@@ -857,52 +1126,14 @@ public class TaskExecutor {
     }
 
     // -------------------------------------------------------------------------
-    // Root command helper — same pattern as MainActivity
+    // Root command helper — delegates to shared API-23-safe DeviceInfo runner
     // -------------------------------------------------------------------------
     private String runRootCommand(String cmd) {
-        StringBuilder output = new StringBuilder();
-        Process process = null;
-        String marker = "EOF_SGL_CMD_" + UUID.randomUUID().toString().replace("-", "");
-        try {
-            process = new ProcessBuilder("su").redirectErrorStream(true).start();
-            try (DataOutputStream os = new DataOutputStream(process.getOutputStream())) {
-                os.writeBytes("if command -v nsenter >/dev/null 2>&1; then\n");
-                os.writeBytes("  nsenter -t 1 -m -- /system/bin/sh << '" + marker + "'\n");
-                os.writeBytes(cmd + "\n");
-                os.writeBytes(marker + "\n");
-                os.writeBytes("else\n");
-                os.writeBytes(cmd + "\n");
-                os.writeBytes("fi\n");
-                os.writeBytes("exit\n");
-                os.flush();
-            }
-
-            final Process procRef = process;
-            Thread readerThread = new Thread(() -> {
-                try (BufferedReader stdout = new BufferedReader(new InputStreamReader(procRef.getInputStream()))) {
-                    String line;
-                    while ((line = stdout.readLine()) != null) {
-                        output.append(line).append("\n");
-                    }
-                } catch (Exception ignored) {}
-            }, "SGL-RootRead-Exec");
-            readerThread.start();
-
-            boolean finished = process.waitFor(60, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                output.append("ERROR: Root command timed out\n");
-            }
-            readerThread.join(1000);
-        } catch (Exception e) {
-            output.append("ERROR: ").append(e.getMessage());
-            Log.e(Constants.TAG, "runRootCommand error: " + cmd, e);
-        } finally {
-            if (process != null) {
-                try { process.destroy(); } catch (Exception ignored) {}
-            }
+        DeviceInfo.RootExecResult res = DeviceInfo.runRootCommandDetailed(cmd, 60_000L);
+        if (res.timedOut) {
+            return (res.output.isEmpty() ? "" : (res.output + "\n")) + "ERROR: Root command timed out";
         }
-        return output.toString().trim();
+        return res.output;
     }
 
     // -------------------------------------------------------------------------

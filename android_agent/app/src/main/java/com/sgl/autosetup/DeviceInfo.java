@@ -8,19 +8,21 @@ import android.content.pm.PackageManager;
 import android.os.Environment;
 import android.os.StatFs;
 import android.util.Log;
+import org.json.JSONObject;
 import java.io.BufferedReader;
-import java.io.DataOutputStream;
 import java.io.FileReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.NetworkInterface;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,88 +45,192 @@ public class DeviceInfo {
     private static final Pattern XML_ATTR_DESC = Pattern.compile("content-desc=\"([^\"]*)\"");
     private static final Pattern XML_ATTR_TEXT = Pattern.compile("text=\"([^\"]*)\"");
 
-    public static String runRootCommand(String command) {
-        StringBuilder output = new StringBuilder();
+    private static final Pattern SAFE_TMP_XML_PATH_PATTERN = Pattern.compile("^/data/local/tmp/[a-zA-Z0-9._-]+\\.xml$");
+    private static final Pattern SAFE_PACKAGE_PATTERN = Pattern.compile("^[a-zA-Z0-9_.]+$");
+    private static final Pattern STRICT_MAC_12_PATTERN = Pattern.compile("^[0-9A-F]{12}$");
+    private static final int MAX_ROOT_OUTPUT_CHARS = 2 * 1024 * 1024;
+    private static final long DEFAULT_ROOT_TIMEOUT_MS = 10_000L;
+
+    public static final class RootExecResult {
+        public final String output;
+        public final int exitCode;
+        public final boolean timedOut;
+
+        public RootExecResult(String output, int exitCode, boolean timedOut) {
+            this.output = output != null ? output : "";
+            this.exitCode = exitCode;
+            this.timedOut = timedOut;
+        }
+    }
+
+    static String buildRootShellScript(String command, String marker) {
+        String safeCmd = command != null ? command : "";
+        String safeMarker = (marker != null && !marker.isEmpty())
+                ? marker
+                : ("EOF_SGL_DEV_" + UUID.randomUUID().toString().replace("-", ""));
+        return "if command -v nsenter >/dev/null 2>&1 && nsenter -t 1 -m -- /system/bin/sh -c 'true' >/dev/null 2>&1; then\n"
+                + "  nsenter -t 1 -m -- /system/bin/sh << '" + safeMarker + "'\n"
+                + safeCmd + "\n"
+                + safeMarker + "\n"
+                + "else\n"
+                + "  /system/bin/sh << '" + safeMarker + "'\n"
+                + safeCmd + "\n"
+                + safeMarker + "\n"
+                + "fi\n"
+                + "SGL_RC=$?\n"
+                + "exit $SGL_RC\n";
+    }
+
+    static boolean waitForProcess(Process process, long timeoutMs) {
+        if (process == null) return true;
+        long deadlineNs = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        while (true) {
+            try {
+                process.exitValue();
+                return true;
+            } catch (IllegalThreadStateException running) {
+                long remainingNs = deadlineNs - System.nanoTime();
+                if (remainingNs <= 0L) {
+                    return false;
+                }
+                long sleepMs = Math.min(25L, Math.max(1L, remainingNs / 1_000_000L));
+                try {
+                    Thread.sleep(sleepMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+    }
+
+    public static RootExecResult runRootCommandDetailed(String command, long timeoutMs) {
+        StringBuffer output = new StringBuffer();
         Process process = null;
         Thread readerThread = null;
+        boolean timedOut = false;
+        int exitCode = -1;
         String marker = "EOF_SGL_DEV_" + UUID.randomUUID().toString().replace("-", "");
-        String markerFb = marker + "_FB";
         try {
             process = new ProcessBuilder("su").redirectErrorStream(true).start();
-            try (DataOutputStream os = new DataOutputStream(process.getOutputStream())) {
-                os.writeBytes("if command -v nsenter >/dev/null 2>&1; then\n");
-                os.writeBytes("  nsenter -t 1 -m -- /system/bin/sh << '" + marker + "'\n");
-                os.writeBytes(command + "\n");
-                os.writeBytes(marker + "\n");
-                os.writeBytes("  if [ $? -ne 0 ]; then\n");
-                os.writeBytes("    /system/bin/sh << '" + markerFb + "'\n");
-                os.writeBytes(command + "\n");
-                os.writeBytes(markerFb + "\n");
-                os.writeBytes("  fi\n");
-                os.writeBytes("else\n");
-                os.writeBytes(command + "\n");
-                os.writeBytes("fi\n");
-                os.writeBytes("exit\n");
+            final String script = buildRootShellScript(command, marker);
+            try (OutputStream os = process.getOutputStream()) {
+                os.write(script.getBytes(StandardCharsets.UTF_8));
                 os.flush();
             }
 
             final Process procRef = process;
             readerThread = new Thread(() -> {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(procRef.getInputStream()))) {
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(procRef.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
-                        output.append(line).append("\n");
+                        if (output.length() < MAX_ROOT_OUTPUT_CHARS) {
+                            output.append(line).append("\n");
+                        }
                     }
                 } catch (Exception ignored) {}
             }, "SGL-RootRead-Dev");
             readerThread.start();
 
-            boolean finished = process.waitFor(10, TimeUnit.SECONDS);
+            boolean finished = waitForProcess(process, timeoutMs);
             if (!finished) {
-                process.destroyForcibly();
+                timedOut = true;
+                try { process.destroy(); } catch (Exception ignored) {}
+                try {
+                    InputStream is = process.getInputStream();
+                    if (is != null) is.close();
+                } catch (Exception ignored) {}
+            } else {
+                try {
+                    exitCode = process.exitValue();
+                } catch (Exception ignored) {}
             }
-            readerThread.join(1000);
+            if (readerThread != null) {
+                readerThread.join(1000L);
+            }
         } catch (Exception ignored) {
         } finally {
             if (process != null) {
                 try { process.destroy(); } catch (Exception ignored) {}
             }
         }
-        return output.toString().trim();
+        return new RootExecResult(output.toString().trim(), exitCode, timedOut);
+    }
+
+    public static String runRootCommand(String command) {
+        return runRootCommandDetailed(command, DEFAULT_ROOT_TIMEOUT_MS).output;
+    }
+
+    static String normalizeStrictMac12(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim().replace(":", "").replace("-", "").toUpperCase(Locale.ROOT);
+        if (!STRICT_MAC_12_PATTERN.matcher(cleaned).matches()) {
+            return "";
+        }
+        if ("000000000000".equals(cleaned)
+                || "020000000000".equals(cleaned)
+                || "FFFFFFFFFFFF".equals(cleaned)) {
+            return "";
+        }
+        return cleaned;
     }
 
     public static String getMac() {
-        // Thử eth0 trước, fallback wlan0
+        // Thử eth0 trước, fallback wlan0, eth1
         String[] ifaces = {"eth0", "wlan0", "eth1"};
         for (String iface : ifaces) {
             try (BufferedReader br = new BufferedReader(new FileReader("/sys/class/net/" + iface + "/address"))) {
-                String raw = br.readLine();
-                String mac = raw != null ? raw.trim() : "";
-                if (!mac.isEmpty() && !mac.equals("00:00:00:00:00:00")) {
-                    return mac.replace(":", "").toUpperCase();
+                String normalized = normalizeStrictMac12(br.readLine());
+                if (!normalized.isEmpty()) {
+                    return normalized;
                 }
             } catch (Exception ignored) {}
         }
-        // Fallback bằng quyền Root nếu Android chặn đọc /sys/class/net
-        String rootMac = runRootCommand("(cat /sys/class/net/eth0/address 2>/dev/null || cat /sys/class/net/wlan0/address 2>/dev/null) | head -n 1");
-        if (rootMac != null && !rootMac.isEmpty() && !rootMac.contains("00:00:00:00:00:00")) {
-            String cleaned = rootMac.replace(":", "").replaceAll("[^A-Fa-f0-9]", "").toUpperCase();
-            if (cleaned.length() >= 12) return cleaned;
+        // Fallback bằng quyền Root nếu Android chặn đọc /sys/class/net (đọc cả 3 interface để tránh eth0 placeholder che wlan0)
+        String rootMac = runRootCommand("cat /sys/class/net/eth0/address 2>/dev/null; cat /sys/class/net/wlan0/address 2>/dev/null; cat /sys/class/net/eth1/address 2>/dev/null");
+        if (rootMac != null && !rootMac.isEmpty()) {
+            for (String line : rootMac.split("\\r?\\n")) {
+                String normalizedRootMac = normalizeStrictMac12(line);
+                if (!normalizedRootMac.isEmpty()) {
+                    return normalizedRootMac;
+                }
+            }
         }
-        // Fallback: NetworkInterface
+        // Fallback: NetworkInterface (ưu tiên eth0, wlan0, eth1 trước rồi mới các interface vật lý khác)
         try {
             List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
-            for (NetworkInterface ni : interfaces) {
-                byte[] mac = ni.getHardwareAddress();
-                if (mac != null && mac.length == 6) {
-                    StringBuilder sb = new StringBuilder();
-                    for (byte b : mac) sb.append(String.format("%02X", b));
-                    String macStr = sb.toString();
-                    if (!macStr.equals("000000000000")) return macStr;
+            for (String preferred : ifaces) {
+                for (NetworkInterface ni : interfaces) {
+                    if (!preferred.equalsIgnoreCase(ni.getName())) continue;
+                    String macStr = extractHardwareMac12(ni);
+                    if (!macStr.isEmpty()) return macStr;
                 }
+            }
+            for (NetworkInterface ni : interfaces) {
+                String name = ni.getName() != null ? ni.getName().toLowerCase(Locale.ROOT) : "";
+                if (ni.isLoopback() || name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("lo")) {
+                    continue;
+                }
+                String macStr = extractHardwareMac12(ni);
+                if (!macStr.isEmpty()) return macStr;
             }
         } catch (Exception ignored) {}
         return "UNKNOWN";
+    }
+
+    private static String extractHardwareMac12(NetworkInterface ni) {
+        try {
+            byte[] mac = ni.getHardwareAddress();
+            if (mac != null && mac.length == 6) {
+                StringBuilder sb = new StringBuilder(12);
+                for (byte b : mac) {
+                    sb.append(String.format(Locale.US, "%02X", b));
+                }
+                return normalizeStrictMac12(sb.toString());
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     public static String getAnydeskId() {
@@ -218,10 +324,63 @@ public class DeviceInfo {
      * Đọc Mã ICS (thường là 16 ký tự hex từ UniqueIdentifier / DataStore / SharedPreferences).
      * Ưu tiên đọc từ cache cục bộ đã trích xuất thành công trước đó, sau đó mới quét thư mục dữ liệu app ICS.
      */
+    public static final class IcsStorageState {
+        public final String icsCode;
+        public final boolean loggedIn;
+
+        public IcsStorageState(String icsCode, boolean loggedIn) {
+            this.icsCode = icsCode != null ? icsCode : "";
+            this.loggedIn = loggedIn;
+        }
+    }
+
+    static IcsStorageState parseIcsHomeStorageJson(String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return new IcsStorageState("", false);
+        }
+        try {
+            JSONObject obj = new JSONObject(rawJson.trim());
+            String code = normalizeIcsCode(obj.optString("finalImeiKey", ""));
+            if (code.isEmpty()) {
+                code = normalizeIcsCode(obj.optString("imei", ""));
+            }
+            boolean loggedIn = obj.optBoolean("loggedStatus", false);
+            return new IcsStorageState(code, loggedIn);
+        } catch (Exception ignored) {
+            return new IcsStorageState("", false);
+        }
+    }
+
+    public static IcsStorageState readIcsStorageState() {
+        String cmd =
+                "for pkg in com.app.ics_content_management vnpt.smartcomm.radio; do " +
+                "  for base in " +
+                "    /data_mirror/data_ce/null/0/$pkg " +
+                "    /data/user/0/$pkg " +
+                "    /data/data/$pkg; do " +
+                "    for f in \"$base/app_flutter/ics_home_life_box.gs\" \"$base/app_flutter/ics_home_life_box.bak\"; do " +
+                "      if [ -s \"$f\" ] && grep -q 'imei' \"$f\" 2>/dev/null; then cat \"$f\" 2>/dev/null; exit 0; fi; " +
+                "    done; " +
+                "  done; " +
+                "done 2>/dev/null";
+        return parseIcsHomeStorageJson(runRootCommand(cmd));
+    }
+
+    public static boolean isIcsRegisteredInStorage() {
+        IcsStorageState st = readIcsStorageState();
+        return st.loggedIn && !st.icsCode.isEmpty();
+    }
+
     public static String extractIcsMacIfPresent(Context context) {
         String cached = getCachedIcsCode(context);
         if (!cached.isEmpty()) {
             return cached;
+        }
+
+        IcsStorageState gsState = readIcsStorageState();
+        if (!gsState.icsCode.isEmpty()) {
+            saveCachedIcsCodeAsync(context, gsState.icsCode);
+            return gsState.icsCode;
         }
 
         try {
@@ -236,6 +395,7 @@ public class DeviceInfo {
                     "      for f in " +
                     "        \"$base\"/shared_prefs/*.xml " +
                     "        \"$base\"/files/datastore/*.preferences_pb " +
+                    "        \"$base\"/app_flutter/*.gs " +
                     "        \"$base\"/app_flutter/*.hive " +
                     "        \"$base\"/files/*.hive; do " +
                     "        if [ -f \"$f\" ]; then " +
@@ -249,7 +409,7 @@ public class DeviceInfo {
             String raw = runRootCommand(cmd);
             String extracted = extractIcsTokenFromStorageDump(raw);
             if (!extracted.isEmpty()) {
-                saveCachedIcsCode(context, extracted);
+                saveCachedIcsCodeAsync(context, extracted);
                 return extracted;
             }
         } catch (Exception ignored) {}
@@ -315,6 +475,8 @@ public class DeviceInfo {
 
     private static boolean isIcsKeyToken(String lowerToken) {
         return lowerToken.contains("uniqueandroidid")
+                || lowerToken.contains("finalimeikey")
+                || lowerToken.equals("imei")
                 || lowerToken.contains("androidid")
                 || lowerToken.contains("android_id")
                 || lowerToken.contains("deviceid")
@@ -330,11 +492,17 @@ public class DeviceInfo {
         public final String icsCode;
         public final String uiXml;
         public final String resolvedPkg;
+        public final List<IcsUiAutomator.UiNode> uiNodes;
 
         public IcsUiCapture(String icsCode, String uiXml, String resolvedPkg) {
+            this(icsCode, uiXml, resolvedPkg, null);
+        }
+
+        public IcsUiCapture(String icsCode, String uiXml, String resolvedPkg, List<IcsUiAutomator.UiNode> uiNodes) {
             this.icsCode = icsCode != null ? icsCode : "";
             this.uiXml = uiXml != null ? uiXml : "";
             this.resolvedPkg = resolvedPkg != null ? resolvedPkg : "";
+            this.uiNodes = uiNodes;
         }
     }
 
@@ -342,30 +510,41 @@ public class DeviceInfo {
      * Dump UI XML nhanh hơn 30-50% bằng cờ --compressed (tự dự phòng dump thường trên Android cũ).
      */
     public static String dumpUiXmlFast(String tmpFilePath) {
-        String path = (tmpFilePath != null && !tmpFilePath.trim().isEmpty())
-                ? tmpFilePath.trim()
+        String candidate = (tmpFilePath != null) ? tmpFilePath.trim() : "";
+        String path = SAFE_TMP_XML_PATH_PATTERN.matcher(candidate).matches()
+                ? candidate
                 : "/data/local/tmp/ics_ui.xml";
+        String qPath = ApkInstallHelper.shDoubleQuote(path);
         return runRootCommand(
-                "rm -f " + path + " ; " +
-                "(uiautomator dump --compressed " + path + " >/dev/null 2>&1 || uiautomator dump " + path + " >/dev/null 2>&1) ; " +
-                "if [ -f " + path + " ]; then cat " + path + " 2>/dev/null; fi ; " +
-                "rm -f " + path
+                "rm -f \"" + qPath + "\" ; " +
+                "(uiautomator dump --compressed \"" + qPath + "\" >/dev/null 2>&1 || uiautomator dump \"" + qPath + "\" >/dev/null 2>&1) ; " +
+                "if [ -f \"" + qPath + "\" ]; then cat \"" + qPath + "\" 2>/dev/null; fi ; " +
+                "rm -f \"" + qPath + "\""
         );
+    }
+
+    public static boolean isPackageWindowFocused(String targetPkg) {
+        if (targetPkg == null || !SAFE_PACKAGE_PATTERN.matcher(targetPkg.trim()).matches()) {
+            return false;
+        }
+        String focus = runRootCommand("dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp'");
+        return focus.contains(targetPkg.trim());
     }
 
     /**
      * Chờ chủ động cho đến khi cửa sổ của package đích hiện lên màn hình (nhanh hơn ngủ cứng 5 giây).
      */
     public static boolean waitForPackageWindow(String targetPkg, long maxWaitMs) {
-        if (targetPkg == null || targetPkg.isEmpty()) return false;
+        if (targetPkg == null || !SAFE_PACKAGE_PATTERN.matcher(targetPkg.trim()).matches()) {
+            return false;
+        }
         long deadline = System.currentTimeMillis() + Math.max(500L, maxWaitMs);
         while (System.currentTimeMillis() < deadline) {
-            String focus = runRootCommand("dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp'");
-            if (focus.contains(targetPkg)) {
+            if (isPackageWindowFocused(targetPkg)) {
                 return true;
             }
             try {
-                Thread.sleep(350);
+                Thread.sleep(200);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
@@ -386,6 +565,10 @@ public class DeviceInfo {
      * tránh dump UI lặp lại 2 lần liên tiếp.
      */
     public static IcsUiCapture extractIcsCodeWithUiDump(Context context, String pkg, String fallbackPkg) {
+        return extractIcsCodeWithUiDump(context, pkg, fallbackPkg, false);
+    }
+
+    public static IcsUiCapture extractIcsCodeWithUiDump(Context context, String pkg, String fallbackPkg, boolean skipInstalledCheck) {
         String targetPkg = (pkg != null && pkg.matches("^[a-zA-Z0-9_.]+$"))
                 ? pkg
                 : "com.app.ics_content_management";
@@ -393,29 +576,100 @@ public class DeviceInfo {
                 ? fallbackPkg
                 : "vnpt.smartcomm.radio";
 
-        String installedTarget = runRootCommand("pm list packages " + targetPkg + " 2>/dev/null");
-        if (installedTarget.isEmpty() && !fbPkg.equals(targetPkg)) {
-            String installedFb = runRootCommand("pm list packages " + fbPkg + " 2>/dev/null");
-            if (!installedFb.isEmpty()) {
-                targetPkg = fbPkg;
-                installedTarget = installedFb;
+        if (!skipInstalledCheck) {
+            String installedTarget = runRootCommand("pm list packages " + targetPkg + " 2>/dev/null");
+            if (installedTarget.isEmpty() && !fbPkg.equals(targetPkg)) {
+                String installedFb = runRootCommand("pm list packages " + fbPkg + " 2>/dev/null");
+                if (!installedFb.isEmpty()) {
+                    targetPkg = fbPkg;
+                    installedTarget = installedFb;
+                }
+            }
+            if (installedTarget.isEmpty()) {
+                return new IcsUiCapture("", "", "");
             }
         }
-        if (installedTarget.isEmpty()) {
-            return new IcsUiCapture("", "", "");
+
+        String launchCmd = "com.app.ics_content_management".equals(targetPkg)
+                ? "am start -n com.app.ics_content_management/vn.vnpt.digo.ics.MainActivity >/dev/null 2>&1 || monkey -p com.app.ics_content_management -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"
+                : ("monkey -p " + targetPkg + " -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1");
+
+        // Khi SglUiAccessService đang kết nối: đọc cây UI trực tiếp trong RAM (<15ms thay vì uiautomator dump 2.2s)
+        if (SglUiAccessService.isConnected()) {
+            SglUiAccessService.clearCachedEventNodes();
+            List<IcsUiAutomator.UiNode> initialNodes = SglUiAccessService.captureNodes(targetPkg);
+            boolean accFocused = !initialNodes.isEmpty() && IcsUiAutomator.xmlContainsPackage(initialNodes, targetPkg);
+            boolean alreadyFocusedHere = accFocused || (initialNodes.isEmpty() && isPackageWindowFocused(targetPkg));
+            if (!alreadyFocusedHere) {
+                runRootCommand(launchCmd);
+            }
+            boolean checkedGsOnce = false;
+            int lastNodeCount = 0;
+            int lastMeaningfulCount = 0;
+            long deadlineNs = System.nanoTime() + 9_500_000_000L;
+            while (System.nanoTime() < deadlineNs) {
+                long seq = SglUiAccessService.currentUiSeq();
+                List<IcsUiAutomator.UiNode> nodes = SglUiAccessService.captureNodes(targetPkg);
+                if (!nodes.isEmpty()) {
+                    lastNodeCount = nodes.size();
+                    lastMeaningfulCount = SglUiAccessService.countMeaningfulNodes(nodes);
+                    IcsUiAutomator.UiState st = IcsUiAutomator.detectScreenState(nodes, targetPkg);
+                    if (st == IcsUiAutomator.UiState.REGISTRATION_FORM && IcsUiAutomator.isRegistrationFormReady(nodes)) {
+                        String code = extractIcsCodeFromNodes(nodes);
+                        if (!code.isEmpty()) {
+                            saveCachedIcsCodeAsync(context, code);
+                            return new IcsUiCapture(code, "", targetPkg, nodes);
+                        }
+                    } else if (!checkedGsOnce
+                            && lastMeaningfulCount > 0
+                            && st == IcsUiAutomator.UiState.MAIN_OR_OTHER
+                            && IcsUiAutomator.xmlContainsPackage(nodes, targetPkg)) {
+                        checkedGsOnce = true;
+                        IcsStorageState gs = readIcsStorageState();
+                        if (gs.loggedIn && !gs.icsCode.isEmpty()) {
+                            saveCachedIcsCodeAsync(context, gs.icsCode);
+                            return new IcsUiCapture(gs.icsCode, "", targetPkg, nodes);
+                        }
+                    }
+                }
+                SglUiAccessService.waitForUiChange(seq, 180L);
+            }
+            try {
+                Log.i("SGL_LOG", "ℹ Accessibility chờ quá 9.5s chưa thấy node ICS (nodes="
+                        + lastNodeCount + ", meaningful=" + lastMeaningfulCount
+                        + ", " + SglUiAccessService.getLastCaptureDiag() + ") -> chuyển sang uiautomator dump.");
+            } catch (Throwable ignored) {}
         }
 
-        runRootCommand("monkey -p " + targetPkg + " -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1");
+        // Kiểm tra nhanh app đã mở sẵn chưa để căn nhịp chờ tối ưu (cold launch Flutter ~5.05s)
+        String launchState = runRootCommand(
+                "if dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | grep -q \"" + targetPkg + "\"; then echo SGL_FOCUSED; " +
+                "elif pidof " + targetPkg + " >/dev/null 2>&1; then echo SGL_RUNNING; " +
+                "else echo SGL_COLD; fi"
+        );
+        boolean alreadyFocused = launchState.contains("SGL_FOCUSED");
+        boolean wasRunning = launchState.contains("SGL_RUNNING");
 
-        // Chờ cửa sổ app ICS lên màn hình (thay vì ngủ cứng 5 giây) rồi chờ ngắn cho UI vẽ xong
-        boolean windowReady = waitForPackageWindow(targetPkg, 4000L);
-        try {
-            Thread.sleep(windowReady ? 700L : 1500L);
-        } catch (InterruptedException ignored) {}
+        if (!alreadyFocused) {
+            long launchStartNs = System.nanoTime();
+            runRootCommand(launchCmd);
+            if (wasRunning) {
+                waitForPackageWindow(targetPkg, 2500L);
+                try { Thread.sleep(250L); } catch (InterruptedException ignored) {}
+            } else {
+                // Chồng lấp ~1.4s khởi động JVM của uiautomator lên phần cuối cold launch (~5.05s) để Dump #1 trúng form luôn
+                waitForPackageWindow(targetPkg, 3500L);
+                long elapsedMs = (System.nanoTime() - launchStartNs) / 1_000_000L;
+                long remainMs = 3000L - elapsedMs;
+                if (remainMs > 0L) {
+                    try { Thread.sleep(remainMs); } catch (InterruptedException ignored) {}
+                }
+            }
+        }
 
         String icsCode = "";
         String lastXml = "";
-        int[] retryWaitMs = {0, 1000, 1500, 2000};
+        int[] retryWaitMs = {0, 400, 700, 1000, 1400};
         for (int w : retryWaitMs) {
             if (w > 0) {
                 try { Thread.sleep(w); } catch (InterruptedException ignored) { break; }
@@ -427,11 +681,65 @@ public class DeviceInfo {
             }
             icsCode = extractIcsCodeFromUiDumpXml(xml);
             if (!icsCode.isEmpty()) {
-                saveCachedIcsCode(context, icsCode);
+                saveCachedIcsCodeAsync(context, icsCode);
                 break;
             }
         }
         return new IcsUiCapture(icsCode, lastXml, targetPkg);
+    }
+
+    static String extractIcsCodeFromNodes(List<IcsUiAutomator.UiNode> nodes) {
+        if (nodes == null || nodes.isEmpty()) return "";
+
+        String firstHexViewText = "";
+        String firstAnyHexAttr = "";
+        String firstAnyDigitHexView = "";
+        String firstPlainViewText = "";
+
+        for (IcsUiAutomator.UiNode n : nodes) {
+            if (n == null) continue;
+            String cls = n.cls != null ? n.cls : "";
+            String desc = n.desc != null ? n.desc.trim() : "";
+            String text = n.text != null ? n.text.trim() : "";
+
+            boolean isPlainView = "android.view.View".equals(cls) && desc.isEmpty();
+            if (isPlainView && !text.isEmpty()) {
+                String norm = normalizeIcsCode(text);
+                if (!norm.isEmpty() && (COLON_MAC_PATTERN.matcher(text).matches() || HEX_LETTER_PATTERN.matcher(text).matches())) {
+                    return norm;
+                }
+                if (firstAnyDigitHexView.isEmpty() && !norm.isEmpty()) {
+                    firstAnyDigitHexView = norm;
+                }
+                if (firstPlainViewText.isEmpty()) {
+                    firstPlainViewText = text;
+                }
+            }
+
+            if (firstHexViewText.isEmpty()) {
+                for (String attrVal : new String[]{text, desc}) {
+                    if (!attrVal.isEmpty() && (COLON_MAC_PATTERN.matcher(attrVal).matches() || HEX_LETTER_PATTERN.matcher(attrVal).matches())) {
+                        firstHexViewText = normalizeIcsCode(attrVal);
+                        break;
+                    }
+                }
+            }
+
+            if (firstAnyHexAttr.isEmpty()) {
+                for (String attrVal : new String[]{text, desc}) {
+                    String norm = normalizeIcsCode(attrVal);
+                    if (!norm.isEmpty()) {
+                        firstAnyHexAttr = norm;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!firstHexViewText.isEmpty()) return firstHexViewText;
+        if (!firstAnyDigitHexView.isEmpty()) return firstAnyDigitHexView;
+        if (!firstAnyHexAttr.isEmpty()) return firstAnyHexAttr;
+        return firstPlainViewText;
     }
 
     /**
@@ -498,6 +806,24 @@ public class DeviceInfo {
         return m.find() ? m.group(1) : "";
     }
 
+    public static void saveCachedIcsCodeAsync(Context context, String icsCode) {
+        String norm = normalizeIcsCode(icsCode);
+        if (norm.isEmpty()) return;
+        if (context != null) {
+            try {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_CACHED_ICS_CODE, norm)
+                        .apply();
+            } catch (Exception ignored) {}
+        }
+        new Thread(() -> runRootCommand(
+                "mkdir -p " + ICS_BACKUP_DIR + " 2>/dev/null; " +
+                "printf '%s' '" + norm + "' > " + ICS_TMP_FILE + " 2>/dev/null; " +
+                "printf '%s' '" + norm + "' > " + ICS_BACKUP_FILE + " 2>/dev/null"
+        ), "SGL-IcsCacheSave").start();
+    }
+
     public static void saveCachedIcsCode(Context context, String icsCode) {
         String norm = normalizeIcsCode(icsCode);
         if (norm.isEmpty()) return;
@@ -514,7 +840,7 @@ public class DeviceInfo {
         runRootCommand(
                 "mkdir -p " + ICS_BACKUP_DIR + " 2>/dev/null; " +
                 "printf '%s' '" + norm + "' > " + ICS_TMP_FILE + " 2>/dev/null; " +
-                "printf '%s' '" + norm + "' > " + ICS_BACKUP_FILE + " 2>/dev/null; sync"
+                "printf '%s' '" + norm + "' > " + ICS_BACKUP_FILE + " 2>/dev/null"
         );
     }
 

@@ -462,6 +462,132 @@ public class IcsAndWebhookTest {
         }
     }
 
+    @Test
+    public void deviceInfo_strictMacAndRootScriptAvoidDuplicateExecution() {
+        assertEquals("900EB3D52A16", DeviceInfo.normalizeStrictMac12("90:0e:b3:d5:2a:16"));
+        assertEquals("900EB3D52A16", DeviceInfo.normalizeStrictMac12("90-0E-B3-D5-2A-16"));
+        assertEquals("", DeviceInfo.normalizeStrictMac12("900EB3D52A16FF"));
+        assertEquals("", DeviceInfo.normalizeStrictMac12("900EB3D52A"));
+        assertEquals("", DeviceInfo.normalizeStrictMac12("00:00:00:00:00:00"));
+        assertEquals("", DeviceInfo.normalizeStrictMac12("02:00:00:00:00:00"));
+        assertEquals("", DeviceInfo.normalizeStrictMac12("FF:FF:FF:FF:FF:FF"));
+
+        String script = DeviceInfo.buildRootShellScript("echo hi", "SGL_TEST_MARK");
+        assertTrue(script.contains("nsenter -t 1 -m -- /system/bin/sh -c 'true'"));
+        assertFalse(script.contains("if [ $? -ne 0 ]"));
+    }
+
+    @Test
+    public void webhookClient_allowlistAndFailClosedPredicateAndDetailedTaskMethods() throws Exception {
+        assertTrue(WebhookClient.isAllowedWebhookUrl(Constants.WEBHOOK_URL));
+        assertTrue(WebhookClient.isAllowedWebhookUrl(Constants.GAS_EXTERNAL_SYNC_URL));
+        assertFalse(WebhookClient.isAllowedWebhookUrl("https://script.google.com/macros/s/AKfycb123/exec"));
+        assertFalse(WebhookClient.isAllowedWebhookUrl("https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/other_fn"));
+        assertFalse(WebhookClient.isAllowedWebhookUrl("http://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_webhook"));
+        assertFalse(WebhookClient.isAllowedWebhookUrl("https://evil.example/rest/v1/rpc/sgl_webhook"));
+        assertFalse(WebhookClient.isAllowedWebhookUrl("https://script.google.com@evil.example/macros/s/x/exec"));
+        assertFalse(WebhookClient.isAllowedWebhookUrl("https://ecxzwxjalcifpiuskdty.supabase.co:8443/rest/v1/rpc/sgl_webhook"));
+        assertFalse(WebhookClient.isAllowedWebhookUrl("https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_webhook\n"));
+
+        assertTrue(WebhookClient.shouldLockUiForSystemStatus(null));
+        WebhookClient.SystemStatusResult st = new WebhookClient.SystemStatusResult();
+        st.reachable = false; st.systemEnabled = true; st.killSwitchEnabled = false;
+        assertTrue(WebhookClient.shouldLockUiForSystemStatus(st));
+        st.reachable = true; st.systemEnabled = false; st.killSwitchEnabled = false;
+        assertTrue(WebhookClient.shouldLockUiForSystemStatus(st));
+        st.reachable = true; st.systemEnabled = true; st.killSwitchEnabled = true;
+        assertTrue(WebhookClient.shouldLockUiForSystemStatus(st));
+        st.reachable = true; st.systemEnabled = true; st.killSwitchEnabled = false;
+        assertFalse(WebhookClient.shouldLockUiForSystemStatus(st));
+
+        ServerSocket server = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
+        int port = server.getLocalPort();
+        AtomicInteger calls = new AtomicInteger(0);
+        Thread serverThread = new Thread(() -> {
+            while (!server.isClosed()) {
+                try (Socket socket = server.accept()) {
+                    readHttpRequestHeadersAndBody(socket.getInputStream());
+                    int n = calls.incrementAndGet();
+                    String json;
+                    if (n == 1) {
+                        json = "{\"status\":\"error\",\"code\":\"SYSTEM_DISABLED\",\"message\":\"Đã ngắt\"}";
+                    } else if (n == 2) {
+                        json = "{\"status\":\"ok\",\"message\":\"done\"}";
+                    } else if (n == 3) {
+                        json = "{\"status\":\"error\",\"code\":\"INVALID_STATE\",\"message\":\"Task đã kết thúc trước đó\"}";
+                    } else {
+                        json = "{\"status\":\"error\",\"message\":\"Hệ thống đang bận, vui lòng thử lại sau.\"}";
+                    }
+                    byte[] body = json.getBytes(StandardCharsets.UTF_8);
+                    String headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: "
+                            + body.length + "\r\nConnection: close\r\n\r\n";
+                    OutputStream os = socket.getOutputStream();
+                    os.write(headers.getBytes(StandardCharsets.UTF_8));
+                    os.write(body);
+                    os.flush();
+                } catch (Exception ignored) {}
+            }
+        });
+        serverThread.setDaemon(true);
+        serverThread.start();
+
+        try {
+            WebhookClient client = new WebhookClient("http://127.0.0.1:" + port + "/rest/v1/rpc/sgl_webhook", 10L);
+            WebhookClient.ClaimTaskResult claimDisabled = client.claimTaskDetailed("900EB3D52A16", "task-1");
+            assertFalse(claimDisabled.claimed);
+            assertTrue(claimDisabled.systemDisabled);
+
+            WebhookClient.CompleteTaskResult compOk = client.completeTaskDetailed("900EB3D52A16", "task-1", "ok", true);
+            assertTrue(compOk.success);
+            assertTrue(compOk.networkOk);
+            assertFalse(compOk.systemDisabled);
+            assertFalse(compOk.terminalRejection);
+
+            WebhookClient.CompleteTaskResult compTerm = client.completeTaskDetailed("900EB3D52A16", "task-2", "ok", true);
+            assertFalse(compTerm.success);
+            assertTrue(compTerm.terminalRejection);
+            assertEquals("INVALID_STATE", compTerm.errorCode);
+
+            WebhookClient.CompleteTaskResult compBusy = client.completeTaskDetailed("900EB3D52A16", "task-3", "ok", true);
+            assertFalse(compBusy.success);
+            assertFalse(compBusy.terminalRejection);
+        } finally {
+            server.close();
+        }
+    }
+
+    @Test
+    public void icsUiAutomator_rejectsWrongPackageAndNegativeTrangThaiGui() {
+        String launcherXml =
+                "<hierarchy rotation=\"0\">" +
+                "<node index=\"0\" package=\"com.android.launcher3\" class=\"android.widget.FrameLayout\" text=\"\" content-desc=\"\" clickable=\"false\" bounds=\"[0,0][1280,720]\">" +
+                "  <node index=\"1\" package=\"com.android.launcher3\" class=\"android.widget.TextView\" text=\"Settings\" content-desc=\"\" clickable=\"true\" bounds=\"[10,10][200,80]\" />" +
+                "</node></hierarchy>";
+        assertEquals(
+                IcsUiAutomator.UiState.UNKNOWN_SCREEN,
+                IcsUiAutomator.detectScreenState(launcherXml, "com.app.ics_content_management")
+        );
+
+        String icsMainXml =
+                "<hierarchy rotation=\"0\">" +
+                "<node index=\"0\" package=\"com.app.ics_content_management\" class=\"android.widget.FrameLayout\" text=\"\" content-desc=\"\" clickable=\"false\" bounds=\"[0,0][1280,720]\">" +
+                "  <node index=\"1\" package=\"com.app.ics_content_management\" class=\"android.view.View\" text=\"\" content-desc=\"\" clickable=\"false\" bounds=\"[0,0][1280,150]\" />" +
+                "</node></hierarchy>";
+        assertEquals(
+                IcsUiAutomator.UiState.MAIN_OR_OTHER,
+                IcsUiAutomator.detectScreenState(icsMainXml, "com.app.ics_content_management")
+        );
+
+        String step1NegTtXml =
+                "<hierarchy rotation=\"0\">" +
+                "<node index=\"0\" class=\"android.widget.FrameLayout\" text=\"\" content-desc=\"\" clickable=\"false\" bounds=\"[0,0][1280,720]\">" +
+                "  <node index=\"1\" class=\"android.view.View\" text=\"Bước 1: Token Response\" content-desc=\"\" clickable=\"false\" bounds=\"[250,180][1030,240]\" />" +
+                "  <node index=\"2\" class=\"android.view.View\" text=\"Status: 200\nBody: {TrangThaiGui: -1}\" content-desc=\"\" clickable=\"false\" bounds=\"[250,250][1030,430]\" />" +
+                "  <node index=\"3\" class=\"android.widget.Button\" text=\"OK\" content-desc=\"\" clickable=\"true\" bounds=\"[920,450][1010,510]\" />" +
+                "</node></hierarchy>";
+        assertFalse(IcsUiAutomator.evaluateDialogSuccess(step1NegTtXml, true).success);
+    }
+
     private static String readHttpRequestHeadersAndBody(InputStream is) throws Exception {
         ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
         int b;
@@ -490,5 +616,86 @@ public class IcsAndWebhookTest {
             read += r;
         }
         return lines[0];
+    }
+
+    @Test
+    public void parseIcsHomeStorageJson_extractsFinalImeiAndLoggedStatus() {
+        String registeredJson = "{\"imei\":\"a1b2c3d4e5f60789\",\"finalImeiKey\":\"a1b2c3d4e5f60789\",\"loggedStatus\":true}";
+        DeviceInfo.IcsStorageState ok = DeviceInfo.parseIcsHomeStorageJson(registeredJson);
+        assertEquals("a1b2c3d4e5f60789", ok.icsCode);
+        assertTrue(ok.loggedIn);
+
+        String pendingJson = "{\"imei\":\"a1b2c3d4e5f60789\",\"loggedStatus\":false}";
+        DeviceInfo.IcsStorageState pending = DeviceInfo.parseIcsHomeStorageJson(pendingJson);
+        assertEquals("a1b2c3d4e5f60789", pending.icsCode);
+        assertFalse(pending.loggedIn);
+
+        DeviceInfo.IcsStorageState blank = DeviceInfo.parseIcsHomeStorageJson("{}");
+        assertEquals("", blank.icsCode);
+        assertFalse(blank.loggedIn);
+
+        DeviceInfo.IcsStorageState invalid = DeviceInfo.parseIcsHomeStorageJson("{bad");
+        assertEquals("", invalid.icsCode);
+        assertFalse(invalid.loggedIn);
+    }
+
+    @Test
+    public void extractIcsTokenFromStorageDump_readsGetStorageImeiKey() {
+        String dump =
+                "imei\n" +
+                ":\n" +
+                "a1b2c3d4e5f60789\n" +
+                "finalImeiKey\n" +
+                ":\n" +
+                "a1b2c3d4e5f60789\n" +
+                "imeiModeKey\n" +
+                ":\n" +
+                "original\n";
+        assertEquals("a1b2c3d4e5f60789", DeviceInfo.extractIcsTokenFromStorageDump(dump));
+    }
+
+    @Test
+    public void icsUiAutomator_skipsRedumpWhenPreCapturedXmlAlreadyConfirmedDashboard() {
+        String dashboardXml =
+                "<hierarchy rotation=\"0\">" +
+                "<node index=\"0\" class=\"android.widget.FrameLayout\" package=\"com.app.ics_content_management\" text=\"\" content-desc=\"\" clickable=\"false\" bounds=\"[0,0][1280,720]\">" +
+                "  <node index=\"1\" class=\"android.view.View\" package=\"com.app.ics_content_management\" text=\"\" content-desc=\"Trang chủ\" clickable=\"false\" bounds=\"[0,0][1280,150]\" />" +
+                "</node></hierarchy>";
+        IcsUiAutomator.RegistrationResult res = IcsUiAutomator.registerDevice(
+                null, "com.app.ics_content_management", "vnpt.smartcomm.radio", dashboardXml, null);
+        assertTrue("Expected immediate success on confirmed dashboard XML", res.success);
+        assertTrue("Expected alreadyRegistered=true", res.alreadyRegistered);
+    }
+
+    @Test
+    public void extractIcsCodeFromNodes_matchesXmlExtractionPriority() {
+        java.util.List<IcsUiAutomator.UiNode> nodes = java.util.Arrays.asList(
+                new IcsUiAutomator.UiNode("android.view.View", "com.app.ics_content_management", "1383002824", "", false, 0, 0, 100, 40),
+                new IcsUiAutomator.UiNode("android.view.View", "com.app.ics_content_management", "a1b2c3d4e5f60789", "", false, 0, 40, 200, 80)
+        );
+        assertEquals("a1b2c3d4e5f60789", DeviceInfo.extractIcsCodeFromNodes(nodes));
+    }
+
+    @Test
+    public void icsUiAutomator_acceptsPreCapturedNodesDashboardShortcut() {
+        java.util.List<IcsUiAutomator.UiNode> nodes = java.util.Arrays.asList(
+                new IcsUiAutomator.UiNode("android.widget.FrameLayout", "com.app.ics_content_management", "", "", false, 0, 0, 1280, 720),
+                new IcsUiAutomator.UiNode("android.view.View", "com.app.ics_content_management", "", "Trang chủ", false, 0, 0, 1280, 150)
+        );
+        IcsUiAutomator.RegistrationResult res = IcsUiAutomator.registerDevice(
+                null, "com.app.ics_content_management", "vnpt.smartcomm.radio", null, nodes, null);
+        assertTrue("Expected immediate success on preCapturedNodes dashboard", res.success);
+        assertTrue("Expected alreadyRegistered=true", res.alreadyRegistered);
+    }
+
+    @Test
+    public void icsUiAutomator_treatsLoadingSiteScreenAsEmptyOrLoading() {
+        String loadingXml =
+                "<hierarchy rotation=\"0\">" +
+                "<node index=\"0\" class=\"android.widget.FrameLayout\" package=\"com.app.ics_content_management\" text=\"\" content-desc=\"\" clickable=\"false\" bounds=\"[0,0][1280,720]\">" +
+                "  <node index=\"1\" class=\"android.view.View\" package=\"com.app.ics_content_management\" text=\"\" content-desc=\"Đang tải danh sách site...\" clickable=\"false\" bounds=\"[300,320][980,380]\" />" +
+                "</node></hierarchy>";
+        assertEquals(IcsUiAutomator.UiState.EMPTY_OR_LOADING,
+                IcsUiAutomator.detectScreenState(loadingXml, "com.app.ics_content_management"));
     }
 }
