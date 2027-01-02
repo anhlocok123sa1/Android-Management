@@ -1317,17 +1317,17 @@
 
         <!-- Subtab 4: Service Token & Chính sách Legacy Auth -->
         <div id="usersPanelTokens" hidden>
-          <div id="cardSystemKillSwitch" class="panel-card ks-panel-card" style="margin-bottom:16px;" hidden>
+          <div id="cardSystemKillSwitch" class="panel-card ks-panel-card token-panel-card" hidden>
             <div class="panel-header">
               <div class="panel-title">Phích Cắm Hệ Thống (Master Kill Switch)</div>
               <span id="lblKillSwitchCardBadge" class="badge badge-online">ĐANG HOẠT ĐỘNG</span>
             </div>
-            <div style="display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between;">
-              <div style="flex:1; min-width:240px; font-size:13px; color:var(--text-secondary);">
-                <div id="lblKillSwitchCardMsg" style="margin-bottom:4px; color:var(--text-primary); font-weight:500;">
+            <div class="token-panel-row">
+              <div class="token-panel-body">
+                <div id="lblKillSwitchCardMsg" class="token-panel-msg">
                   Toàn bộ Web, API, App PC kho và Android Box đang hoạt động bình thường.
                 </div>
-                <div id="lblKillSwitchCardMeta" style="font-size:12px;">
+                <div id="lblKillSwitchCardMeta" class="token-panel-meta">
                   Chưa có thao tác ngắt hệ thống nào.
                 </div>
               </div>
@@ -1335,18 +1335,18 @@
                 Ngắt toàn bộ hệ thống
               </button>
             </div>
-            <p style="margin:10px 0 0; font-size:12px; color:var(--text-secondary);">
+            <p class="token-panel-note">
               Chỉ tài khoản <code>super_admin</code> (hoặc file <code>PHICH_CAM_HE_THONG.bat</code> trên PC dùng token <code>full_service</code>) mới có thể ngắt/bật lại hệ thống. Khi ngắt: mọi phiên khác bị đăng xuất ngay, App PC khóa fail-closed và Android Box tạm ngưng cho đến khi bật lại.
             </p>
           </div>
 
-          <div class="panel-card" style="margin-bottom:16px;">
+          <div class="panel-card token-panel-card">
             <div class="panel-header">
               <div class="panel-title">Trạng thái Legacy Auth &amp; Chuyển đổi An toàn</div>
               <span id="lblLegacyAuthStatus" class="badge badge-slow" aria-live="polite">Đang kiểm tra...</span>
             </div>
-            <div style="display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between;">
-              <div style="display:flex; flex-wrap:wrap; gap:12px 20px; font-size:13px; color:var(--text-secondary);">
+            <div class="token-panel-row">
+              <div class="token-panel-metrics">
                 <span>Admin bcrypt: <strong id="lblAdminBcryptStatus">—</strong></span>
                 <span>Cron token active: <strong id="lblActiveCronTokens">0</strong></span>
                 <span>Print Host token active: <strong id="lblActivePrintTokens">0</strong></span>
@@ -1355,31 +1355,31 @@
                 🔒 Tắt vĩnh viễn Legacy Auth
               </button>
             </div>
-            <p style="margin:10px 0 0; font-size:12px; color:var(--text-secondary);">
+            <p class="token-panel-note">
               Khuyến nghị: Tạo 1 token <code>cron_sync</code> nạp vào GitHub Secret <code>SGL_AUTH_TOKEN</code> và 1 token <code>print_host</code> đồng bộ xuống PC xưởng trước khi bấm tắt Legacy Auth.
             </p>
           </div>
 
-          <div class="panel-card" style="margin-bottom:16px;">
+          <div class="panel-card token-panel-card">
             <div class="panel-header">
               <div class="panel-title">Tạo Service Token mới (<code>sgl_svc_...</code>)</div>
               <span class="badge badge-soft">Chỉ hiển thị 1 lần duy nhất</span>
             </div>
-            <form onsubmit="handleCreateApiToken(event)" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end;">
-              <div style="flex:1; min-width:200px;">
-                <label for="txtNewApiTokenName" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">Tên gợi nhớ</label>
+            <form onsubmit="handleCreateApiToken(event)" class="token-form-grid">
+              <div class="token-form-field is-grow">
+                <label for="txtNewApiTokenName" class="token-form-label">Tên gợi nhớ</label>
                 <input type="text" id="txtNewApiTokenName" class="input-control" placeholder="VD: GitHub Cron 2026 / PC Xuong 01" maxlength="64" required />
               </div>
-              <div style="min-width:220px;">
-                <label for="selNewApiTokenScope" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">Phạm vi quyền (Scope)</label>
+              <div class="token-form-field is-scope">
+                <label for="selNewApiTokenScope" class="token-form-label">Phạm vi quyền (Scope)</label>
                 <select id="selNewApiTokenScope" class="select-control">
                   <option value="cron_sync">cron_sync (Đồng bộ Cron &amp; QA)</option>
                   <option value="print_host">print_host (PC Xưởng &amp; In tem)</option>
                   <option value="full_service">full_service (Toàn quyền hệ thống)</option>
                 </select>
               </div>
-              <div style="min-width:150px;">
-                <label for="selNewApiTokenExpiry" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">Thời hạn</label>
+              <div class="token-form-field is-expiry">
+                <label for="selNewApiTokenExpiry" class="token-form-label">Thời hạn</label>
                 <select id="selNewApiTokenExpiry" class="select-control">
                   <option value="0">Không hết hạn</option>
                   <option value="90">90 ngày</option>
@@ -1391,12 +1391,12 @@
               </button>
             </form>
 
-            <div id="apiTokenRevealBox" hidden style="margin-top:14px; padding:12px; border:1px solid var(--accent-amber, #f59e0b); border-radius:8px; background:rgba(245, 158, 11, 0.08);">
-              <div style="font-size:12px; font-weight:600; color:var(--accent-amber-text); margin-bottom:6px;">
+            <div id="apiTokenRevealBox" class="token-reveal-box" hidden>
+              <div class="token-reveal-title">
                 ⚠️ Sao chép ngay — token này sẽ không hiển thị lại sau khi bạn đóng hộp hoặc tải lại trang:
               </div>
-              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-                <input type="text" id="txtRevealedApiToken" class="input-control mono" readonly style="flex:1; min-width:240px;" />
+              <div class="token-reveal-row">
+                <input type="text" id="txtRevealedApiToken" class="input-control mono token-reveal-input" readonly />
                 <button type="button" class="btn btn-primary btn-sm" onclick="copyRevealedApiToken()">Sao chép</button>
                 <button type="button" class="btn btn-outline btn-sm" onclick="syncRevealedTokenToLocalHost()">Gửi sang PC xưởng (localhost)</button>
                 <button type="button" class="btn btn-outline btn-sm" onclick="closeRevealedApiToken()">Đã lưu, đóng</button>
@@ -1414,12 +1414,12 @@
                     <th>Quyền</th>
                     <th>Lần dùng cuối / Hết hạn</th>
                     <th>Trạng thái</th>
-                    <th style="text-align:right;">Thao tác</th>
+                    <th class="token-col-actions">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody id="apiTokensTableBody">
                   <tr>
-                    <td colspan="6" style="text-align:center; padding:28px; color:var(--text-secondary);">
+                    <td colspan="6" class="token-table-empty">
                       Chưa tải danh sách Service Token.
                     </td>
                   </tr>
@@ -1874,8 +1874,8 @@
 
         <div class="form-grid-2">
           <div class="form-row" id="rowUserFormPassword">
-            <label for="txtUserFormPassword">Mật khẩu khởi tạo (&ge; 6 ký tự)</label>
-            <input type="password" id="txtUserFormPassword" class="input-control mono" placeholder="Nhập mật khẩu..." autocomplete="new-password" />
+            <label for="txtUserFormPassword">Mật khẩu khởi tạo (&ge; 8 ký tự, super_admin &ge; 10)</label>
+            <input type="password" id="txtUserFormPassword" class="input-control mono" placeholder="Nhập mật khẩu..." minlength="8" autocomplete="new-password" />
           </div>
           <div class="form-row">
             <label for="selUserFormRole">Vai trò gốc</label>
@@ -1937,12 +1937,12 @@
           <strong id="lblResetPassUsername" class="mono">-</strong>
         </div>
         <div class="form-row">
-          <label for="txtResetPassNew">Mật khẩu mới (&ge; 6 ký tự)</label>
-          <input type="password" id="txtResetPassNew" class="input-control mono" placeholder="Nhập mật khẩu mới..." required minlength="6" autocomplete="new-password" />
+          <label for="txtResetPassNew">Mật khẩu mới (&ge; 8 ký tự, super_admin &ge; 10)</label>
+          <input type="password" id="txtResetPassNew" class="input-control mono" placeholder="Nhập mật khẩu mới..." required minlength="8" autocomplete="new-password" />
         </div>
         <div class="form-row">
           <label for="txtResetPassConfirm">Nhập lại mật khẩu mới</label>
-          <input type="password" id="txtResetPassConfirm" class="input-control mono" placeholder="Nhập lại mật khẩu..." required minlength="6" autocomplete="new-password" />
+          <input type="password" id="txtResetPassConfirm" class="input-control mono" placeholder="Nhập lại mật khẩu..." required minlength="8" autocomplete="new-password" />
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline" onclick="closeModal('modalResetPassword')">Hủy</button>
@@ -1974,12 +1974,12 @@
           <input type="password" id="txtChangePassOld" class="input-control mono" required autocomplete="current-password" />
         </div>
         <div class="form-row">
-          <label for="txtChangePassNew">Mật khẩu mới (&ge; 6 ký tự)</label>
-          <input type="password" id="txtChangePassNew" class="input-control mono" required minlength="6" autocomplete="new-password" />
+          <label for="txtChangePassNew">Mật khẩu mới (&ge; 8 ký tự, super_admin &ge; 10)</label>
+          <input type="password" id="txtChangePassNew" class="input-control mono" required minlength="8" autocomplete="new-password" />
         </div>
         <div class="form-row">
           <label for="txtChangePassConfirm">Xác nhận mật khẩu mới</label>
-          <input type="password" id="txtChangePassConfirm" class="input-control mono" required minlength="6" autocomplete="new-password" />
+          <input type="password" id="txtChangePassConfirm" class="input-control mono" required minlength="8" autocomplete="new-password" />
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline" onclick="closeModal('modalChangePassword')">Hủy</button>
@@ -2016,7 +2016,7 @@
             Khi bấm xác nhận, toàn bộ hệ thống sẽ ngừng hoạt động ngay lập tức:
           </p>
           <ul id="listKillSwitchImpact" class="ks-impact-list">
-            <li>Đá văng toàn bộ phiên đang đăng nhập khác trên Web &amp; chặn nhân viên đăng nhập mới.</li>
+            <li>Thu hồi và đăng xuất toàn bộ phiên đang đăng nhập khác trên Web &amp; chặn nhân viên đăng nhập mới.</li>
             <li>Chặn toàn bộ API trên Supabase &amp; cầu nối Google Apps Script (trả mã <code>SYSTEM_DISABLED</code>).</li>
             <li>Khóa toàn bộ App PC tại kho (LAN Installer, Manager, Local Print Server).</li>
             <li>Android Box Agent tự chuyển sang chế độ tạm ngưng (không chạy OTA, tự chạy lại khi bạn bật hệ thống).</li>

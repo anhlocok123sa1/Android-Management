@@ -484,6 +484,59 @@ function testIndustrialBenchIdentity() {
   })();
 }
 
+function testTask42ConsolidationAndHygiene() {
+  const css = read("web/styles.css");
+  const html = read("web/index.html");
+  const rbacJs = read("web/rbac_users.js");
+  const appJs = read("web/app.js");
+  const otaJs = read("web/ota_tasks.js");
+  const agentsMd = read("AGENTS.md");
+
+  // Zero !important declarations in web/styles.css
+  const importantMatches = css.match(/!important/g) || [];
+  assert.equal(importantMatches.length, 0, `Expected 0 !important in web/styles.css, found ${importantMatches.length}`);
+
+  // .device-note-chip has at most 1 display: declaration
+  const chipMatch = css.match(/\.device-note-chip\s*\{([^}]*)\}/);
+  assert.ok(chipMatch, "Missing .device-note-chip rule in web/styles.css");
+  const chipDisplays = chipMatch[1].match(/\bdisplay\s*:/g) || [];
+  assert.ok(chipDisplays.length <= 1, `.device-note-chip has duplicate display declarations (${chipDisplays.length})`);
+
+  // Readability line length caps
+  assert.match(css, /\.panel-desc\s*\{[^}]*max-width:\s*72ch;/, ".panel-desc must cap max-width: 72ch");
+  assert.match(css, /\.inline-status-banner\s*\{[^}]*max-width:\s*72ch;/, ".inline-status-banner must cap max-width: 72ch");
+
+  // Zero inline style attributes inside #usersPanelTokens
+  const tokStart = html.indexOf('id="usersPanelTokens"');
+  assert.ok(tokStart !== -1, "Missing #usersPanelTokens in web/index.html");
+  const tokEnd = html.indexOf("<!-- Subtab", tokStart + 10);
+  const nextSection = html.indexOf("</section>", tokStart + 10);
+  const tokSliceEnd = tokEnd !== -1 && tokEnd < nextSection ? tokEnd : nextSection;
+  assert.ok(tokSliceEnd > tokStart, "Could not bound #usersPanelTokens section");
+  const tokBlock = html.slice(tokStart, tokSliceEnd);
+  assert.doesNotMatch(tokBlock, /\bstyle="/, "#usersPanelTokens must not contain inline style attributes");
+
+  // Zero harsh session revocation copy in web/
+  for (const fname of fs.readdirSync(path.join(ROOT, "web"))) {
+    if (!/\.(html|js|css)$/.test(fname)) continue;
+    const src = read(`web/${fname}`);
+    assert.doesNotMatch(src, /Đá phiên|Đá văng/, `Found outdated harsh copy in web/${fname}`);
+  }
+
+  // Password minimum lengths aligned to >= 8 (super_admin >= 10)
+  assert.doesNotMatch(html, /minlength="6"|&ge;\s*6\s*ký tự/, "web/index.html must not contain minlength=6 or >= 6 chars labels");
+  assert.doesNotMatch(rbacJs, /length\s*<\s*6|ít nhất 6 ký tự/, "web/rbac_users.js must not enforce 6-char minimum");
+
+  // Supabase-path copy cleanup & idle task display
+  assert.doesNotMatch(otaJs, /lên Google Sheet/, "web/ota_tasks.js must use Cloud wording on Supabase paths");
+  assert.match(appJs, /task === "idle" \|\| task === "" \? "Chờ lệnh" : task/, "renderDeviceTable must display idle task as Chờ lệnh");
+
+  // AGENTS.md stays strictly under 150 lines
+  const agentLines = agentsMd.split(/\r?\n/).length;
+  assert.ok(agentLines < 150, `AGENTS.md has ${agentLines} lines (must be < 150)`);
+  console.log(`✅ Task 4.2 consolidation, zero !important, copy & AGENTS.md (${agentLines} lines) passed`);
+}
+
 testAllCssVarsDefined();
 testSemanticHtmlAndFoldedMinorFixes();
 testErrorToastsSetIsErrorFlag();
@@ -493,3 +546,4 @@ testWcagContrastAndSemanticStatusColors();
 testResponsiveAndA11yCss();
 testSemanticCopyButtonsAndModalFocusTrap();
 await testIndustrialBenchIdentity();
+testTask42ConsolidationAndHygiene();

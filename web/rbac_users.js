@@ -144,7 +144,7 @@ function renderUsersTable() {
           <div class="row-actions-group" style="justify-content:flex-end;">
             <button type="button" class="btn btn-outline btn-sm" data-action="edit-user" data-user-id="${Number(u.id)}">Sửa quyền</button>
             <button type="button" class="btn btn-amber btn-sm" data-action="reset-user-pw" data-user-id="${Number(u.id)}" data-username="${escapeHtml(u.username)}">Đổi MK</button>
-            ${u.active_sessions > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-action="revoke-user-sessions" data-user-id="${Number(u.id)}" data-username="${escapeHtml(u.username)}">Đá phiên</button>` : ""}
+            ${u.active_sessions > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-action="revoke-user-sessions" data-user-id="${Number(u.id)}" data-username="${escapeHtml(u.username)}">Thu hồi phiên</button>` : ""}
             ${canDisableOrDelete ? `<button type="button" class="btn btn-outline btn-sm" data-action="toggle-user-active" data-user-id="${Number(u.id)}" data-next-active="${!u.is_active}" data-username="${escapeHtml(u.username)}">${toggleLabel}</button>` : ""}
             ${canDisableOrDelete ? `<button type="button" class="btn btn-danger btn-sm" data-action="delete-user" data-user-id="${Number(u.id)}" data-username="${escapeHtml(u.username)}">Xóa</button>` : ""}
           </div>
@@ -354,6 +354,19 @@ async function submitUserForm(event) {
     if (sel.value === "revoke") revokedPermissions.push(key);
   });
 
+  if (!editId) {
+    const minLen = role === "super_admin" ? 10 : 8;
+    if (password.length < minLen) {
+      setUserFormFeedback(
+        "error",
+        minLen === 10
+          ? "Mật khẩu khởi tạo cho super_admin phải có ít nhất 10 ký tự."
+          : "Mật khẩu khởi tạo phải có ít nhất 8 ký tự (super_admin yêu cầu 10 ký tự)."
+      );
+      return;
+    }
+  }
+
   const btn = document.getElementById("btnSubmitUserForm");
   if (btn) btn.disabled = true;
   setUserFormFeedback("loading", "⏳ Đang lưu thông tin tài khoản...");
@@ -431,8 +444,15 @@ async function submitResetUserPassword(event) {
   const userId = Number(document.getElementById("hidResetPassUserId").value);
   const p1 = document.getElementById("txtResetPassNew").value;
   const p2 = document.getElementById("txtResetPassConfirm").value;
-  if (p1.length < 6) {
-    showToast("❌ Mật khẩu mới phải có ít nhất 6 ký tự!", true);
+  const targetUser = (state.usersList || []).find(u => Number(u.id) === userId);
+  const minLen = targetUser && targetUser.role === "super_admin" ? 10 : 8;
+  if (p1.length < minLen) {
+    showToast(
+      minLen === 10
+        ? "❌ Mật khẩu mới cho super_admin phải có ít nhất 10 ký tự!"
+        : "❌ Mật khẩu mới phải có ít nhất 8 ký tự (super_admin yêu cầu 10 ký tự)!",
+      true
+    );
     return;
   }
   if (p1 !== p2) {
@@ -507,8 +527,14 @@ async function submitChangeMyPassword(event) {
   const oldPassword = document.getElementById("txtChangePassOld").value;
   const newPassword = document.getElementById("txtChangePassNew").value;
   const confirmPass = document.getElementById("txtChangePassConfirm").value;
-  if (newPassword.length < 6) {
-    showToast("❌ Mật khẩu mới phải có ít nhất 6 ký tự!", true);
+  const minLen = (typeof isSuperAdminUser === "function" && isSuperAdminUser()) ? 10 : 8;
+  if (newPassword.length < minLen) {
+    showToast(
+      minLen === 10
+        ? "❌ Mật khẩu mới cho super_admin phải có ít nhất 10 ký tự!"
+        : "❌ Mật khẩu mới phải có ít nhất 8 ký tự (super_admin yêu cầu 10 ký tự)!",
+      true
+    );
     return;
   }
   if (newPassword !== confirmPass) {

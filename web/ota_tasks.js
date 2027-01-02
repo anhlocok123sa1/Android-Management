@@ -100,8 +100,8 @@ async function executeRemoteDeploy() {
   const origSpan = typeof btn.querySelector === "function" ? btn.querySelector("span") : null;
   const origText = (origSpan || btn).textContent;
   btn.disabled = true;
-  if (typeof setButtonBusyLabel === "function") setButtonBusyLabel(btn, "⏳ Đang gửi lệnh lên Google Sheet...");
-  else (origSpan || btn).textContent = "⏳ Đang gửi lệnh lên Google Sheet...";
+  if (typeof setButtonBusyLabel === "function") setButtonBusyLabel(btn, "⏳ Đang gửi lệnh lên Cloud...");
+  else (origSpan || btn).textContent = "⏳ Đang gửi lệnh lên Cloud...";
 
   try {
     let res = await apiPost({
@@ -152,7 +152,7 @@ async function loadTasksQueue() {
     state.tasks = tasks;
 
     if (tasks.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-secondary);">Chưa có nhiệm vụ nào trên Sheet.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-secondary);">Chưa có nhiệm vụ nào trên Cloud.</td></tr>`;
       return;
     }
 
@@ -242,7 +242,7 @@ async function saveCustomTemplate() {
     return;
   }
 
-  showToast(`⏳ Đang lưu kịch bản '${name}' lên Google Sheet...`);
+  showToast(`⏳ Đang lưu kịch bản '${name}' lên Cloud...`);
   try {
     const res = await apiPost({
       action: "save_template",

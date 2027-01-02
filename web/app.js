@@ -1804,7 +1804,7 @@ function openKillSwitchDialog(forceTargetEnabled) {
     if (introEl) introEl.textContent = "Khi bấm xác nhận, toàn bộ hệ thống sẽ ngừng hoạt động ngay lập tức:";
     if (listEl) {
       listEl.innerHTML = [
-        "<li>Đá văng toàn bộ phiên đang đăng nhập khác trên Web &amp; chặn nhân viên đăng nhập mới.</li>",
+        "<li>Thu hồi và đăng xuất toàn bộ phiên đang đăng nhập khác trên Web &amp; chặn nhân viên đăng nhập mới.</li>",
         "<li>Chặn toàn bộ API trên Supabase &amp; cầu nối Google Apps Script (trả mã <code>SYSTEM_DISABLED</code>).</li>",
         "<li>Khóa toàn bộ App PC tại kho (LAN Installer, Manager, Local Print Server).</li>",
         "<li>Android Box Agent tự chuyển sang chế độ tạm ngưng (tự chạy lại ngay khi bạn bật hệ thống).</li>"
@@ -1948,7 +1948,7 @@ function parseApiJsonResponse(rawText, statusCode) {
     throw err;
   }
   if (!data || typeof data !== "object") {
-    const err = new Error("Phản hồi từ Google Sheet trống hoặc không hợp lệ.");
+    const err = new Error("Phản hồi từ máy chủ Cloud trống hoặc không hợp lệ.");
     err.retryable = true;
     throw err;
   }
@@ -1957,7 +1957,7 @@ function parseApiJsonResponse(rawText, statusCode) {
 
 function classifyFetchError(err) {
   if (err && err.name === "AbortError") {
-    const e = new Error("Hết thời gian chờ phản hồi từ Google Sheet (quá 35 giây).");
+    const e = new Error("Hết thời gian chờ phản hồi từ máy chủ Cloud (quá 35 giây).");
     e.retryable = true;
     e.code = "TIMEOUT";
     return e;
@@ -2206,7 +2206,7 @@ async function apiPostWithRetry(payload, options = {}) {
       }
       const waitMs = baseDelayMs * attempt;
       if (onRetry) {
-        onRetry(attempt + 1, maxAttempts, (res && res.message) || "Google Sheet đang bận");
+        onRetry(attempt + 1, maxAttempts, (res && res.message) || "Máy chủ Cloud đang bận");
       }
       await new Promise(r => setTimeout(r, waitMs));
     } catch (err) {
@@ -3268,7 +3268,8 @@ function renderDeviceTable(options = {}) {
     tbody.innerHTML = `
       <tr>
         <td colspan="8" style="text-align:center; padding:32px; color:var(--text-secondary);">
-          Không tìm thấy thiết bị nào khớp với bộ lọc hiện tại.
+          <div>Không tìm thấy thiết bị nào khớp với bộ lọc hiện tại.</div>
+          <div style="margin-top:6px; font-size:12px; color:var(--text-muted);">Hãy thử xóa từ khóa tìm kiếm, đặt lại bộ lọc dự án/trạng thái hoặc thêm thiết bị mới.</div>
         </td>
       </tr>
     `;
@@ -3406,7 +3407,7 @@ function renderDeviceTable(options = {}) {
         <td>
           <div class="cell-stack">
             <span class="mono cell-trunc" style="font-size:11.5px; color:var(--text-secondary);" title="Bộ nhớ trống: ${escapeHtml(storage)}">${escapeHtml(storage)}</span>
-            <span class="cell-sub mono" style="color:${task !== 'idle' && task !== '' ? 'var(--accent-amber-text)' : 'var(--text-muted)'}; font-weight:${task !== 'idle' && task !== '' ? '700' : '400'};" title="Task: ${escapeHtml(task || 'idle')}">${escapeHtml(task || "idle")}</span>
+            <span class="cell-sub mono" style="color:${task !== 'idle' && task !== '' ? 'var(--accent-amber-text)' : 'var(--text-muted)'}; font-weight:${task !== 'idle' && task !== '' ? '700' : '400'};" title="Task: ${escapeHtml(task === 'idle' || task === '' ? 'Chờ lệnh' : task)}">${escapeHtml(task === "idle" || task === "" ? "Chờ lệnh" : task)}</span>
           </div>
         </td>
         <td>
@@ -4452,8 +4453,8 @@ async function confirmAddDevice() {
   }
 
   // GIỮ MODAL MỞ trong suốt quá trình gửi để người dùng luôn thấy trạng thái & không mất dữ liệu nếu lỗi
-  setAddDeviceSavingState(true, "⏳ Đang lưu lên Sheet...");
-  setAddDeviceFeedback("loading", `⏳ Đang lưu thiết bị AnyDesk ${adId || mac} lên Google Sheet... Vui lòng chờ vài giây.`);
+  setAddDeviceSavingState(true, "⏳ Đang lưu lên Cloud...");
+  setAddDeviceFeedback("loading", `⏳ Đang lưu thiết bị AnyDesk ${adId || mac} lên máy chủ Cloud... Vui lòng chờ vài giây.`);
 
   try {
     const res = await apiPostWithRetry({
@@ -4606,7 +4607,7 @@ async function confirmAddDevice() {
         });
       }
     } else {
-      const errMsg = (res && res.message) || "Google Sheet không trả về xác nhận lưu thành công.";
+      const errMsg = (res && res.message) || "Máy chủ Cloud không trả về xác nhận lưu thành công.";
       setAddDeviceSavingState(false, "🔄 Thử Lưu Lại");
       setAddDeviceFeedback(
         "error",
@@ -4614,7 +4615,7 @@ async function confirmAddDevice() {
       );
     }
   } catch (err) {
-    const errMsg = (err && err.message) || "Không thể kết nối máy chủ Google Sheet";
+    const errMsg = (err && err.message) || "Không thể kết nối máy chủ Cloud";
     setAddDeviceSavingState(false, "🔄 Thử Lưu Lại");
     setAddDeviceFeedback(
       "error",
