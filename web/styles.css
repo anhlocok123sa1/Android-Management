@@ -2280,7 +2280,12 @@ table.data-table input[type="checkbox"] {
   background: var(--accent-cyan-dim);
 }
 
-button.copy-chip,
+button.copy-chip {
+  text-align: left;
+  max-width: 100%;
+  appearance: none;
+}
+
 button.cell-copy-btn {
   background: transparent;
   border: none;
@@ -2290,9 +2295,6 @@ button.cell-copy-btn {
   cursor: pointer;
   max-width: 100%;
   appearance: none;
-}
-
-button.cell-copy-btn {
   display: inline-block;
   color: inherit;
   font-size: inherit;

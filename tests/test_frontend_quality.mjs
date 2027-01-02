@@ -223,8 +223,20 @@ function testResponsiveAndA11yCss() {
   assert.match(css, /\.search-clear-btn\s*\{[^}]*min-width:\s*30px;[^}]*min-height:\s*30px;/, ".search-clear-btn must enforce min-width/min-height 30px");
   assert.match(css, /(?:^|\n)input\[type="checkbox"\]\s*\{[^}]*width:\s*17px;[^}]*height:\s*17px;/, 'input[type="checkbox"] must be 17px x 17px');
 
-  // Button reset for semantic copy buttons
-  assert.match(css, /button\.copy-chip,\s*button\.cell-copy-btn\s*\{[^}]*background:\s*transparent;[^}]*border:\s*none;[^}]*padding:\s*0;/, "Missing button.copy-chip / button.cell-copy-btn reset");
+  // Button reset: preserve .copy-chip pill/mono styling, reset only button.cell-copy-btn
+  const copyChipBtnBlock = css.match(/button\.copy-chip\s*\{[^}]*\}/);
+  assert.ok(copyChipBtnBlock, "Missing button.copy-chip rule");
+  assert.match(copyChipBtnBlock[0], /text-align:\s*left;/);
+  assert.match(copyChipBtnBlock[0], /max-width:\s*100%;/);
+  assert.match(copyChipBtnBlock[0], /appearance:\s*none;/);
+  for (const stripped of [/background:\s*transparent/, /border:\s*none/, /padding:\s*0/, /font-family:\s*inherit/]) {
+    assert.doesNotMatch(copyChipBtnBlock[0], stripped, `button.copy-chip must not strip .copy-chip pill/mono style (${stripped})`);
+  }
+  const cellCopyBtnBlock = css.match(/button\.cell-copy-btn\s*\{[^}]*\}/);
+  assert.ok(cellCopyBtnBlock, "Missing button.cell-copy-btn reset rule");
+  for (const req of [/background:\s*transparent;/, /border:\s*none;/, /padding:\s*0;/, /font-family:\s*inherit;/]) {
+    assert.match(cellCopyBtnBlock[0], req, `button.cell-copy-btn must include ${req}`);
+  }
 
   // prefers-reduced-motion: reduce must live at the very end without !important
   const reducedMatches = [...css.matchAll(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g)];
