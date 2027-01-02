@@ -2225,6 +2225,30 @@ function announceToastMessage(msg) {
   }
 }
 
+function setButtonBusyLabel(btn, text) {
+  if (!btn) return;
+  const span = typeof btn.querySelector === "function" ? btn.querySelector("span") : null;
+  const target = span || btn;
+  if (btn.dataset) {
+    if (btn.dataset.origLabel === undefined) btn.dataset.origLabel = target.textContent;
+  } else if (btn._origLabel === undefined) {
+    btn._origLabel = target.textContent;
+  }
+  target.textContent = text;
+}
+
+function restoreButtonLabel(btn) {
+  if (!btn) return;
+  const span = typeof btn.querySelector === "function" ? btn.querySelector("span") : null;
+  const target = span || btn;
+  const orig = btn.dataset ? btn.dataset.origLabel : btn._origLabel;
+  if (orig !== undefined) {
+    target.textContent = orig;
+    if (btn.dataset) delete btn.dataset.origLabel;
+    else delete btn._origLabel;
+  }
+}
+
 function showToast(msg, isError = false, options = {}) {
   const container = document.getElementById("toastContainer");
   if (!container) return null;
@@ -3980,7 +4004,7 @@ async function confirmSaveEditIot() {
 
   const btn = document.getElementById("btnSaveEditIot");
   btn.disabled = true;
-  btn.textContent = "⏳ Đang lưu...";
+  setButtonBusyLabel(btn, "⏳ Đang lưu...");
   state.refreshSeq++;
 
   // Ghi nhớ giá trị cũ trước khi lưu để cập nhật đè đúng dòng trên Google Sheet ngoài (tránh tạo dòng trùng!)
@@ -4112,7 +4136,7 @@ async function confirmSaveEditIot() {
     showToast(`❌ Lỗi kết nối: ${err.message}`, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = "✔ Lưu Thay Đổi";
+    restoreButtonLabel(btn);
   }
 }
 
@@ -4141,7 +4165,9 @@ function setAddDeviceSavingState(isSaving, buttonText) {
   const cmsBtn = document.getElementById("btnAddLookupCms");
   if (saveBtn) {
     saveBtn.disabled = isSaving;
-    saveBtn.textContent = buttonText || (isSaving ? "⏳ Đang lưu lên Sheet..." : "➕ Lưu Thiết Bị");
+    if (buttonText) setButtonBusyLabel(saveBtn, buttonText);
+    else if (isSaving) setButtonBusyLabel(saveBtn, "⏳ Đang lưu lên Sheet...");
+    else restoreButtonLabel(saveBtn);
   }
   if (cancelBtn) cancelBtn.disabled = isSaving;
   if (cmsBtn) cmsBtn.disabled = isSaving || !isCmsIotCheckEnabled();
@@ -4538,7 +4564,7 @@ async function confirmBulkImportOldProject() {
 
   const btn = document.getElementById("btnConfirmBulkOld");
   btn.disabled = true;
-  btn.textContent = `⏳ Đang tạo Sheet & nạp ${adList.length} mã AnyDesk...`;
+  setButtonBusyLabel(btn, `⏳ Đang tạo Sheet & nạp ${adList.length} mã AnyDesk...`);
 
   try {
     // Kiểm tra xem có mã AnyDesk nào đã có MAC thật trên hệ thống chưa để giữ nguyên MAC thật
@@ -4588,7 +4614,7 @@ async function confirmBulkImportOldProject() {
     showToast(`❌ Lỗi kết nối: ${err.message}`, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = "📥 Tạo Sheet Dự Án & Nạp Mã AnyDesk";
+    restoreButtonLabel(btn);
   }
 }
 
@@ -4919,7 +4945,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
   const mode = options.labelType || getPreferredPrintLabelTemplate();
   const adClean = String(anydeskId || "").trim();
   if (mode !== "iot_barcode" && (!adClean || adClean === "Chưa có")) {
-    showToast("❌ Box chưa có AnyDesk ID để tạo mã vạch in!");
+    showToast("❌ Box chưa có AnyDesk ID để tạo mã vạch in!", true);
     return false;
   }
 
@@ -6665,7 +6691,7 @@ async function saveExternalSheetConfig() {
 
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ Đang kiểm tra quyền ghi Sheet...";
+    setButtonBusyLabel(btn, "⏳ Đang kiểm tra quyền ghi Sheet...");
   }
   try {
     const payload = {
@@ -6693,7 +6719,7 @@ async function saveExternalSheetConfig() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "💾 Lưu & Kiểm Tra Quyền Sheet";
+      restoreButtonLabel(btn);
     }
   }
 }
@@ -6827,7 +6853,7 @@ async function saveCmsIotConfig() {
   const btn = document.getElementById("btnSaveCmsIot");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ Đang đăng nhập cmsiot.saigoniot.vn...";
+    setButtonBusyLabel(btn, "⏳ Đang đăng nhập cmsiot.saigoniot.vn...");
   }
   try {
     const payload = {
@@ -6849,7 +6875,7 @@ async function saveCmsIotConfig() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "🔐 Lưu & Kiểm Tra Kết Nối IoT";
+      restoreButtonLabel(btn);
     }
   }
 }
@@ -7367,7 +7393,7 @@ async function checkSelectedIotStatuses() {
   const btn = document.getElementById("btnCheckSelectedIot");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = `⏳ Đang check ${selectedIotIds.length} IoT...`;
+    setButtonBusyLabel(btn, `⏳ Đang check ${selectedIotIds.length} IoT...`);
   }
   try {
     const items = await fetchCmsIotStatusesOnDemand(selectedIotIds, true);
@@ -7407,7 +7433,7 @@ async function checkSelectedIotStatuses() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "🔌 Check IoT (Đã chọn)";
+      restoreButtonLabel(btn);
     }
   }
 }

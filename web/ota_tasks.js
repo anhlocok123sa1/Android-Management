@@ -97,8 +97,11 @@ async function executeRemoteDeploy() {
 
   const tplObj = state.templates.find(t => t.template_name === tplName) || {};
   const btn = document.getElementById("btnExecuteDeploy");
+  const origSpan = typeof btn.querySelector === "function" ? btn.querySelector("span") : null;
+  const origText = (origSpan || btn).textContent;
   btn.disabled = true;
-  btn.textContent = "⏳ Đang gửi lệnh lên Google Sheet...";
+  if (typeof setButtonBusyLabel === "function") setButtonBusyLabel(btn, "⏳ Đang gửi lệnh lên Google Sheet...");
+  else (origSpan || btn).textContent = "⏳ Đang gửi lệnh lên Google Sheet...";
 
   try {
     let res = await apiPost({
@@ -136,7 +139,8 @@ async function executeRemoteDeploy() {
     showToast(`❌ Lỗi kết nối: ${err.message}`, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = "🚀 PHÁT LỆNH TRIỂN KHAI LÊN CLOUD SHEET";
+    if (typeof restoreButtonLabel === "function") restoreButtonLabel(btn);
+    else (origSpan || btn).textContent = origText;
   }
 }
 

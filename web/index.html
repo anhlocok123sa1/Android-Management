@@ -1049,7 +1049,7 @@
 
               <div class="form-row" data-perm="devices.print_host">
                 <label for="txtPrintServerUrl">Link Máy In Cục Bộ (Cloudflare Tunnel HTTPS / Localhost)</label>
-                <input type="text" id="txtPrintServerUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com hoặc http://localhost:8080" />
+                <input type="text" id="txtPrintServerUrl" class="input-control mono" placeholder="VD: https://xxxx.trycloudflare.com (Cloudflare Tunnel từ PC xưởng)" />
                 <small class="field-hint">
                   Dán link HTTPS do Cloudflare Tunnel tạo ra trên máy tính xưởng để mọi người dùng Web có thể in từ xa.
                 </small>
@@ -1352,7 +1352,7 @@
           <div class="panel-card" style="margin-bottom:16px;">
             <div class="panel-header">
               <div class="panel-title">Trạng thái Legacy Auth &amp; Chuyển đổi An toàn</div>
-              <span id="lblLegacyAuthStatus" class="badge badge-slow">Đang kiểm tra...</span>
+              <span id="lblLegacyAuthStatus" class="badge badge-slow" aria-live="polite">Đang kiểm tra...</span>
             </div>
             <div style="display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between;">
               <div style="display:flex; flex-wrap:wrap; gap:12px 20px; font-size:13px; color:var(--text-secondary);">
@@ -2011,7 +2011,7 @@
               <line x1="12" y1="2" x2="12" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
             </svg>
           </span>
-          <h1 class="modal-title" id="dialogKillSwitchTitle">Ngắt Phích Cắm Toàn Bộ Hệ Thống</h1>
+          <h2 class="modal-title" id="dialogKillSwitchTitle">Ngắt Phích Cắm Toàn Bộ Hệ Thống</h2>
         </div>
         <button type="button" class="modal-close-btn" onclick="closeKillSwitchDialog()" aria-label="Đóng hộp thoại">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -2405,7 +2405,7 @@
     <div class="modal-box" style="max-width: 440px;">
       <div class="modal-header">
         <div class="modal-title" id="modalInputPromptTitle">Nhập thông tin</div>
-        <button type="button" class="modal-close" id="btnModalInputPromptClose" aria-label="Đóng">&times;</button>
+        <button type="button" class="modal-close-btn" id="btnModalInputPromptClose" aria-label="Đóng">&times;</button>
       </div>
       <form id="formModalInputPrompt" autocomplete="off">
         <p id="modalInputPromptMessage" style="margin: 0 0 12px; font-size: 13.5px; color: var(--text-muted); line-height: 1.5;"></p>
@@ -2422,7 +2422,6 @@
 
   <!-- TOAST NOTIFICATION CONTAINER (ACCESSIBLE REGION + TOP-LAYER POPOVER) -->
   <div class="toast-container" id="toastContainer" role="region" aria-label="Thông báo hệ thống" popover="manual"></div>
-  <p class="visually-hidden">Thông báo trình đọc màn hình</p>
   <div id="toastLiveRegion" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script src="d11_printer.js?v=20261230b"></script>

@@ -698,24 +698,28 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
     }
     .toast.show { opacity: 1; }
 
-    /* Responsive table -> stacked card layout for narrow viewports (mobile) */
-    #devicesTable {
-      --label-1: "Tem / Trạng thái";
-      --label-2: "Địa chỉ MAC";
-      --label-3: "AnyDesk ID";
-      --label-4: "IP LAN";
-      --label-5: "Tiến trình";
-      --label-6: "Sao chép & Đánh dấu";
+    /* Keyboard focus & reduced motion preferences */
+    .btn:focus-visible,
+    .pill:focus-visible,
+    .clear-btn:focus-visible,
+    .copy-btn:focus-visible,
+    .table-wrapper:focus-visible,
+    input:focus-visible,
+    button:focus-visible,
+    label.labeled-toggle input:focus-visible {
+      outline: 2px solid var(--sky);
+      outline-offset: 2px;
     }
-    #historyTable {
-      --label-1: "Tem #";
-      --label-2: "Giờ in";
-      --label-3: "Địa chỉ MAC";
-      --label-4: "IP LAN";
-      --label-5: "Kết quả";
-      --label-6: "Thao tác";
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
     }
 
+    /* Responsive table -> stacked card layout for narrow viewports (mobile) */
     @container (width < 720px) {
       .table-wrapper {
         max-block-size: none;
@@ -746,14 +750,6 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
         justify-content: space-between;
         padding: 10px 12px;
       }
-      tbody th::before {
-        content: "AnyDesk: ";
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 0.78rem;
-        font-weight: 700;
-        color: #475569;
-        margin-right: 6px;
-      }
       tbody td {
         display: flex;
         align-items: center;
@@ -761,17 +757,19 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
         gap: 10px;
         padding: 9px 12px;
       }
+      tbody th::before,
       tbody td::before {
+        content: attr(data-label) ": ";
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         font-size: 0.78rem;
         font-weight: 700;
         color: var(--text-dim);
         flex-shrink: 0;
       }
-      tbody td:nth-child(1)::before { content: var(--label-1) ": "; }
-      tbody td:nth-child(2)::before { content: var(--label-2) ": "; }
-      tbody td:nth-child(4)::before { content: var(--label-4) ": "; }
-      tbody td:nth-child(5)::before { content: var(--label-5) ": "; }
-      tbody td:nth-child(6)::before { content: var(--label-6) ": "; }
+      tbody th::before {
+        color: #475569;
+        margin-right: 6px;
+      }
       .status-text {
         text-align: right;
         max-width: none;
@@ -1180,29 +1178,35 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
         tr.className = "state-" + stClass + (isLabeled ? " is-labeled" : "") + (state.highlightedKey === key ? " is-highlighted" : "");
 
         var tdBadge = document.createElement("td");
+        tdBadge.setAttribute("data-label", "Tem / Trạng thái");
         tdBadge.appendChild(makeBadgeNode(d));
         tr.appendChild(tdBadge);
 
         var tdMac = document.createElement("td");
+        tdMac.setAttribute("data-label", "Địa chỉ MAC");
         tdMac.appendChild(makeMacNode(d.mac, d.mac_tail));
         tr.appendChild(tdMac);
 
         var thAd = document.createElement("th");
         thAd.scope = "row";
+        thAd.setAttribute("data-label", "AnyDesk ID");
         thAd.textContent = d.anydesk || "---";
         tr.appendChild(thAd);
 
         var tdIp = document.createElement("td");
         tdIp.className = "mono";
+        tdIp.setAttribute("data-label", "IP LAN");
         tdIp.textContent = d.ip || "";
         tr.appendChild(tdIp);
 
         var tdStatus = document.createElement("td");
         tdStatus.className = "status-text";
+        tdStatus.setAttribute("data-label", "Tiến trình");
         tdStatus.textContent = d.status || "";
         tr.appendChild(tdStatus);
 
         var tdAct = document.createElement("td");
+        tdAct.setAttribute("data-label", "Thao tác nhanh");
         var actWrap = document.createElement("div");
         actWrap.className = "cell-actions";
 
@@ -1267,6 +1271,7 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
         var tr = document.createElement("tr");
 
         var tdSeq = document.createElement("td");
+        tdSeq.setAttribute("data-label", "Thứ tự");
         var bSeq = document.createElement("span");
         bSeq.className = "badge " + (ev.ok ? "badge-print" : "badge-error");
         bSeq.textContent = ev.ok ? ("#" + ev.seq) : "Lỗi in";
@@ -1275,25 +1280,30 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
 
         var tdTime = document.createElement("td");
         tdTime.className = "mono";
+        tdTime.setAttribute("data-label", "Giờ in");
         tdTime.textContent = ev.time || "";
         tr.appendChild(tdTime);
 
         var tdMac = document.createElement("td");
+        tdMac.setAttribute("data-label", "Địa chỉ MAC");
         tdMac.appendChild(makeMacNode(ev.mac, ev.mac_tail));
         tr.appendChild(tdMac);
 
         var thAd = document.createElement("th");
         thAd.scope = "row";
+        thAd.setAttribute("data-label", "AnyDesk ID");
         thAd.textContent = ev.anydesk || "---";
         tr.appendChild(thAd);
 
         var tdIp = document.createElement("td");
         tdIp.className = "mono";
+        tdIp.setAttribute("data-label", "IP LAN");
         tdIp.textContent = ev.ip || "";
         tr.appendChild(tdIp);
 
         var tdMsg = document.createElement("td");
         tdMsg.className = "status-text";
+        tdMsg.setAttribute("data-label", "Kết quả");
         tdMsg.textContent = ev.message || "";
         tr.appendChild(tdMsg);
 
