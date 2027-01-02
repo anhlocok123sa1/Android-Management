@@ -9,6 +9,7 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const MIG_PATH = path.join(ROOT, "supabase", "migrations", "20270102070100_print_ticket_and_printer_url_guard.sql");
 const MIG_13_PATH = path.join(ROOT, "supabase", "migrations", "20270102070200_harden_legacy_auth_and_rate_limit.sql");
+const MIG_14_PATH = path.join(ROOT, "supabase", "migrations", "20270102070300_harden_upsert_anydesk_and_batch_heartbeat.sql");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
 
 function testSqlInvariants(label, sqlPath) {
@@ -815,6 +816,193 @@ function testRenderApiTokensPanelWarningBadge() {
   console.log("✅ Web renderApiTokensPanel warning badge tests passed");
 }
 
+function testTask14SqlInvariants(label, sqlPath) {
+  const sql = fs.readFileSync(sqlPath, "utf8");
+
+  // 1. sgl_upsert_device guards anydesk_id overwrite behind _allowOverwriteAnydesk
+  const upsertMatch = sql.match(/CREATE OR REPLACE FUNCTION public\.sgl_upsert_device\([\s\S]*?\$\$;/);
+  assert.ok(upsertMatch, `${label}: sgl_upsert_device not found`);
+  const upsertBody = upsertMatch[0];
+  assert.match(
+    upsertBody,
+    /v_allow_overwrite_ad BOOLEAN := coalesce\(\(p_data->>'_allowOverwriteAnydesk'\)::BOOLEAN, FALSE\);/,
+    `${label}: sgl_upsert_device must declare v_allow_overwrite_ad`
+  );
+  assert.match(
+    upsertBody,
+    /IF v_ad <> '' AND \(v_allow_overwrite_ad OR coalesce\(trim\(v_target\.anydesk_id\), ''\) = ''\) THEN\s+v_target\.anydesk_id := v_ad;/,
+    `${label}: main update assignment must guard anydesk_id overwrite`
+  );
+  assert.match(
+    upsertBody,
+    /anydesk_id = CASE\s+WHEN EXCLUDED\.anydesk_id <> '' AND \(v_allow_overwrite_ad OR coalesce\(trim\(public\.devices\.anydesk_id\), ''\) = ''\)\s+THEN EXCLUDED\.anydesk_id\s+ELSE public\.devices\.anydesk_id\s+END,/,
+    `${label}: ON CONFLICT DO UPDATE must guard anydesk_id overwrite`
+  );
+  assert.match(
+    upsertBody,
+    /SET anydesk_id = CASE\s+WHEN v_target\.anydesk_id <> '' AND \(v_allow_overwrite_ad OR coalesce\(trim\(anydesk_id\), ''\) = ''\)\s+THEN v_target\.anydesk_id\s+ELSE anydesk_id\s+END,/,
+    `${label}: unique_violation UPDATE must guard anydesk_id overwrite`
+  );
+
+  // 2. register_device passes _allowOverwriteAnydesk = v_is_authed
+  const regMatch = sql.match(/IF v_action = 'register_device' THEN([\s\S]*?)-- TAT CA CAC ACTION CON LAI/);
+  assert.ok(regMatch, `${label}: register_device block not found`);
+  assert.match(
+    regMatch[1],
+    /'_allowOverwriteAnydesk',\s*v_is_authed/,
+    `${label}: register_device must pass '_allowOverwriteAnydesk', v_is_authed`
+  );
+
+  // 3. batch_import_devices strips caller-supplied _allowOverwriteAnydesk
+  const importMatch = sql.match(/IF v_action = 'batch_import_devices' THEN([\s\S]*?)IF v_action = 'cleanup_old_heartbeats' THEN/);
+  assert.ok(importMatch, `${label}: batch_import_devices block not found`);
+  assert.match(
+    importMatch[1],
+    /v_item := v_item - '_allowAutoQaStamp' - '_forceQaDate' - '_bumpOrder' - '_allowOverwriteAnydesk';/,
+    `${label}: batch_import_devices must strip caller _allowOverwriteAnydesk`
+  );
+
+  // 4. heartbeat does NOT pass _allowOverwriteAnydesk
+  const hbMatch = sql.match(/IF v_action = 'heartbeat' THEN([\s\S]*?)-- BATCH HEARTBEAT/);
+  assert.ok(hbMatch, `${label}: heartbeat block not found`);
+  assert.ok(!hbMatch[1].includes("_allowOverwriteAnydesk"), `${label}: heartbeat must not pass _allowOverwriteAnydesk`);
+
+  // 5. batch_heartbeat requires auth, checks perms, parses numbers safely, caps lengths, omits _allowOverwriteAnydesk
+  const batchMatch = sql.match(/-- BATCH HEARTBEAT[\s\S]*?IF v_action = 'batch_heartbeat' THEN([\s\S]*?)-- CLAIM TASK/);
+  assert.ok(batchMatch, `${label}: batch_heartbeat block not found`);
+  const batchBody = batchMatch[1];
+  assert.match(batchBody, /v_actor := public\.sgl_resolve_actor\(payload\);/, `${label}: batch_heartbeat must resolve actor`);
+  assert.match(batchBody, /'code', 'UNAUTHORIZED'/, `${label}: batch_heartbeat must return UNAUTHORIZED when unauthenticated`);
+  assert.match(
+    batchBody,
+    /NOT public\.sgl_actor_has_perm\(v_actor, 'settings\.manage'\) AND NOT public\.sgl_actor_has_perm\(v_actor, 'devices\.edit'\)/,
+    `${label}: batch_heartbeat must require settings.manage or devices.edit`
+  );
+  assert.match(batchBody, /'code', 'FORBIDDEN'/, `${label}: batch_heartbeat must return FORBIDDEN without permission`);
+  assert.ok(!batchBody.includes("_allowOverwriteAnydesk"), `${label}: batch_heartbeat must not pass _allowOverwriteAnydesk`);
+  assert.match(
+    batchBody,
+    /v_num_txt := regexp_replace\(coalesce\(v_item->>'ram_mb', ''\), '\[\^0-9\.\]', '', 'g'\);/,
+    `${label}: batch_heartbeat must normalize ram_mb before numeric check`
+  );
+  assert.match(
+    batchBody,
+    /CASE WHEN v_num_txt ~ '\^\\d\+\(\\\.\\d\+\)\?\$' THEN v_num_txt::NUMERIC ELSE 0 END/,
+    `${label}: batch_heartbeat must regex-guard ram_mb::NUMERIC`
+  );
+  assert.match(
+    batchBody,
+    /CASE WHEN regexp_replace\(coalesce\(v_item->>'storage_mb', ''\), '\[\^0-9\.\]', '', 'g'\) ~ '\^\\d\+\(\\\.\\d\+\)\?\$'/,
+    `${label}: batch_heartbeat must regex-guard storage_mb::NUMERIC`
+  );
+  for (const cap of [
+    "left(coalesce(v_item->>'app_version', ''), 64)",
+    "left(coalesce(v_item->>'storage_mb', ''), 32)",
+    "left(coalesce(v_item->>'current_task', ''), 128)",
+    "left(trim(coalesce(v_item->>'software', '')), 64)",
+    "left(trim(coalesce(v_item->>'mac_ics', '')), 64)",
+    "left(coalesce(v_item->>'ip', ''), 64)",
+  ]) {
+    assert.ok(batchBody.includes(cap), `${label}: batch_heartbeat missing length cap ${cap}`);
+  }
+
+  // 6. Grants/revokes & anchors preserved
+  assert.match(
+    sql,
+    /REVOKE ALL ON FUNCTION public\.sgl_upsert_device\(TEXT, TEXT, JSONB\) FROM PUBLIC, anon, authenticated;/,
+    `${label}: missing REVOKE ALL on sgl_upsert_device`
+  );
+  assert.match(
+    sql,
+    /GRANT EXECUTE ON FUNCTION public\.sgl_webhook\(JSONB\) TO anon, authenticated, service_role;/,
+    `${label}: missing GRANT EXECUTE on sgl_webhook`
+  );
+  for (const anchor of [
+    "-- LEGACY BIND V2 AUTH",
+    "-- BATCH HEARTBEAT",
+    "-- CLAIM TASK",
+    "-- COMPLETE TASK",
+    "-- GIAI MA PHIEN",
+    "-- COMPATIBILITY ACTIONS",
+  ]) {
+    assert.ok(sql.includes(anchor), `${label}: missing anchor ${anchor}`);
+  }
+  assert.ok(!sql.includes("'operator'"), `${label}: must not contain removed 'operator' role`);
+}
+
+function testGasForwardHeartbeatsBatchServiceToken() {
+  const code = fs.readFileSync(CODE_GS_PATH, "utf8");
+  const runCase = ({ svcToken = "", batchReply }) => {
+    const rpcCalls = [];
+    const fallbackCalls = [];
+    const sandbox = {
+      console,
+      Logger: { log: () => {} },
+      PropertiesService: {
+        getScriptProperties: () => ({
+          getProperty: (k) => (k === "SGL_SUPABASE_SERVICE_TOKEN" ? svcToken : ""),
+        }),
+      },
+      UrlFetchApp: {
+        fetch: (_url, opts) => {
+          const payload = JSON.parse(opts.payload || "{}").payload || {};
+          rpcCalls.push(payload);
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify(batchReply),
+          };
+        },
+        fetchAll: (reqs) => {
+          for (const req of reqs) {
+            fallbackCalls.push(JSON.parse(req.payload || "{}").payload || {});
+          }
+          return reqs.map(() => ({ getResponseCode: () => 200, getContentText: () => '{"status":"ok"}' }));
+        },
+      },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox, { filename: "Code.gs" });
+    const processed = sandbox.forwardHeartbeatsBatchToSupabase([
+      { mac: "AABBCCDDEEFF", anydesk_id: "123456789", software: "Radio 3.6" },
+    ]);
+    return { processed, rpcCalls, fallbackCalls };
+  };
+
+  // 1. With token -> attaches auth_token and completes batch
+  const withTok = runCase({
+    svcToken: "  sgl_svc_gas_test  ",
+    batchReply: { status: "ok", processed: 1 },
+  });
+  assert.equal(withTok.processed, 1);
+  assert.equal(withTok.rpcCalls[0].action, "batch_heartbeat");
+  assert.equal(withTok.rpcCalls[0].auth_token, "sgl_svc_gas_test");
+  assert.equal(withTok.fallbackCalls.length, 0);
+
+  // 2. Without token -> omits auth_token; UNAUTHORIZED/FORBIDDEN/unsupported fall back to single heartbeat
+  for (const reply of [
+    { status: "error", code: "UNAUTHORIZED", message: "missing token" },
+    { status: "error", code: "FORBIDDEN", message: "no perm" },
+    { status: "error", message: "Hành động chưa hỗ trợ trên Supabase: batch_heartbeat" },
+  ]) {
+    const fb = runCase({ svcToken: "", batchReply: reply });
+    assert.equal(fb.rpcCalls[0].auth_token, undefined, "Empty service token must not be sent");
+    assert.equal(fb.fallbackCalls.length, 1, `Expected fallback for ${JSON.stringify(reply)}`);
+    assert.equal(fb.fallbackCalls[0].action, "heartbeat");
+    assert.equal(fb.fallbackCalls[0].mac, "AABBCCDDEEFF");
+    assert.equal(fb.processed, 1);
+  }
+
+  // 3. Unrelated error does not trigger single heartbeat storm
+  const otherErr = runCase({
+    svcToken: "sgl_svc_gas_test",
+    batchReply: { status: "error", code: "INTERNAL_ERROR", message: "boom" },
+  });
+  assert.equal(otherErr.fallbackCalls.length, 0);
+  assert.equal(otherErr.processed, 0);
+
+  console.log("✅ GAS forwardHeartbeatsBatchToSupabase service token & fallback tests passed");
+}
+
 testSqlInvariants("backend/supabase_schema.sql", SQL_PATH);
 testSqlInvariants("migration 20270102070100", MIG_PATH);
 testSqlRegexEquivalence();
@@ -822,8 +1010,12 @@ console.log("✅ SQL & migration print_ticket/URL-guard invariants passed");
 testLegacyAuthHardeningSql("backend/supabase_schema.sql", SQL_PATH);
 testLegacyAuthHardeningSql("migration 20270102070200", MIG_13_PATH);
 console.log("✅ SQL & migration legacy auth hardening invariants passed");
+testTask14SqlInvariants("backend/supabase_schema.sql", SQL_PATH);
+testTask14SqlInvariants("migration 20270102070300", MIG_14_PATH);
+console.log("✅ SQL & migration Task 1.4 anydesk/batch_heartbeat invariants passed");
 testGasHandleSaveTemplateUrlGuard();
 testGasExternalSheetFormulaSanitization();
 testGasHandleBoxExternalSyncHardening();
+testGasForwardHeartbeatsBatchServiceToken();
 await testWebPrintUrlGuardAndTickets();
 testRenderApiTokensPanelWarningBadge();

@@ -138,20 +138,19 @@ class AdbEngine:
         if os.path.isabs(apk_filename) and os.path.isfile(apk_filename):
             return apk_filename
 
-        # 3. Fallback đặc biệt cho 00_AutoSetup.apk nếu vừa build xong
+        # 3. Fallback đặc biệt cho 00_AutoSetup.apk: chỉ chấp nhận bản release đã ký
         if "autosetup" in apk_filename.lower():
-            for build_apk in (
-                os.path.join(BASE_DIR, "android_agent", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
-                r"D:\Code\AutoSetup\app\build\outputs\apk\debug\app-debug.apk",
-            ):
-                if os.path.isfile(build_apk):
-                    try:
-                        shutil.copyfile(build_apk, candidate)
-                        self.log(f"✔ Đã tự động sao chép APK mới build sang: {candidate}")
-                        return candidate
-                    except Exception as e:
-                        self.write_debug(f"Loi copy build_apk: {e}")
-                        return build_apk
+            build_apk = os.path.join(
+                BASE_DIR, "android_agent", "app", "build", "outputs", "apk", "release", "app-release.apk"
+            )
+            if os.path.isfile(build_apk):
+                try:
+                    shutil.copyfile(build_apk, candidate)
+                    self.log(f"✔ Đã tự động sao chép APK release sang: {candidate}")
+                    return candidate
+                except Exception as e:
+                    self.write_debug(f"Loi copy build_apk: {e}")
+                    return build_apk
 
         # 4. Tìm kiếm đệm ở thư mục cha nếu có
         parent_candidate = os.path.join(os.path.dirname(BASE_DIR), os.path.basename(apk_filename))

@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import tempfile
 import threading
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
@@ -215,6 +216,41 @@ class TestAdbEnginePerformance(unittest.TestCase):
             len(pushes), 1, "A root installation failure must not push the same APK a second time"
         )
         self.assertEqual(pushes[0][4], apk_path)
+
+    def test_get_apk_full_path_never_uses_debug_or_unsigned_apk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            debug_apk = os.path.join(
+                tmp, "android_agent", "app", "build", "outputs", "apk", "debug", "app-debug.apk"
+            )
+            unsigned_apk = os.path.join(
+                tmp, "android_agent", "app", "build", "outputs", "apk", "release", "app-release-unsigned.apk"
+            )
+            release_apk = os.path.join(
+                tmp, "android_agent", "app", "build", "outputs", "apk", "release", "app-release.apk"
+            )
+            os.makedirs(os.path.dirname(debug_apk), exist_ok=True)
+            os.makedirs(os.path.dirname(unsigned_apk), exist_ok=True)
+            with open(debug_apk, "wb") as f:
+                f.write(b"debug")
+            with open(unsigned_apk, "wb") as f:
+                f.write(b"unsigned")
+
+            expected_candidate = os.path.join(tmp, "00_AutoSetup.apk")
+            with patch.object(adb_engine, "BASE_DIR", tmp):
+                resolved = self.engine.get_apk_full_path("00_AutoSetup.apk")
+                self.assertEqual(resolved, expected_candidate)
+                self.assertFalse(
+                    os.path.exists(expected_candidate),
+                    "Must never copy app-debug.apk or app-release-unsigned.apk into 00_AutoSetup.apk",
+                )
+
+                with open(release_apk, "wb") as f:
+                    f.write(b"signed-release")
+                resolved_release = self.engine.get_apk_full_path("00_AutoSetup.apk")
+                self.assertEqual(resolved_release, expected_candidate)
+                self.assertTrue(os.path.isfile(expected_candidate))
+                with open(expected_candidate, "rb") as f:
+                    self.assertEqual(f.read(), b"signed-release")
 
 
 class TestLanMassInstallerPerformance(unittest.TestCase):

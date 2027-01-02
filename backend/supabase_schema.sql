@@ -904,6 +904,7 @@ DECLARE
   v_allow_qa BOOLEAN := coalesce((p_data->>'_allowAutoQaStamp')::BOOLEAN, FALSE);
   v_force_qa BOOLEAN := coalesce((p_data->>'_forceQaDate')::BOOLEAN, FALSE);
   v_bump_order BOOLEAN := coalesce((p_data->>'_bumpOrder')::BOOLEAN, FALSE);
+  v_allow_overwrite_ad BOOLEAN := coalesce((p_data->>'_allowOverwriteAnydesk')::BOOLEAN, FALSE);
 BEGIN
   IF v_mac <> '' AND NOT public.sgl_is_placeholder_mac(v_mac) THEN
     SELECT * INTO v_mac_row FROM public.devices WHERE mac = v_mac LIMIT 1;
@@ -963,7 +964,11 @@ BEGIN
   END IF;
 
   v_target.mac := v_final_mac;
-  IF v_ad <> '' THEN v_target.anydesk_id := v_ad; ELSE v_target.anydesk_id := coalesce(v_target.anydesk_id, ''); END IF;
+  IF v_ad <> '' AND (v_allow_overwrite_ad OR coalesce(trim(v_target.anydesk_id), '') = '') THEN
+    v_target.anydesk_id := v_ad;
+  ELSE
+    v_target.anydesk_id := coalesce(v_target.anydesk_id, '');
+  END IF;
 
   IF v_inc_proj <> '' AND v_inc_proj <> 'Kho thiết bị' THEN
     v_target.project := v_inc_proj;
@@ -1005,7 +1010,11 @@ BEGIN
     INSERT INTO public.devices(mac, anydesk_id, project, software, mac_ics, iot_id, imei_sim, status, last_seen, app_version, storage_mb, task_id, notes, qa_date, updated_at)
     VALUES (v_target.mac, v_target.anydesk_id, v_target.project, v_target.software, v_target.mac_ics, v_target.iot_id, v_target.imei_sim, v_target.status, v_target.last_seen, v_target.app_version, v_target.storage_mb, v_target.task_id, v_target.notes, v_target.qa_date, now())
     ON CONFLICT (mac) DO UPDATE SET
-      anydesk_id = CASE WHEN EXCLUDED.anydesk_id <> '' THEN EXCLUDED.anydesk_id ELSE public.devices.anydesk_id END,
+      anydesk_id = CASE
+        WHEN EXCLUDED.anydesk_id <> '' AND (v_allow_overwrite_ad OR coalesce(trim(public.devices.anydesk_id), '') = '')
+        THEN EXCLUDED.anydesk_id
+        ELSE public.devices.anydesk_id
+      END,
       project = CASE WHEN EXCLUDED.project NOT IN ('', 'Kho thiết bị') THEN EXCLUDED.project ELSE coalesce(nullif(public.devices.project, ''), EXCLUDED.project) END,
       software = CASE WHEN EXCLUDED.software NOT IN ('', 'Chưa đồng bộ') THEN EXCLUDED.software ELSE coalesce(nullif(public.devices.software, ''), EXCLUDED.software) END,
       mac_ics = CASE WHEN EXCLUDED.mac_ics <> '' THEN EXCLUDED.mac_ics ELSE public.devices.mac_ics END,
@@ -1045,7 +1054,11 @@ BEGIN
       IF v_target.mac <> v_old_pk THEN
         DELETE FROM public.devices WHERE mac = v_old_pk;
         UPDATE public.devices
-        SET anydesk_id = CASE WHEN v_target.anydesk_id <> '' THEN v_target.anydesk_id ELSE anydesk_id END,
+        SET anydesk_id = CASE
+              WHEN v_target.anydesk_id <> '' AND (v_allow_overwrite_ad OR coalesce(trim(anydesk_id), '') = '')
+              THEN v_target.anydesk_id
+              ELSE anydesk_id
+            END,
             project = CASE WHEN v_target.project NOT IN ('', 'Kho thiết bị') THEN v_target.project ELSE project END,
             software = CASE WHEN v_target.software NOT IN ('', 'Chưa đồng bộ') THEN v_target.software ELSE software END,
             mac_ics = CASE WHEN v_target.mac_ics <> '' THEN v_target.mac_ics ELSE mac_ics END,
@@ -1536,6 +1549,15 @@ BEGIN
 
   -- BATCH HEARTBEAT (GAS BRIDGE — GOM NHIEU BOX TRONG 1 RPC)
   IF v_action = 'batch_heartbeat' THEN
+    v_actor := public.sgl_resolve_actor(payload);
+    v_is_authed := coalesce((v_actor->>'authenticated')::BOOLEAN, FALSE);
+    IF NOT v_is_authed THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'UNAUTHORIZED', 'message', 'batch_heartbeat yêu cầu xác thực Service Token hoặc service_role.');
+    END IF;
+    IF NOT public.sgl_actor_has_perm(v_actor, 'settings.manage') AND NOT public.sgl_actor_has_perm(v_actor, 'devices.edit') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Không có quyền gửi batch_heartbeat.');
+    END IF;
+
     v_hb_items := payload->'items';
     IF jsonb_typeof(v_hb_items) = 'string' THEN v_hb_items := (v_hb_items#>>'{}')::JSONB; END IF;
     IF v_hb_items IS NULL OR jsonb_typeof(v_hb_items) <> 'array' THEN
@@ -1572,23 +1594,26 @@ BEGIN
           'anydesk_id', v_ad,
           'status', 'online',
           'last_seen', v_now_iso,
-          'app_version', coalesce(v_item->>'app_version', ''),
-          'storage_mb', coalesce(v_item->>'storage_mb', ''),
-          'task_id', coalesce(v_item->>'current_task', ''),
-          'software', trim(coalesce(v_item->>'software', '')),
-          'mac_ics', trim(coalesce(v_item->>'mac_ics', ''))
+          'app_version', left(coalesce(v_item->>'app_version', ''), 64),
+          'storage_mb', left(coalesce(v_item->>'storage_mb', ''), 32),
+          'task_id', left(coalesce(v_item->>'current_task', ''), 128),
+          'software', left(trim(coalesce(v_item->>'software', '')), 64),
+          'mac_ics', left(trim(coalesce(v_item->>'mac_ics', '')), 64)
         ));
       END IF;
 
+      v_num_txt := regexp_replace(coalesce(v_item->>'ram_mb', ''), '[^0-9.]', '', 'g');
       INSERT INTO public.heartbeats(mac, "timestamp", ram_mb, storage_mb, current_task, app_version, ip)
       VALUES (
         v_mac,
         v_now_iso,
-        coalesce(nullif(regexp_replace(coalesce(v_item->>'ram_mb', ''), '[^0-9.]', '', 'g'), '')::NUMERIC, 0),
-        coalesce(nullif(regexp_replace(coalesce(v_item->>'storage_mb', ''), '[^0-9.]', '', 'g'), '')::NUMERIC, 0),
-        coalesce(v_item->>'current_task', ''),
-        coalesce(v_item->>'app_version', ''),
-        coalesce(v_item->>'ip', '')
+        CASE WHEN v_num_txt ~ '^\d+(\.\d+)?$' THEN v_num_txt::NUMERIC ELSE 0 END,
+        CASE WHEN regexp_replace(coalesce(v_item->>'storage_mb', ''), '[^0-9.]', '', 'g') ~ '^\d+(\.\d+)?$'
+             THEN regexp_replace(coalesce(v_item->>'storage_mb', ''), '[^0-9.]', '', 'g')::NUMERIC
+             ELSE 0 END,
+        left(coalesce(v_item->>'current_task', ''), 128),
+        left(coalesce(v_item->>'app_version', ''), 64),
+        left(coalesce(v_item->>'ip', ''), 64)
       );
       v_cnt := v_cnt + 1;
     END LOOP;
@@ -1785,7 +1810,8 @@ BEGIN
       'qa_date', coalesce(payload->>'qa_date', ''),
       '_allowAutoQaStamp', v_is_authed,
       '_forceQaDate', (v_is_authed AND trim(coalesce(payload->>'qa_date', '')) <> ''),
-      '_bumpOrder', v_is_authed
+      '_bumpOrder', v_is_authed,
+      '_allowOverwriteAnydesk', v_is_authed
     ));
 
     v_qa_ev := NULL;
@@ -3490,7 +3516,7 @@ BEGIN
       v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
       IF v_mac = '' AND v_ad = '' THEN CONTINUE; END IF;
       IF v_mac = '' THEN v_mac := 'CHUA_MAC_' || v_ad; END IF;
-      v_item := v_item - '_allowAutoQaStamp' - '_forceQaDate' - '_bumpOrder';
+      v_item := v_item - '_allowAutoQaStamp' - '_forceQaDate' - '_bumpOrder' - '_allowOverwriteAnydesk';
       IF NOT public.sgl_actor_has_perm(v_actor, 'qa.manage') THEN
         v_item := v_item - 'qa_date';
       END IF;

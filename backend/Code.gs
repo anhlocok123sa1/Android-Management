@@ -60,22 +60,34 @@ function forwardHeartbeatsBatchToSupabase(items) {
     }
     if (batchItems.length === 0) return 0;
 
+    var svcToken = "";
+    try {
+      if (typeof PropertiesService !== "undefined" && PropertiesService.getScriptProperties) {
+        svcToken = String(PropertiesService.getScriptProperties().getProperty("SGL_SUPABASE_SERVICE_TOKEN") || "").trim();
+      }
+    } catch (_) {}
+
     var BATCH_CHUNK = 60;
     var processedTotal = 0;
     var fallbackItems = [];
     for (var c = 0; c < batchItems.length; c += BATCH_CHUNK) {
       var chunk = batchItems.slice(c, c + BATCH_CHUNK);
       try {
-        var res = callSupabaseRpcFromGas({
+        var batchPayload = {
           action: "batch_heartbeat",
           items: chunk
-        });
+        };
+        if (svcToken) {
+          batchPayload.auth_token = svcToken;
+        }
+        var res = callSupabaseRpcFromGas(batchPayload);
         if (res && res.status === "ok") {
           processedTotal += (typeof res.processed === "number" ? res.processed : chunk.length);
           continue;
         }
+        var code = String((res && res.code) || "");
         var msg = String((res && res.message) || "");
-        if (msg.indexOf("chưa hỗ trợ") >= 0) {
+        if (code === "UNAUTHORIZED" || code === "FORBIDDEN" || msg.indexOf("chưa hỗ trợ") >= 0) {
           fallbackItems = fallbackItems.concat(chunk);
         } else {
           Logger.log("forwardHeartbeatsBatchToSupabase batch_heartbeat error: " + msg);
