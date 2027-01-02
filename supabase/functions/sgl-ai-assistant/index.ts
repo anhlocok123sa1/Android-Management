@@ -4,7 +4,9 @@ import {
   buildSystemInstruction,
   computeFleetOverview,
   computeQaReport,
+  createInMemoryRateLimiter,
   filterAndSortDevices,
+  formatFriendlyAiError,
   getAllowedToolDeclarations,
   getAllowedToolNames,
   getVietnamNowParts,
@@ -12,8 +14,9 @@ import {
   isAllowedOrigin,
   normalizeMac,
   parseSseChunk,
+  signInteractionId,
   summarizeOtaTasks,
-  validateInteractionId,
+  verifySignedInteractionId,
 } from "./analytics.mjs";
 
 const MAX_BODY_BYTES = 32768;
@@ -22,6 +25,11 @@ const MAX_TOOL_ROUNDS = 5;
 const TURN_TIMEOUT_MS = 45000;
 const DEFAULT_SUPABASE_URL = "https://ecxzwxjalcifpiuskdty.supabase.co";
 const GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions";
+const rawRateLimitMax = Number((Deno.env.get("AI_RATE_LIMIT_MAX") || "").trim());
+const aiRateLimiter = createInMemoryRateLimiter({
+  maxRequests: Number.isInteger(rawRateLimitMax) && rawRateLimitMax > 0 ? rawRateLimitMax : 20,
+  windowMs: 10 * 60 * 1000,
+});
 
 class AuthAbortError extends Error {
   code: string;
@@ -84,41 +92,6 @@ function jsonResponse(
       "Cache-Control": "no-store",
     },
   });
-}
-
-function formatFriendlyAiError(err: unknown): { code: string; message: string } {
-  const errCode = err instanceof GeminiStreamError ? err.code : "";
-  const raw = err instanceof Error ? err.message : String(err || "Unknown error");
-  const lower = `${errCode} ${raw}`.toLowerCase();
-  if (lower.includes("gateway_timeout") || lower.includes("deadline") || lower.includes("timed out")) {
-    return {
-      code: "TIMEOUT",
-      message: "Gemini phản hồi quá thời gian chờ (gateway_timeout). Vui lòng thử lại hoặc lọc hẹp theo 1 dự án.",
-    };
-  }
-  if (lower.includes("429") || lower.includes("rate") || lower.includes("quota") || lower.includes("resource_exhausted")) {
-    return {
-      code: "RATE_LIMITED",
-      message: "Gemini API đang quá tải hoặc hết hạn mức phút/ngày. Vui lòng thử lại sau ít phút.",
-    };
-  }
-  if (lower.includes("api_key") || lower.includes("api key") || lower.includes("401") || lower.includes("permission_denied")) {
-    return {
-      code: "AI_AUTH_ERROR",
-      message: "GEMINI_API_KEY chưa hợp lệ hoặc chưa được bật quyền trên Google AI Studio. Hãy kiểm tra lại Supabase Secret.",
-    };
-  }
-  if (lower.includes("not found") && lower.includes("model")) {
-    return {
-      code: "MODEL_NOT_FOUND",
-      message: "Model Gemini cấu hình không tồn tại hoặc không khả dụng cho tài khoản hiện tại.",
-    };
-  }
-  const suffix = errCode ? `[${errCode}] ` : "";
-  return {
-    code: errCode || "AI_ERROR",
-    message: `Lỗi xử lý trợ lý AI: ${suffix}${raw.slice(0, 260)}`,
-  };
 }
 
 async function callGeminiInteractionsStream(
@@ -329,7 +302,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const authToken = String(body.auth_token || "").trim();
   const message = String(body.message || "").trim();
   const rawPrevId = String(body.previous_interaction_id || "").trim();
-  const initialPrevId = validateInteractionId(rawPrevId);
 
   if (!authToken) {
     return jsonResponse(
@@ -415,6 +387,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
+  const userKey = String(user.id ?? user.username ?? "").trim() || "anon";
+  const rl = aiRateLimiter.check(userKey);
+  if (!rl.allowed) {
+    return jsonResponse(
+      {
+        status: "error",
+        code: "RATE_LIMITED",
+        retry_after_seconds: rl.retryAfterSeconds,
+        message: `Bạn đã gửi quá nhiều yêu cầu tới Trợ lý AI. Vui lòng thử lại sau ${rl.retryAfterSeconds} giây.`,
+      },
+      429,
+      corsHeaders,
+    );
+  }
+
   const geminiApiKey = (Deno.env.get("GEMINI_API_KEY") || "").trim();
   if (!geminiApiKey) {
     return jsonResponse(
@@ -426,6 +413,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
       503,
       corsHeaders,
     );
+  }
+
+  const hmacSecret = (Deno.env.get("SGL_AI_HMAC_SECRET") || geminiApiKey).trim();
+  const initialPrevId = rawPrevId
+    ? await verifySignedInteractionId(rawPrevId, userKey, hmacSecret)
+    : "";
+  if (rawPrevId && !initialPrevId) {
+    console.warn("[sgl-ai-assistant] Ignored invalid or mismatched previous_interaction_id for user:", userKey);
   }
 
   const model = (Deno.env.get("GEMINI_MODEL") || "gemini-3.5-flash-lite").trim() || "gemini-3.5-flash-lite";
@@ -751,8 +746,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
           return;
         }
 
+        const signedInteractionId = lastInteractionId
+          ? await signInteractionId(lastInteractionId, userKey, hmacSecret)
+          : "";
         emit("done", {
-          interaction_id: lastInteractionId,
+          interaction_id: signedInteractionId,
           tools_used: Array.from(toolsUsed),
           model,
           usage: lastUsage,
@@ -765,6 +763,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
             kill_switch: err.killSwitch || null,
           });
         } else {
+          const errCode = err instanceof GeminiStreamError ? err.code : "";
+          const raw = err instanceof Error ? err.message : String(err || "Unknown error");
+          console.error("[sgl-ai-assistant] error:", JSON.stringify({ errCode, raw }));
           const friendly = formatFriendlyAiError(err);
           emit("error", friendly);
         }

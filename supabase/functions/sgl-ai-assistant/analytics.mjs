@@ -18,7 +18,10 @@ export const TOOL_STATUS_LABELS_VI = Object.freeze({
 const ALLOWED_ORIGIN_EXACT = new Set(["https://anhlocok123sa1.github.io"]);
 const LOCALHOST_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const INTERACTION_ID_RE = /^[A-Za-z0-9._-]{4,160}$/;
+const SIGNED_HEX16_RE = /^[0-9a-f]{16}$/;
 const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
+const RATE_LIMIT_PRUNE_THRESHOLD = 500;
+const TEXT_ENCODER = new TextEncoder();
 
 export function isAllowedOrigin(origin, extraOriginsCsv = "") {
   const clean = String(origin || "").trim().replace(/\/+$/, "");
@@ -74,6 +77,134 @@ export function parseSseChunk(buffer, onEvent) {
 export function validateInteractionId(raw) {
   const clean = String(raw || "").trim();
   return INTERACTION_ID_RE.test(clean) ? clean : "";
+}
+
+export function createInMemoryRateLimiter({ maxRequests = 20, windowMs = 600000 } = {}) {
+  const limitMax = Number.isInteger(maxRequests) && maxRequests > 0 ? maxRequests : 20;
+  const limitWindowMs = Number.isFinite(windowMs) && windowMs > 0 ? windowMs : 600000;
+  const buckets = new Map();
+
+  const pruneExpired = (cutoff) => {
+    for (const [k, timestamps] of buckets) {
+      const kept = timestamps.filter((t) => t > cutoff);
+      if (kept.length === 0) {
+        buckets.delete(k);
+      } else if (kept.length !== timestamps.length) {
+        buckets.set(k, kept);
+      }
+    }
+  };
+
+  return {
+    check(key, nowMs = Date.now()) {
+      const cutoff = nowMs - limitWindowMs;
+      if (buckets.size > RATE_LIMIT_PRUNE_THRESHOLD) {
+        pruneExpired(cutoff);
+      }
+      const bucketKey = String(key || "anon");
+      const existing = buckets.get(bucketKey) || [];
+      const kept = existing.filter((t) => t > cutoff);
+      if (kept.length >= limitMax) {
+        buckets.set(bucketKey, kept);
+        const oldest = kept[0];
+        const retryAfterSeconds = Math.max(1, Math.ceil((oldest + limitWindowMs - nowMs) / 1000));
+        return { allowed: false, retryAfterSeconds, remaining: 0 };
+      }
+      kept.push(nowMs);
+      buckets.set(bucketKey, kept);
+      return {
+        allowed: true,
+        retryAfterSeconds: 0,
+        remaining: Math.max(0, limitMax - kept.length),
+      };
+    },
+  };
+}
+
+async function computeHmacHex16(data, secret) {
+  const key = await globalThis.crypto.subtle.importKey(
+    "raw",
+    TEXT_ENCODER.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await globalThis.crypto.subtle.sign("HMAC", key, TEXT_ENCODER.encode(data));
+  const bytes = new Uint8Array(sig, 0, 8);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function signInteractionId(interactionId, userId, secret) {
+  const cleanId = validateInteractionId(interactionId);
+  const cleanSecret = String(secret || "");
+  if (!cleanId || !cleanSecret) return "";
+  const sig16 = await computeHmacHex16(`${String(userId)}:${cleanId}`, cleanSecret);
+  return `${cleanId}.${sig16}`;
+}
+
+export async function verifySignedInteractionId(rawToken, userId, secret) {
+  const token = String(rawToken || "").trim();
+  const cleanSecret = String(secret || "");
+  if (!token || !cleanSecret) return "";
+  const dotIdx = token.lastIndexOf(".");
+  if (dotIdx <= 0) return "";
+  const id = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!SIGNED_HEX16_RE.test(providedSig)) return "";
+  const cleanId = validateInteractionId(id);
+  if (!cleanId || cleanId !== id) return "";
+  const expectedSig = await computeHmacHex16(`${String(userId)}:${cleanId}`, cleanSecret);
+  return constantTimeEqual(providedSig, expectedSig) ? cleanId : "";
+}
+
+export function formatFriendlyAiError(err) {
+  const errCode =
+    err && typeof err === "object" && typeof err.code === "string" ? err.code : "";
+  const raw = err instanceof Error ? err.message : String(err || "Unknown error");
+  const lower = `${errCode} ${raw}`.toLowerCase();
+  if (lower.includes("gateway_timeout") || lower.includes("deadline") || lower.includes("timed out")) {
+    return {
+      code: "TIMEOUT",
+      message: "Gemini phản hồi quá thời gian chờ (gateway_timeout). Vui lòng thử lại hoặc lọc hẹp theo 1 dự án.",
+    };
+  }
+  if (lower.includes("429") || lower.includes("rate") || lower.includes("quota") || lower.includes("resource_exhausted")) {
+    return {
+      code: "RATE_LIMITED",
+      message: "Gemini API đang quá tải hoặc hết hạn mức phút/ngày. Vui lòng thử lại sau ít phút.",
+    };
+  }
+  if (lower.includes("api_key") || lower.includes("api key") || lower.includes("401") || lower.includes("permission_denied")) {
+    return {
+      code: "AI_AUTH_ERROR",
+      message: "GEMINI_API_KEY chưa hợp lệ hoặc chưa được bật quyền trên Google AI Studio. Hãy kiểm tra lại Supabase Secret.",
+    };
+  }
+  if (lower.includes("not found") && lower.includes("model")) {
+    return {
+      code: "MODEL_NOT_FOUND",
+      message: "Model Gemini cấu hình không tồn tại hoặc không khả dụng cho tài khoản hiện tại.",
+    };
+  }
+  return {
+    code: errCode || "AI_ERROR",
+    message: "Trợ lý AI gặp lỗi khi xử lý yêu cầu. Vui lòng thử lại sau.",
+  };
 }
 
 export function getVietnamNowParts(nowMs = Date.now()) {

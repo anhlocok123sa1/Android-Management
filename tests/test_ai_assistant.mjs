@@ -6,15 +6,19 @@ import {
   buildSystemInstruction,
   computeFleetOverview,
   computeQaReport,
+  createInMemoryRateLimiter,
   filterAndSortDevices,
+  formatFriendlyAiError,
   getAllowedToolDeclarations,
   hasAnyAiPermission,
   isAllowedOrigin,
   isErrorProjectName,
   parseSseChunk,
   parseStorageMb,
+  signInteractionId,
   summarizeOtaTasks,
   validateInteractionId,
+  verifySignedInteractionId,
 } from "../supabase/functions/sgl-ai-assistant/analytics.mjs";
 
 const require = createRequire(import.meta.url);
@@ -264,8 +268,64 @@ function testFrontendHelpersAndXssDefense() {
   console.log("✅ Frontend SSE parser, Markdown XSS defense & quick prompts passed");
 }
 
+async function testRateLimiterAndSignedIdsAndErrorSanitization() {
+  const rl = createInMemoryRateLimiter({ maxRequests: 3, windowMs: 10_000 });
+  const t0 = 1_700_000_000_000;
+  assert.deepEqual(rl.check("user-1", t0), { allowed: true, retryAfterSeconds: 0, remaining: 2 });
+  assert.deepEqual(rl.check("user-1", t0 + 1000), { allowed: true, retryAfterSeconds: 0, remaining: 1 });
+  assert.deepEqual(rl.check("user-1", t0 + 2000), { allowed: true, retryAfterSeconds: 0, remaining: 0 });
+  const blocked = rl.check("user-1", t0 + 3000);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSeconds > 0);
+  assert.equal(blocked.remaining, 0);
+  assert.equal(rl.check("user-2", t0 + 3000).allowed, true);
+  assert.equal(rl.check("user-1", t0 + 10_000).allowed, true);
+
+  // Exercise automatic pruning when bucket map exceeds 500 keys
+  for (let i = 0; i < 510; i++) {
+    assert.equal(rl.check(`bulk-${i}`, t0).allowed, true);
+  }
+  assert.equal(rl.check("bulk-0", t0 + 10_001).allowed, true);
+
+  const secret = "hmac-test-secret-key";
+  const rawId = "v1_abc123-XYZ.99";
+  const signed = await signInteractionId(rawId, "user-42", secret);
+  assert.match(signed, /^v1_abc123-XYZ\.99\.[0-9a-f]{16}$/);
+  assert.equal(await verifySignedInteractionId(signed, "user-42", secret), rawId);
+  assert.equal(await verifySignedInteractionId(signed, "user-99", secret), "");
+  assert.equal(await verifySignedInteractionId(signed, "user-42", "wrong-secret"), "");
+  const flippedChar = signed.endsWith("0") ? "1" : "0";
+  const tamperedSig = signed.slice(0, -1) + flippedChar;
+  assert.equal(await verifySignedInteractionId(tamperedSig, "user-42", secret), "");
+  assert.equal(await verifySignedInteractionId(`tampered_${signed}`, "user-42", secret), "");
+  assert.equal(await verifySignedInteractionId(rawId, "user-42", secret), "");
+  assert.equal(await verifySignedInteractionId(signed.toUpperCase(), "user-42", secret), "");
+  assert.equal(await signInteractionId("bad id", "user-42", secret), "");
+  assert.equal(await signInteractionId(rawId, "user-42", ""), "");
+
+  const secretErr = new Error("INTERNAL_KEY=super-secret-value\n    at secretFn (/srv/edge/index.ts:42:7)");
+  const sanitized = formatFriendlyAiError(secretErr);
+  assert.equal(sanitized.code, "AI_ERROR");
+  assert.equal(sanitized.message, "Trợ lý AI gặp lỗi khi xử lý yêu cầu. Vui lòng thử lại sau.");
+  assert.ok(!sanitized.message.includes("super-secret-value"));
+  assert.ok(!sanitized.message.includes("/srv/edge/index.ts"));
+
+  const codedErr = Object.assign(new Error("Upstream exploded: token=xyz"), { code: "INTERNAL" });
+  const sanitizedCoded = formatFriendlyAiError(codedErr);
+  assert.equal(sanitizedCoded.code, "INTERNAL");
+  assert.equal(sanitizedCoded.message, "Trợ lý AI gặp lỗi khi xử lý yêu cầu. Vui lòng thử lại sau.");
+  assert.ok(!sanitizedCoded.message.includes("token=xyz"));
+
+  assert.equal(formatFriendlyAiError(new Error("gateway_timeout")).code, "TIMEOUT");
+  assert.equal(formatFriendlyAiError(new Error("HTTP 429 quota")).code, "RATE_LIMITED");
+  assert.equal(formatFriendlyAiError(new Error("invalid api_key")).code, "AI_AUTH_ERROR");
+  assert.equal(formatFriendlyAiError(new Error("model not found")).code, "MODEL_NOT_FOUND");
+  console.log("✅ Rate limiter, HMAC interaction IDs & error sanitization passed");
+}
+
 function testStaticContractsAndSecurityInvariants() {
   const edgeCode = fs.readFileSync(path.join(ROOT, "supabase", "functions", "sgl-ai-assistant", "index.ts"), "utf8");
+  const analyticsCode = fs.readFileSync(path.join(ROOT, "supabase", "functions", "sgl-ai-assistant", "analytics.mjs"), "utf8");
   const html = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
   const appJs = fs.readFileSync(path.join(ROOT, "web", "app.js"), "utf8");
 
@@ -283,6 +343,16 @@ function testStaticContractsAndSecurityInvariants() {
   assert.match(edgeCode, /FORBIDDEN/);
   assert.match(edgeCode, /AI_NOT_CONFIGURED/);
   assert.match(edgeCode, /GEMINI_API_KEY/);
+  assert.match(edgeCode, /aiRateLimiter/);
+  assert.match(edgeCode, /AI_RATE_LIMIT_MAX/);
+  assert.match(edgeCode, /RATE_LIMITED/);
+  assert.match(edgeCode, /verifySignedInteractionId/);
+  assert.match(edgeCode, /signInteractionId/);
+  assert.match(edgeCode, /SGL_AI_HMAC_SECRET/);
+  assert.match(edgeCode, /429,/);
+  assert.match(edgeCode, /console\.error\("\[sgl-ai-assistant\] error:"/);
+  assert.ok(!edgeCode.includes("raw.slice("), "Must not interpolate raw upstream error slice into user message");
+  assert.ok(!analyticsCode.includes("raw.slice("), "Must not interpolate raw upstream error slice into user message");
   assert.match(edgeCode, /evType === "error"/);
   assert.match(edgeCode, /EMPTY_RESPONSE/);
   assert.match(edgeCode, /getThinkingLevelForModel/);
@@ -309,5 +379,6 @@ testRbacToolGating();
 testFleetOverviewAndFiltering();
 testQaReportAndOtaSummary();
 testFrontendHelpersAndXssDefense();
+await testRateLimiterAndSignedIdsAndErrorSanitization();
 testStaticContractsAndSecurityInvariants();
 console.log("🎉 ALL AI ASSISTANT TESTS PASSED");
