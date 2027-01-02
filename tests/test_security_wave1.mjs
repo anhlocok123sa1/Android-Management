@@ -8,6 +8,7 @@ import { runWebAppInContext } from "./helpers/load_web_app.mjs";
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
 const SQL_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
 const MIG_PATH = path.join(ROOT, "supabase", "migrations", "20270102070100_print_ticket_and_printer_url_guard.sql");
+const MIG_13_PATH = path.join(ROOT, "supabase", "migrations", "20270102070200_harden_legacy_auth_and_rate_limit.sql");
 const CODE_GS_PATH = path.join(ROOT, "backend", "Code.gs");
 
 function testSqlInvariants(label, sqlPath) {
@@ -694,11 +695,135 @@ function testGasHandleBoxExternalSyncHardening() {
   console.log("✅ GAS handleBoxExternalSync hardening tests passed");
 }
 
+function testLegacyAuthHardeningSql(label, sqlPath) {
+  const sql = fs.readFileSync(sqlPath, "utf8");
+  const isAdminMatch = sql.match(/CREATE OR REPLACE FUNCTION public\.sgl_is_admin\(payload JSONB\)([\s\S]*?)\$\$;/);
+  assert.ok(isAdminMatch, `${label}: sgl_is_admin function not found`);
+  const body = isAdminMatch[1];
+
+  assert.match(body, /SECURITY DEFINER SET search_path = public, extensions/, `${label}: sgl_is_admin must be SECURITY DEFINER with search_path`);
+  assert.match(body, /IF current_user = 'service_role' THEN\s+RETURN TRUE;\s+END IF;/, `${label}: sgl_is_admin must allow service_role`);
+  assert.match(body, /LEGACY_AUTH_DISABLED/, `${label}: sgl_is_admin must check LEGACY_AUTH_DISABLED`);
+  assert.match(
+    body,
+    /IF public\.sgl_check_login_rate_limit\('legacy_admin'\) > 0 THEN\s+RETURN FALSE;\s+END IF;/,
+    `${label}: sgl_is_admin must check legacy_admin rate limit`
+  );
+  assert.match(
+    body,
+    /IF v_v2_hash <> '' THEN\s+RETURN \(v_tok_hash <> '' AND v_tok_hash = v_v2_hash\);\s+END IF;/,
+    `${label}: sgl_is_admin must preserve exact v_v2_hash clause`
+  );
+  const failureCalls = body.match(/PERFORM public\.sgl_record_login_failure\('legacy_admin', FALSE\);/g) || [];
+  assert.equal(failureCalls.length, 2, `${label}: sgl_is_admin must record failure for both v_v2_hash and c_expected mismatches`);
+  const clearCalls = body.match(/DELETE FROM public\.login_rate_limits WHERE rate_key = 'legacy_admin';/g) || [];
+  assert.equal(clearCalls.length, 2, `${label}: sgl_is_admin must clear legacy_admin rate limit on both v_v2_hash and c_expected success`);
+  assert.match(
+    sql,
+    /REVOKE ALL ON FUNCTION public\.sgl_is_admin\(JSONB\) FROM PUBLIC, anon, authenticated;/,
+    `${label}: missing REVOKE ALL on sgl_is_admin`
+  );
+
+  // Safe conditional cutover DO block
+  const cutoverMatch = sql.match(/DO \$\$\s*BEGIN([\s\S]*?)END;\s*\$\$;/);
+  assert.ok(cutoverMatch, `${label}: missing idempotent LEGACY_AUTH_DISABLED cutover DO block`);
+  const cutover = cutoverMatch[1];
+  assert.match(cutover, /NOT EXISTS\s*\(\s*SELECT 1 FROM public\.app_settings WHERE key = 'LEGACY_AUTH_DISABLED'\s*\)/, `${label}: cutover must not override existing LEGACY_AUTH_DISABLED`);
+  assert.match(cutover, /EXISTS\s*\(\s*SELECT 1 FROM public\.app_users WHERE username = 'admin' AND coalesce\(password_hash, ''\) LIKE '\$2%'\s*\)/, `${label}: cutover must require admin bcrypt password`);
+  assert.match(cutover, /EXISTS\s*\(\s*SELECT 1 FROM public\.api_tokens WHERE revoked_at IS NULL AND \(expires_at IS NULL OR expires_at > now\(\)\)\s*\)/, `${label}: cutover must require at least 1 active api_tokens row`);
+  assert.match(cutover, /VALUES \('LEGACY_AUTH_DISABLED', 'true', now\(\)\)/, `${label}: cutover must insert LEGACY_AUTH_DISABLED='true'`);
+  assert.match(cutover, /DELETE FROM public\.app_settings WHERE key = 'ADMIN_V2_SERVER_HASH';/, `${label}: cutover must remove ADMIN_V2_SERVER_HASH`);
+
+  assert.ok(!sql.includes("'operator'"), `${label}: must not contain removed 'operator' role`);
+}
+
+function testRenderApiTokensPanelWarningBadge() {
+  const elements = new Map();
+  const attrs = new Map();
+  const makeEl = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id,
+        value: "",
+        textContent: "",
+        innerHTML: "",
+        className: "",
+        hidden: false,
+        disabled: false,
+        checked: false,
+        style: {},
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        setAttribute: (k, v) => attrs.set(`${id}:${k}`, String(v)),
+        removeAttribute() {},
+      });
+    }
+    return elements.get(id);
+  };
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    AbortController,
+    URL,
+    URLSearchParams,
+    Date,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { userAgent: "node-test" },
+    document: {
+      hidden: false,
+      body: makeEl("body"),
+      documentElement: { style: {}, dataset: {} },
+      getElementById: (id) => makeEl(id),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    window: {
+      location: { hostname: "anhlocok123sa1.github.io", origin: "https://anhlocok123sa1.github.io", search: "", href: "" },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      addEventListener() {},
+    },
+    fetch: async () => ({ ok: true, status: 200, text: async () => "{}" }),
+  };
+
+  vm.createContext(sandbox);
+  runWebAppInContext(ROOT, sandbox);
+  const state = vm.runInContext("state", sandbox);
+
+  state.apiTokens = [];
+  state.securityStatus = { legacy_auth_disabled: false, admin_has_bcrypt: true, active_cron_tokens: 0, active_print_tokens: 0 };
+  sandbox.renderApiTokensPanel();
+  const badge = makeEl("lblLegacyAuthStatus");
+  assert.equal(badge.className, "badge badge-offline");
+  assert.equal(badge.textContent, "Cảnh báo: Legacy Auth đang mở — hãy tắt ngay sau khi cấp Service Token");
+  assert.equal(attrs.get("lblLegacyAuthStatus:aria-live"), "polite");
+
+  state.securityStatus = { legacy_auth_disabled: true, admin_has_bcrypt: true, active_cron_tokens: 1, active_print_tokens: 1 };
+  sandbox.renderApiTokensPanel();
+  assert.equal(badge.className, "badge badge-online");
+  assert.equal(badge.textContent, "Đã tắt Legacy Auth");
+
+  console.log("✅ Web renderApiTokensPanel warning badge tests passed");
+}
+
 testSqlInvariants("backend/supabase_schema.sql", SQL_PATH);
 testSqlInvariants("migration 20270102070100", MIG_PATH);
 testSqlRegexEquivalence();
 console.log("✅ SQL & migration print_ticket/URL-guard invariants passed");
+testLegacyAuthHardeningSql("backend/supabase_schema.sql", SQL_PATH);
+testLegacyAuthHardeningSql("migration 20270102070200", MIG_13_PATH);
+console.log("✅ SQL & migration legacy auth hardening invariants passed");
 testGasHandleSaveTemplateUrlGuard();
 testGasExternalSheetFormulaSanitization();
 testGasHandleBoxExternalSyncHardening();
 await testWebPrintUrlGuardAndTickets();
+testRenderApiTokensPanelWarningBadge();

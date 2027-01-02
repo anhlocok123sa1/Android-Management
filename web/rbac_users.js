@@ -571,12 +571,15 @@ function renderApiTokensPanel() {
   const toggleBtn = document.getElementById("btnToggleLegacyAuth");
 
   if (statusBadge) {
+    if (typeof statusBadge.setAttribute === "function") {
+      statusBadge.setAttribute("aria-live", "polite");
+    }
     if (sec.legacy_auth_disabled) {
       statusBadge.className = "badge badge-online";
       statusBadge.textContent = "Đã tắt Legacy Auth";
     } else {
-      statusBadge.className = "badge badge-slow";
-      statusBadge.textContent = "Đang bật (Giai đoạn chuyển tiếp)";
+      statusBadge.className = "badge badge-offline";
+      statusBadge.textContent = "Cảnh báo: Legacy Auth đang mở — hãy tắt ngay sau khi cấp Service Token";
     }
   }
   if (bcryptEl) bcryptEl.textContent = sec.admin_has_bcrypt ? "Sẵn sàng" : "Chưa chuyển đổi";
