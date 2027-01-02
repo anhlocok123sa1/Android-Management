@@ -58,6 +58,31 @@ function testReleaseAndGhPagesWorkflows() {
   assert.ok(buildYml.includes("gh release create"));
   assert.ok(buildYml.includes("GH_REPO: ${{ github.repository }}"), "release-desktop must pass GH_REPO so gh does not require local .git");
   assert.ok(buildYml.includes('--repo "$GH_REPO"'), "gh release commands must pass --repo");
+  assert.ok(!/\bnpm install\b/.test(buildYml), "build-desktop.yml must use npm ci instead of npm install");
+  assert.equal((buildYml.match(/\bnpm ci\b/g) || []).length, 2, "build-desktop.yml must run npm ci in both test and build jobs");
+  assert.ok(buildYml.includes("SHA256SUMS.txt"), "build-desktop.yml must generate SHA256SUMS.txt");
+  assert.ok(buildYml.includes("sha256sum * > SHA256SUMS.txt"), "build-desktop.yml must hash release assets into SHA256SUMS.txt");
+  assert.ok(
+    buildYml.indexOf("SHA256SUMS.txt") < buildYml.indexOf("gh release create"),
+    "SHA256SUMS.txt must be generated before creating/uploading the GitHub Release"
+  );
+
+  const cronYml = fs.readFileSync(path.join(ROOT, ".github", "workflows", "sgl-cron-sync.yml"), "utf8");
+  assert.ok(cronYml.includes("EVENT_NAME: ${{ github.event_name }}"), "sgl-cron-sync.yml must pass EVENT_NAME via env");
+  assert.ok(cronYml.includes("INPUT_MODE: ${{ github.event.inputs.mode }}"), "sgl-cron-sync.yml must pass INPUT_MODE via env");
+  assert.ok(cronYml.includes("EVENT_SCHEDULE: ${{ github.event.schedule }}"), "sgl-cron-sync.yml must pass EVENT_SCHEDULE via env");
+  const cronRunIdx = cronYml.indexOf("run: |");
+  assert.ok(cronRunIdx > -1, "sgl-cron-sync.yml must have a run block");
+  const cronRunBlock = cronYml.slice(cronRunIdx);
+  assert.ok(!cronRunBlock.includes("${{ github.event.inputs"), "sgl-cron-sync.yml must not interpolate github.event.inputs directly inside run:");
+  assert.ok(!cronRunBlock.includes("${{ github.event_name"), "sgl-cron-sync.yml must not interpolate github.event_name directly inside run:");
+  assert.ok(!cronRunBlock.includes("${{ github.event.schedule"), "sgl-cron-sync.yml must not interpolate github.event.schedule directly inside run:");
+
+  const ciYml = fs.readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
+  assert.match(ciYml, /^\s{2}postgres-sql-integration:/m, "ci.yml must include postgres-sql-integration job");
+  assert.ok(ciYml.includes("image: postgres:16"), "ci.yml postgres-sql-integration must use postgres:16");
+  assert.ok(ciYml.includes("tests/test_postgres_live.sql"), "ci.yml must run tests/test_postgres_live.sql");
+  assert.ok(fs.existsSync(path.join(ROOT, "tests", "test_postgres_live.sql")), "Missing tests/test_postgres_live.sql");
 
   const ghPagesYml = fs.readFileSync(path.join(ROOT, ".github", "workflows", "sync-gh-pages.yml"), "utf8");
   assert.ok(ghPagesYml.includes("DEPLOY_SHA"));

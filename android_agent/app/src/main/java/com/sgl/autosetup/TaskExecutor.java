@@ -186,6 +186,10 @@ public class TaskExecutor {
                             stepOutput = executeRegisterIcsDevice(context, params);
                             stepOk = !stepOutput.startsWith("ERROR");
                             break;
+                        case "grant_anydesk_perms":
+                            stepOutput = executeGrantAnydeskPerms();
+                            stepOk = !stepOutput.startsWith("ERROR");
+                            break;
                         case "fetch_config":
                             stepOutput = "Fetched config for " + params.optString("sheet", "Config_Radio20") + " (best-effort)";
                             stepOk = true;
@@ -726,10 +730,19 @@ public class TaskExecutor {
     // -------------------------------------------------------------------------
     // Action: install_apk
     // -------------------------------------------------------------------------
-    private String executeInstallApk(Context context, JSONObject params) throws Exception {
+    String executeInstallApk(Context context, JSONObject params) throws Exception {
         String file = sanitizeApkFileName(params.getString("file"));
         if (file.isEmpty()) {
             return "ERROR: Invalid or unsafe APK filename";
+        }
+        String rawSha256 = params.optString("sha256", "").trim();
+        String rawSignerSha256 = params.optString("signer_sha256", "").trim();
+        boolean hasSha = !rawSha256.isEmpty();
+        boolean hasSigner = !rawSignerSha256.isEmpty();
+        if ((!hasSha && !hasSigner)
+                || (hasSha && normalizeFileSha256(rawSha256).isEmpty())
+                || (hasSigner && normalizeSignerSha256(rawSignerSha256).isEmpty())) {
+            return "ERROR: Missing or invalid sha256/signer_sha256 integrity checksum";
         }
         File srcFile = new File(Constants.LOCAL_TASK_DIR, file);
         if (!srcFile.exists()) {
@@ -744,8 +757,8 @@ public class TaskExecutor {
         String verifyErr = verifyApkIntegrity(
                 context,
                 srcFile,
-                params.optString("sha256", ""),
-                params.optString("signer_sha256", ""),
+                rawSha256,
+                rawSignerSha256,
                 params.optString("expected_package", ""),
                 DEFAULT_SIGNER_INSPECTOR
         );
@@ -838,6 +851,22 @@ public class TaskExecutor {
             return "ERROR: Could not extract ICS MAC from UI";
         }
         return "mac_ics=" + icsCode;
+    }
+
+    // -------------------------------------------------------------------------
+    // Action: grant_anydesk_perms
+    // -------------------------------------------------------------------------
+    private static final String GRANT_ANYDESK_PERMS_CMD =
+            "appops set com.anydesk.anydeskandroid PROJECT_MEDIA allow ; "
+                    + "appops set com.anydesk.anydeskandroid SYSTEM_ALERT_WINDOW allow ; "
+                    + "settings put secure enabled_accessibility_services com.anydesk.adcontrol.aosp/com.anydesk.adcontrol.AccService:com.anydesk.adcontrol.ad1/com.anydesk.adcontrol.AccService ; "
+                    + "settings put secure accessibility_enabled 1 ; "
+                    + "dumpsys deviceidle whitelist +com.anydesk.anydeskandroid >/dev/null 2>&1 ; "
+                    + "cmd appops set com.anydesk.anydeskandroid RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; "
+                    + "cmd appops set com.anydesk.anydeskandroid RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; true";
+
+    String executeGrantAnydeskPerms() {
+        return runRootCommand(GRANT_ANYDESK_PERMS_CMD);
     }
 
     // -------------------------------------------------------------------------

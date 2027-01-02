@@ -30,7 +30,7 @@ jobs:
       - name: Install desktop dependencies & prepare icons
         working-directory: desktop
         run: |
-          npm install
+          npm ci
           npm run prepare-assets
 
       - name: Run desktop unit tests
@@ -75,7 +75,7 @@ jobs:
 
       - name: Install desktop dependencies
         working-directory: desktop
-        run: npm install
+        run: npm ci
 
       - name: Build desktop installers (${{ matrix.script }})
         working-directory: desktop
@@ -103,6 +103,13 @@ jobs:
 
       - name: List release assets
         run: ls -lh release-assets/
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:

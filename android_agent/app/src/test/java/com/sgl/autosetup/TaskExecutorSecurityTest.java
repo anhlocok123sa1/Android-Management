@@ -186,4 +186,73 @@ public class TaskExecutorSecurityTest {
         String httpRes = exec.executeDownloadApk(null, params);
         assertEquals("ERROR: Rejected download URL (HTTPS and allowlisted host required)", httpRes);
     }
+
+    @Test
+    public void executeInstallApk_requiresChecksumBeforeInstalling() throws Exception {
+        TaskExecutor exec = new TaskExecutor();
+        org.json.JSONObject params = new org.json.JSONObject()
+                .put("file", "test.apk");
+        assertEquals(
+                "ERROR: Missing or invalid sha256/signer_sha256 integrity checksum",
+                exec.executeInstallApk(null, params)
+        );
+
+        params.put("sha256", "bad-sha");
+        assertEquals(
+                "ERROR: Missing or invalid sha256/signer_sha256 integrity checksum",
+                exec.executeInstallApk(null, params)
+        );
+
+        params.remove("sha256");
+        params.put("signer_sha256", "short");
+        assertEquals(
+                "ERROR: Missing or invalid sha256/signer_sha256 integrity checksum",
+                exec.executeInstallApk(null, params)
+        );
+
+        // Valid sha256 proceeds past checksum gate to file lookup
+        params.remove("signer_sha256");
+        params.put("sha256", "a".repeat(64));
+        String res = exec.executeInstallApk(null, params);
+        assertTrue("Expected file-not-found after passing checksum gate, got: " + res, res.contains("APK file not found"));
+    }
+
+    @Test
+    public void selectTrustedHttpTimeMillis_boundsAndCrossChecksSamples() {
+        long base = 1780000000000L; // mid-2026
+        assertEquals(0L, DeviceInfo.selectTrustedHttpTimeMillis(null));
+        assertEquals(0L, DeviceInfo.selectTrustedHttpTimeMillis(Collections.emptyList()));
+
+        // Reject out-of-range past/future samples
+        assertEquals(0L, DeviceInfo.selectTrustedHttpTimeMillis(java.util.Arrays.asList(
+                1767225600000L, // exact MIN bound (exclusive)
+                2082758400000L  // exact MAX bound (exclusive)
+        )));
+
+        // Accept single valid reachable sample (ignoring out-of-range sample)
+        assertEquals(base, DeviceInfo.selectTrustedHttpTimeMillis(java.util.Arrays.asList(
+                1700000000000L,
+                base,
+                2100000000000L
+        )));
+
+        // Reject conflicting pair differing by > 120s
+        assertEquals(0L, DeviceInfo.selectTrustedHttpTimeMillis(java.util.Arrays.asList(
+                base,
+                base + 120_001L
+        )));
+
+        // Accept pair agreeing within <= 120s
+        assertEquals(base, DeviceInfo.selectTrustedHttpTimeMillis(java.util.Arrays.asList(
+                base,
+                base + 120_000L
+        )));
+
+        // Ignore single spoofed outlier when two other endpoints agree
+        assertEquals(base + 500_000L, DeviceInfo.selectTrustedHttpTimeMillis(java.util.Arrays.asList(
+                base,
+                base + 500_000L,
+                base + 505_000L
+        )));
+    }
 }

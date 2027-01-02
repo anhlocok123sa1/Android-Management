@@ -41,11 +41,14 @@ jobs:
         env:
           SGL_AUTH_TOKEN: ${{ secrets.SGL_AUTH_TOKEN }}
           SGL_LEGACY_TOKEN: ${{ secrets.SGL_LEGACY_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: |
           MODE="qa-sync"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            MODE="${{ github.event.inputs.mode }}"
-          elif [ "${{ github.event.schedule }}" = "0 19 * * *" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            MODE="$INPUT_MODE"
+          elif [ "$EVENT_SCHEDULE" = "0 19 * * *" ]; then
             MODE="full-sync"
           fi
           python scripts/cron_sync.py --mode "$MODE"

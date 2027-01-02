@@ -581,6 +581,8 @@ public class DeviceInfo {
     }
 
     private static final long MIN_VALID_EPOCH_MS = 1767225600000L; // 2026-01-01T00:00:00Z
+    private static final long MAX_VALID_EPOCH_MS = 2082758400000L; // 2036-01-01T00:00:00Z
+    private static final long MAX_CLOCK_SKEW_MS = 120_000L;
     private static final String[] HTTP_TIME_URLS = {
             "http://clients3.google.com/generate_204",
             "http://connectivitycheck.gstatic.com/generate_204",
@@ -591,10 +593,38 @@ public class DeviceInfo {
         return System.currentTimeMillis() < MIN_VALID_EPOCH_MS;
     }
 
+    static long selectTrustedHttpTimeMillis(List<Long> samples) {
+        if (samples == null || samples.isEmpty()) {
+            return 0L;
+        }
+        List<Long> valid = new ArrayList<>();
+        for (Long sample : samples) {
+            if (sample != null && sample > MIN_VALID_EPOCH_MS && sample < MAX_VALID_EPOCH_MS) {
+                valid.add(sample);
+            }
+        }
+        if (valid.isEmpty()) {
+            return 0L;
+        }
+        if (valid.size() == 1) {
+            return valid.get(0);
+        }
+        for (int i = 0; i < valid.size(); i++) {
+            long a = valid.get(i);
+            for (int j = i + 1; j < valid.size(); j++) {
+                if (Math.abs(a - valid.get(j)) <= MAX_CLOCK_SKEW_MS) {
+                    return a;
+                }
+            }
+        }
+        return 0L;
+    }
+
     /**
      * Lấy thời gian chuẩn qua HTTP thuần (không dùng SSL nên chạy được ngay cả khi Box bị tụt đồng hồ về 1970/2015).
      */
     public static long fetchHttpServerTimeMillis() {
+        List<Long> samples = new ArrayList<>();
         for (String urlStr : HTTP_TIME_URLS) {
             HttpURLConnection conn = null;
             try {
@@ -614,8 +644,8 @@ public class DeviceInfo {
                     conn.connect();
                     serverTimeMillis = conn.getDate();
                 }
-                if (serverTimeMillis > MIN_VALID_EPOCH_MS) {
-                    return serverTimeMillis;
+                if (serverTimeMillis > MIN_VALID_EPOCH_MS && serverTimeMillis < MAX_VALID_EPOCH_MS) {
+                    samples.add(serverTimeMillis);
                 }
             } catch (Exception ignored) {
             } finally {
@@ -624,7 +654,7 @@ public class DeviceInfo {
                 }
             }
         }
-        return 0L;
+        return selectTrustedHttpTimeMillis(samples);
     }
 
     /**
