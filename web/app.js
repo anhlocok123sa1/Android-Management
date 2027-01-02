@@ -4474,8 +4474,8 @@ async function confirmAddDevice() {
         ? formatExternalSheetSkipWarning(res.external_sync.reason)
         : "";
       const extWarn = res.external_sync && res.external_sync.error
-        ? `<div style="margin-top:4px; color:var(--accent-amber);">⚠️ Lưu thành công, nhưng chưa đẩy được sang Sheet ngoài: ${escapeHtml(res.external_sync.error)}</div>`
-        : (extReasonWarn ? `<div style="margin-top:4px; color:var(--accent-amber);">${escapeHtml(extReasonWarn)}</div>` : "");
+        ? `<div style="margin-top:4px; color:var(--accent-amber-text);">⚠️ Lưu thành công, nhưng chưa đẩy được sang Sheet ngoài: ${escapeHtml(res.external_sync.error)}</div>`
+        : (extReasonWarn ? `<div style="margin-top:4px; color:var(--accent-amber-text);">${escapeHtml(extReasonWarn)}</div>` : "");
       const qaRoundBadge = res.qa_event && res.qa_event.action === "created" && res.qa_event.qa_round >= 2
         ? ` <span class="badge badge-proj" style="margin-left:4px;">🔁 Đã cộng +1 lượt QA lại (Lần ${res.qa_event.qa_round})</span>`
         : "";
@@ -7443,7 +7443,7 @@ async function lookupSingleIotInModal() {
   if (!isCmsIotCheckEnabled()) {
     const outEl = document.getElementById("lblAddCmsLookupResult");
     if (outEl) {
-      outEl.innerHTML = `<span style="color:var(--accent-amber);">${escapeHtml(CMSIOT_DISABLED_MESSAGE)}</span>`;
+      outEl.innerHTML = `<span style="color:var(--accent-amber-text);">${escapeHtml(CMSIOT_DISABLED_MESSAGE)}</span>`;
     }
     showToast(CMSIOT_DISABLED_MESSAGE, true);
     return;
@@ -7454,11 +7454,11 @@ async function lookupSingleIotInModal() {
     showToast("⚠️ Vui lòng nhập Mã IoT trước khi tra CMS!", true);
     return;
   }
-  if (outEl) outEl.innerHTML = `<span style="color:var(--accent-amber);">⏳ Đang tra Mã IoT ${escapeHtml(iotVal)} trên cmsiot.saigoniot.vn...</span>`;
+  if (outEl) outEl.innerHTML = `<span style="color:var(--accent-amber-text);">⏳ Đang tra Mã IoT ${escapeHtml(iotVal)} trên cmsiot.saigoniot.vn...</span>`;
 
   const items = await fetchCmsIotStatusesOnDemand([iotVal], true);
   if (!items) {
-    if (outEl) outEl.innerHTML = `<span style="color:var(--accent-red);">❌ Không tra cứu được (kiểm tra cấu hình tài khoản CMS).</span>`;
+    if (outEl) outEl.innerHTML = `<span style="color:var(--accent-red-text);">❌ Không tra cứu được (kiểm tra cấu hình tài khoản CMS).</span>`;
     return;
   }
   const item = items[iotVal];

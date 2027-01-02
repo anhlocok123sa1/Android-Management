@@ -40,14 +40,14 @@
   --placeholder-color-light: #94a3b8;
   --placeholder-color-dark: #7b8da6;
 
-  --accent-green-light: #059669;
+  --accent-green-light: #047857;
   --accent-green-dark: #10b981;
   --accent-green-text-light: #047857;
   --accent-green-text-dark: #34d399;
   --accent-green-dim-light: rgba(5, 150, 105, 0.11);
   --accent-green-dim-dark: rgba(16, 185, 129, 0.14);
 
-  --accent-cyan-light: #0284c7;
+  --accent-cyan-light: #0369a1;
   --accent-cyan-dark: #06b6d4;
   --accent-cyan-text-light: #0369a1;
   --accent-cyan-text-dark: #22d3ee;
@@ -77,6 +77,8 @@
 
   --cta-text-light: #ffffff;
   --cta-text-dark: #041610;
+  --cta-text-cyan-light: #ffffff;
+  --cta-text-cyan-dark: #04161a;
 
   --table-head-bg-light: #f8fafc;
   --table-head-bg-dark: #0e1520;
@@ -136,6 +138,7 @@
   --accent-purple-text: var(--accent-purple-text-light);
   --accent-purple-dim: var(--accent-purple-dim-light);
   --cta-text: var(--cta-text-light);
+  --cta-text-cyan: var(--cta-text-cyan-light);
 
   --table-head-bg: var(--table-head-bg-light);
   --table-row-hover: var(--table-row-hover-light);
@@ -195,6 +198,7 @@
     --accent-purple-text: var(--accent-purple-text-dark);
     --accent-purple-dim: var(--accent-purple-dim-dark);
     --cta-text: var(--cta-text-dark);
+    --cta-text-cyan: var(--cta-text-cyan-dark);
     --table-head-bg: var(--table-head-bg-dark);
     --table-row-hover: var(--table-row-hover-dark);
     --table-row-selected: var(--table-row-selected-dark);
@@ -260,6 +264,7 @@
     --accent-purple-text: var(--accent-purple-text-dark);
     --accent-purple-dim: var(--accent-purple-dim-dark);
     --cta-text: var(--cta-text-dark);
+    --cta-text-cyan: var(--cta-text-cyan-dark);
     --table-head-bg: var(--table-head-bg-dark);
     --table-row-hover: var(--table-row-hover-dark);
     --table-row-selected: var(--table-row-selected-dark);
@@ -304,6 +309,7 @@
     --accent-purple-text: var(--accent-purple-text-light);
     --accent-purple-dim: var(--accent-purple-dim-light);
     --cta-text: var(--cta-text-light);
+    --cta-text-cyan: var(--cta-text-cyan-light);
     --table-head-bg: var(--table-head-bg-light);
     --table-row-hover: var(--table-row-hover-light);
     --table-row-selected: var(--table-row-selected-light);
@@ -351,6 +357,7 @@
     --accent-purple-text: light-dark(var(--accent-purple-text-light), var(--accent-purple-text-dark));
     --accent-purple-dim: light-dark(var(--accent-purple-dim-light), var(--accent-purple-dim-dark));
     --cta-text: light-dark(var(--cta-text-light), var(--cta-text-dark));
+    --cta-text-cyan: light-dark(var(--cta-text-cyan-light), var(--cta-text-cyan-dark));
     --table-head-bg: light-dark(var(--table-head-bg-light), var(--table-head-bg-dark));
     --table-row-hover: light-dark(var(--table-row-hover-light), var(--table-row-hover-dark));
     --table-row-selected: light-dark(var(--table-row-selected-light), var(--table-row-selected-dark));
@@ -2115,7 +2122,7 @@ table.device-table-v2 td {
 
 .btn-cyan:hover:not(:disabled) {
   background: var(--accent-cyan);
-  color: #ffffff;
+  color: var(--cta-text-cyan);
 }
 
 .btn-amber {
@@ -2317,9 +2324,9 @@ table.data-table input[type="checkbox"] {
 }
 
 .badge-iot-alarm {
-  background: var(--accent-cyan-dim);
-  border-color: color-mix(in srgb, var(--accent-cyan) 34%, transparent);
-  color: var(--accent-cyan-text);
+  background: var(--accent-red-dim);
+  border-color: color-mix(in srgb, var(--accent-red) 38%, transparent);
+  color: var(--accent-red-text);
 }
 
 .badge-iot-unactive {
@@ -2418,8 +2425,8 @@ button.device-note-chip.is-error-note:hover {
 }
 
 .note-quick-tag:hover {
-  border-color: color-mix(in srgb, #f43f5e 55%, transparent);
-  background: color-mix(in srgb, #f43f5e 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-red) 55%, transparent);
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
   color: var(--text-primary);
 }
 
@@ -2436,7 +2443,7 @@ button.device-note-chip.is-error-note:hover {
 }
 
 .assign-note-err-hint {
-  color: #fb7185;
+  color: var(--accent-red-text);
   font-weight: 500;
 }
 
@@ -2456,8 +2463,8 @@ button.device-note-chip.is-error-note:hover {
 }
 
 .scan-lookup-banner.is-error-box {
-  border-color: color-mix(in srgb, #f43f5e 55%, transparent);
-  background: color-mix(in srgb, #f43f5e 10%, var(--bg-panel));
+  border-color: color-mix(in srgb, var(--accent-red) 55%, transparent);
+  background: color-mix(in srgb, var(--accent-red) 10%, var(--bg-panel));
 }
 
 .scan-lookup-head {
@@ -2495,8 +2502,8 @@ button.device-note-chip.is-error-note:hover {
 }
 
 .scan-lookup-banner.is-error-box .scan-lookup-note {
-  border-color: color-mix(in srgb, #f43f5e 52%, transparent);
-  background: color-mix(in srgb, #f43f5e 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent-red) 52%, transparent);
+  background: color-mix(in srgb, var(--accent-red) 14%, transparent);
   font-weight: 600;
 }
 
@@ -4271,7 +4278,7 @@ dialog.sgl-native-dialog::backdrop {
 
 .ai-msg-user .ai-msg-bubble {
   background: var(--accent-cyan);
-  color: #ffffff;
+  color: var(--cta-text-cyan);
   border-bottom-right-radius: 4px;
 }
 

@@ -165,7 +165,7 @@ async function loadTasksQueue() {
         <tr>
           <td class="mono">${escapeHtml(t.task_id || "")}</td>
           <td class="mono">${escapeHtml(t.target_mac || "")}</td>
-          <td class="mono" style="color:var(--accent-cyan);">${escapeHtml(t.template_name || "")}</td>
+          <td class="mono" style="color:var(--accent-cyan-text);">${escapeHtml(t.template_name || "")}</td>
           <td><span class="badge ${badge}">${escapeHtml(t.status || "")}</span></td>
           <td style="max-width:260px; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(t.result || '')}">
             ${escapeHtml(t.result || "-")}
@@ -174,7 +174,7 @@ async function loadTasksQueue() {
       `;
     }).join("");
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--accent-red);">Lỗi tải hàng đợi Task</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--accent-red-text);">Lỗi tải hàng đợi Task</td></tr>`;
   }
 }
 

@@ -357,7 +357,7 @@ function renderQaStatsModal() {
           ? `<span class="badge badge-offline">⚠️ Lượt lỗi</span>`
           : `<span class="badge badge-online">✅ Lượt đạt</span>`;
         const detailSub = p.retestCount > 0
-          ? `${p.uniqueBoxesCount} box · <span style="color:var(--accent-purple); font-weight:700;">+${p.retestCount} QA lại</span>`
+          ? `${p.uniqueBoxesCount} box · <span style="color:var(--accent-purple-text); font-weight:700;">+${p.retestCount} QA lại</span>`
           : `${p.uniqueBoxesCount} box`;
         return `
           <tr>
@@ -377,7 +377,7 @@ function renderQaStatsModal() {
       rowsHtml += `
         <tr style="background:var(--bg-surface); font-weight:700;">
           <td colspan="2">TỔNG LƯỢT QA THÁNG ${escapeHtml(formatMonthVi(monthKey))} (${stats.projects.length} dự án)</td>
-          <td class="mono" style="text-align:right; color:var(--accent-cyan); font-size:15px;">${stats.totalCount}</td>
+          <td class="mono" style="text-align:right; color:var(--accent-cyan-text); font-size:15px;">${stats.totalCount}</td>
           <td style="text-align:right; font-size:12px;">${stats.uniqueBoxesCount} box · ${stats.retestCount} QA lại</td>
           <td></td>
         </tr>
@@ -417,8 +417,8 @@ function renderQaStatsModal() {
         return `
           <tr>
             <td class="mono">${escapeHtml(formatQaDateVi(l.qa_date))}</td>
-            <td class="mono" style="font-weight:700; color:var(--accent-green);">${escapeHtml(l.anydesk_id || l.mac || "-")}</td>
-            <td class="mono" style="color:var(--accent-cyan);">${escapeHtml(l.iot_id || "-")}</td>
+            <td class="mono" style="font-weight:700; color:var(--accent-green-text);">${escapeHtml(l.anydesk_id || l.mac || "-")}</td>
+            <td class="mono" style="color:var(--accent-cyan-text);">${escapeHtml(l.iot_id || "-")}</td>
             <td><span class="badge badge-proj">${escapeHtml(l.project || "-")}</span></td>
             <td>${roundBadge}</td>
             <td>${resBadge}</td>

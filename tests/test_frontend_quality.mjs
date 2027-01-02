@@ -131,8 +131,72 @@ function testLanMonitorMobileLabelsAndA11y() {
   console.log("✅ LAN Monitor mobile data-label, focus-visible & reduced-motion passed");
 }
 
+function contrastRatio(fgHex, bgHex) {
+  const lum = (hex) => {
+    const clean = hex.replace("#", "");
+    const rgb = [0, 2, 4].map((i) => {
+      const c = parseInt(clean.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  };
+  const [l1, l2] = [lum(fgHex), lum(bgHex)].sort((a, b) => b - a);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+function testWcagContrastAndSemanticStatusColors() {
+  const css = read("web/styles.css");
+  assert.match(css, /--accent-green-light:\s*#047857;/, "--accent-green-light must be #047857");
+  assert.match(css, /--accent-cyan-light:\s*#0369a1;/, "--accent-cyan-light must be #0369a1");
+  assert.match(css, /--cta-text-cyan-light:\s*#ffffff;/, "--cta-text-cyan-light must be #ffffff");
+  assert.match(css, /--cta-text-cyan-dark:\s*#04161a;/, "--cta-text-cyan-dark must be #04161a");
+
+  // --cta-text-cyan must resolve in all theme blocks (:root light, media dark, supports-not dark/light, supports light-dark)
+  const ctaCyanLightDecls = css.match(/--cta-text-cyan:\s*var\(--cta-text-cyan-light\);/g) || [];
+  const ctaCyanDarkDecls = css.match(/--cta-text-cyan:\s*var\(--cta-text-cyan-dark\);/g) || [];
+  assert.equal(ctaCyanLightDecls.length, 2, "Expected --cta-text-cyan light fallback in :root and @supports not");
+  assert.equal(ctaCyanDarkDecls.length, 2, "Expected --cta-text-cyan dark fallback in @media dark and @supports not");
+  assert.match(css, /--cta-text-cyan:\s*light-dark\(var\(--cta-text-cyan-light\),\s*var\(--cta-text-cyan-dark\)\);/, "Expected light-dark() mapping for --cta-text-cyan");
+
+  assert.match(css, /\.btn-cyan:hover:not\(:disabled\)\s*\{[^}]*color:\s*var\(--cta-text-cyan\);/, ".btn-cyan:hover:not(:disabled) must use var(--cta-text-cyan)");
+  assert.match(css, /\.ai-msg-user\s+\.ai-msg-bubble\s*\{[^}]*color:\s*var\(--cta-text-cyan\);/, ".ai-msg-user .ai-msg-bubble must use var(--cta-text-cyan)");
+
+  assert.doesNotMatch(css, /#(?:fb7185|f43f5e)\b/i, "web/styles.css must not contain hardcoded Rose hexes (#fb7185 / #f43f5e)");
+
+  const alarmBlock = css.match(/\.badge-iot-alarm\s*\{[^}]*\}/);
+  assert.ok(alarmBlock, "Missing .badge-iot-alarm rule in web/styles.css");
+  assert.match(alarmBlock[0], /--accent-red/, ".badge-iot-alarm must use --accent-red tokens");
+  assert.doesNotMatch(alarmBlock[0], /--accent-cyan/, ".badge-iot-alarm must not use --accent-cyan tokens");
+
+  // Inline raw color: var(--accent-*) check
+  const rawInlineRe = /color\s*:\s*var\(--accent-(green|amber|red|cyan|purple)[\s;,)]/;
+  const offenders = [];
+  for (const rel of ["web/index.html", "web/app.js", "web/ota_tasks.js", "web/qa_payroll.js", "web/rbac_users.js", "web/ai_assistant.js"]) {
+    read(rel).split(/\r?\n/).forEach((line, idx) => {
+      if (rawInlineRe.test(line)) offenders.push(`${rel}:${idx + 1}: ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(offenders, [], `Inline raw color:var(--accent-*) found:\n${offenders.join("\n")}`);
+
+  // Programmatic WCAG AA (>= 4.5:1) contrast checks for CTA pairings read from web/styles.css
+  const greenLight = css.match(/--accent-green-light:\s*(#[0-9a-f]{6});/i)[1];
+  const cyanLight = css.match(/--accent-cyan-light:\s*(#[0-9a-f]{6});/i)[1];
+  const cyanDark = css.match(/--accent-cyan-dark:\s*(#[0-9a-f]{6});/i)[1];
+  const ctaCyanLight = css.match(/--cta-text-cyan-light:\s*(#[0-9a-f]{6});/i)[1];
+  const ctaCyanDark = css.match(/--cta-text-cyan-dark:\s*(#[0-9a-f]{6});/i)[1];
+
+  const rGreen = contrastRatio("#ffffff", greenLight);
+  const rCyanLight = contrastRatio(ctaCyanLight, cyanLight);
+  const rCyanDark = contrastRatio(ctaCyanDark, cyanDark);
+  assert.ok(rGreen >= 4.5, `#ffffff on ${greenLight} contrast ${rGreen.toFixed(2)}:1 < 4.5:1`);
+  assert.ok(rCyanLight >= 4.5, `${ctaCyanLight} on ${cyanLight} contrast ${rCyanLight.toFixed(2)}:1 < 4.5:1`);
+  assert.ok(rCyanDark >= 4.5, `${ctaCyanDark} on ${cyanDark} contrast ${rCyanDark.toFixed(2)}:1 < 4.5:1`);
+  console.log(`✅ WCAG AA contrast & semantic colors passed (green=${rGreen.toFixed(2)}:1, cyan-light=${rCyanLight.toFixed(2)}:1, cyan-dark=${rCyanDark.toFixed(2)}:1)`);
+}
+
 testAllCssVarsDefined();
 testSemanticHtmlAndFoldedMinorFixes();
 testErrorToastsSetIsErrorFlag();
 testButtonBusyHelpersAndNoSvgWipe();
 testLanMonitorMobileLabelsAndA11y();
+testWcagContrastAndSemanticStatusColors();
