@@ -483,7 +483,7 @@ function testDomAndCssWiring() {
     "Script order must be d11_printer.js -> app.js -> ai_assistant.js -> iot_serial.js"
   );
 
-  assert.match(css, /body\.no-web-serial\s+\.iot-serial-only\s*\{\s*display:\s*none\s*!important;/);
+  assert.match(css, /body\.no-web-serial\s+\.iot-serial-only\s*\{\s*display:\s*none;\s*\}/);
   console.log("✅ iot_serial DOM & CSS wiring tests passed");
 }
 
