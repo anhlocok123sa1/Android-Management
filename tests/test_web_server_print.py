@@ -534,29 +534,141 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         _REMOTE_AUTH_CACHE.clear()
         try:
             seen_actions = []
+            valid_ticket = "sgl_prtk_" + ("a" * 64)
+            expired_ticket = "sgl_prtk_" + ("b" * 64)
 
             def _fake_urlopen(req, timeout=10):
                 body = json.loads(req.data.decode("utf-8"))
                 payload = body.get("payload", {})
                 seen_actions.append(payload.get("action"))
-                if payload.get("print_ticket") == "sgl_prtk_valid_ticket":
+                if payload.get("print_ticket") == valid_ticket:
                     return _FakeResp({"status": "ok", "allowed": True, "username": "kythuat01"})
+                if payload.get("auth_token") == "sgl_sess_tech_cache":
+                    return _FakeResp({"status": "ok", "user": {"role": "technician", "permissions": ["devices.print"]}})
                 return _FakeResp({"status": "error", "code": "UNAUTHORIZED", "allowed": False, "message": "expired"})
 
             with patch("web_server.urllib.request.urlopen", side_effect=_fake_urlopen):
-                ok_valid, msg_valid = verify_remote_print_auth("", "", "sgl_prtk_valid_ticket")
+                ok_valid, msg_valid = verify_remote_print_auth("", "", valid_ticket)
                 self.assertTrue(ok_valid)
                 self.assertEqual(msg_valid, "ok")
 
-                ok_expired, _ = verify_remote_print_auth("", "", "sgl_prtk_expired_ticket")
+                ok_expired, _ = verify_remote_print_auth("", "", expired_ticket)
                 self.assertFalse(ok_expired)
 
-                ok_malformed, _ = verify_remote_print_auth("", "", "bad_prefix")
+                ok_malformed, _ = verify_remote_print_auth("", "", "sgl_prtk_bad")
                 self.assertFalse(ok_malformed)
 
-            self.assertEqual(seen_actions, ["verify_print_ticket", "verify_print_ticket"])
+                ok_bad_prefix, _ = verify_remote_print_auth("", "", "bad_prefix")
+                self.assertFalse(ok_bad_prefix)
+
+                ok_auth, _ = verify_remote_print_auth("sgl_sess_tech_cache")
+                self.assertTrue(ok_auth)
+
+            self.assertEqual(seen_actions, ["verify_print_ticket", "verify_print_ticket", "verify_auth"])
+            self.assertTrue(any(k.startswith("ticket:") for k in _REMOTE_AUTH_CACHE))
+            self.assertTrue(any(k.startswith("auth:") for k in _REMOTE_AUTH_CACHE))
+
+            # Bounded cache cap (<= 500)
+            with patch("web_server.urllib.request.urlopen", side_effect=_fake_urlopen):
+                for i in range(520):
+                    verify_remote_print_auth(f"bulk_tok_{i}")
+            self.assertLessEqual(len(_REMOTE_AUTH_CACHE), 500)
         finally:
             _REMOTE_AUTH_CACHE.clear()
+
+    def test_origin_tightening_and_non_localhost_static_blocked(self):
+        # Localhost origin tightening
+        for bad_origin in ("http://localhost:9999", "http://127.0.0.1:3000", "http://localhost:18500"):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/api/print_label",
+                headers={"Origin": bad_origin},
+                method="OPTIONS",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req)
+            self.assertEqual(ctx.exception.code, 403, f"Expected 403 for {bad_origin}")
+
+        ok_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/print_label",
+            headers={"Origin": "http://localhost:18480"},
+            method="OPTIONS",
+        )
+        with urllib.request.urlopen(ok_req) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://localhost:18480")
+
+        # Non-localhost GET / must return 404 JSON + security headers
+        proxied_get = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/",
+            headers={"CF-Connecting-IP": "1.2.3.4"},
+            method="GET",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(proxied_get)
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(ctx.exception.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(ctx.exception.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(ctx.exception.headers.get("Cache-Control"), "no-store")
+        err_body = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertEqual(err_body.get("status"), "error")
+
+        # Local static GET / returns 200 with security headers
+        local_get = urllib.request.Request(f"http://127.0.0.1:{self.port}/", method="GET")
+        with urllib.request.urlopen(local_get) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+    def test_list_directory_returns_403(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(web_server, "WEB_DIR", td):
+                req = urllib.request.Request(f"http://127.0.0.1:{self.port}/", method="GET")
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req)
+                self.assertEqual(ctx.exception.code, 403)
+                body = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertEqual(body.get("status"), "error")
+
+    def test_sync_admin_token_overwrite_requires_print_host_auth(self):
+        def _fake_rpc(payload, timeout=10):
+            tok = payload.get("auth_token")
+            if tok == "valid_host_tok":
+                return {"status": "ok", "user": {"role": "technician", "permissions": ["devices.print_host"]}}
+            if tok == "viewer_tok":
+                return {"status": "ok", "user": {"role": "viewer", "permissions": ["devices.view"]}}
+            return {"status": "error", "message": "UNAUTHORIZED"}
+
+        with patch.object(web_server, "load_local_admin_tokens", return_value={"auth_token": "sgl_svc_existing"}), \
+             patch.object(web_server, "post_supabase_rpc", side_effect=_fake_rpc), \
+             patch.object(web_server, "save_local_admin_tokens", return_value=True) as mock_save:
+            for body, expected_status in (
+                ({"auth_token": "invalid_tok", "force_replace": True}, 401),
+                ({"auth_token": "viewer_tok", "force_replace": True}, 403),
+                ({"auth_token": "different_unauth_tok"}, 401),
+            ):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}/api/sync_admin_token",
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": "http://localhost:18480"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req)
+                self.assertEqual(ctx.exception.code, expected_status)
+            mock_save.assert_not_called()
+
+            ok_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/api/sync_admin_token",
+                data=json.dumps({"auth_token": "valid_host_tok", "force_replace": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": "http://localhost:18480"},
+                method="POST",
+            )
+            with urllib.request.urlopen(ok_req) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(json.loads(resp.read().decode("utf-8")).get("status"), "ok")
+            mock_save.assert_called_once()
 
     @patch("web_server.print_iot_barcode_label", return_value=(True, "IoT OK"))
     @patch("web_server.print_anydesk_barcode_label", return_value=(True, "Barcode OK"))

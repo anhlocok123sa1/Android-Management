@@ -54,7 +54,23 @@ _PROXY_HEADER_NAMES = (
     "Forwarded",
 )
 _ALLOWED_ORIGIN_EXACT = {"https://anhlocok123sa1.github.io"}
-_LOCALHOST_ORIGIN_RE = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$", re.IGNORECASE)
+_LOCALHOST_ORIGIN_RE = re.compile(r"^http://(localhost|127\.0\.0\.1):(8080|1848\d|1849\d)$", re.IGNORECASE)
+_PRINT_TICKET_RE = re.compile(r"^sgl_prtk_[0-9a-f]{64}$")
+_MAX_REMOTE_AUTH_CACHE_SIZE = 500
+
+
+def _cache_remote_auth(cache_key: str, expires_at: float, allowed: bool, now: float) -> None:
+    """Lưu kết quả xác thực từ xa với giới hạn kích thước cache (gọi dưới _STATE_LOCK)."""
+    if cache_key in _REMOTE_AUTH_CACHE:
+        _REMOTE_AUTH_CACHE.pop(cache_key, None)
+    if len(_REMOTE_AUTH_CACHE) >= _MAX_REMOTE_AUTH_CACHE_SIZE:
+        expired_keys = [k for k, v in _REMOTE_AUTH_CACHE.items() if not v or v[0] <= now]
+        for k in expired_keys:
+            _REMOTE_AUTH_CACHE.pop(k, None)
+    while len(_REMOTE_AUTH_CACHE) >= _MAX_REMOTE_AUTH_CACHE_SIZE:
+        oldest_key = next(iter(_REMOTE_AUTH_CACHE))
+        _REMOTE_AUTH_CACHE.pop(oldest_key, None)
+    _REMOTE_AUTH_CACHE[cache_key] = (expires_at, allowed)
 
 
 def _safe_print(msg: str = "") -> None:
@@ -102,10 +118,10 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "", print_tick
     leg = str(legacy_token or "").strip()
 
     if ticket:
-        if not ticket.startswith("sgl_prtk_"):
+        if not _PRINT_TICKET_RE.fullmatch(ticket):
             return False, "Print ticket không hợp lệ"
 
-        cache_key = hashlib.sha256(f"ticket:{ticket}".encode("utf-8")).hexdigest()
+        cache_key = "ticket:" + hashlib.sha256(ticket.encode("utf-8")).hexdigest()
         now = time.time()
         with _STATE_LOCK:
             cached = _REMOTE_AUTH_CACHE.get(cache_key)
@@ -130,7 +146,7 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "", print_tick
                 res = json.loads(resp.read().decode("utf-8"))
             allowed = isinstance(res, dict) and res.get("status") == "ok" and res.get("allowed") is True
             with _STATE_LOCK:
-                _REMOTE_AUTH_CACHE[cache_key] = (now + (30 if allowed else 15), allowed)
+                _cache_remote_auth(cache_key, now + (30 if allowed else 15), allowed, now)
             msg = "ok" if allowed else str((res.get("message") if isinstance(res, dict) else "") or "Print ticket hết hạn hoặc không tồn tại")
             return allowed, msg
         except Exception as exc:
@@ -139,7 +155,7 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "", print_tick
     if not tok and not leg:
         return False, "Thiếu token xác thực để in từ xa"
 
-    cache_key = hashlib.sha256(f"{tok}:{leg}".encode("utf-8")).hexdigest()
+    cache_key = "auth:" + hashlib.sha256(f"{tok}:{leg}".encode("utf-8")).hexdigest()
     now = time.time()
     with _STATE_LOCK:
         cached = _REMOTE_AUTH_CACHE.get(cache_key)
@@ -166,17 +182,40 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "", print_tick
         user = res.get("user") if isinstance(res, dict) else None
         if not isinstance(res, dict) or res.get("status") != "ok" or not isinstance(user, dict):
             with _STATE_LOCK:
-                _REMOTE_AUTH_CACHE[cache_key] = (now + 15, False)
+                _cache_remote_auth(cache_key, now + 15, False, now)
             return False, "Token xác thực không hợp lệ hoặc đã hết hạn"
 
         perms = user.get("permissions") or []
         role = str(user.get("role") or "").strip().lower()
         allowed = (role == "super_admin") or ("devices.print" in perms)
         with _STATE_LOCK:
-            _REMOTE_AUTH_CACHE[cache_key] = (now + (30 if allowed else 15), allowed)
+            _cache_remote_auth(cache_key, now + (30 if allowed else 15), allowed, now)
         return allowed, ("ok" if allowed else "Tài khoản không có quyền devices.print")
     except Exception as exc:
         return False, f"Lỗi xác thực quyền in từ xa: {exc}"
+
+
+def verify_token_overwrite_auth(auth_token: str, legacy_token: str = "") -> tuple:
+    """Xác thực quyền super_admin hoặc devices.print_host trước khi ghi đè token cục bộ."""
+    tok = str(auth_token or "").strip()
+    leg = str(legacy_token or "").strip()
+    if not tok and not leg:
+        return False, 401, "Thiếu token xác thực để ghi đè token cục bộ"
+    try:
+        res = post_supabase_rpc(
+            {"action": "verify_auth", "auth_token": tok, "legacy_token": leg},
+            timeout=10,
+        )
+        user = res.get("user") if isinstance(res, dict) else None
+        if not isinstance(res, dict) or res.get("status") != "ok" or not isinstance(user, dict):
+            return False, 401, "Token xác thực không hợp lệ hoặc đã hết hạn"
+        role = str(user.get("role") or "").strip().lower()
+        perms = user.get("permissions") or []
+        if role != "super_admin" and "devices.print_host" not in perms:
+            return False, 403, "Tài khoản không có quyền devices.print_host"
+        return True, 200, "ok"
+    except Exception as exc:
+        return False, 401, f"Lỗi xác thực token ghi đè: {exc}"
 
 
 def load_local_admin_tokens() -> dict:
@@ -525,6 +564,38 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def send_response(self, code, message=None):
+        self._sent_header_names = set()
+        super().send_response(code, message)
+
+    def send_header(self, keyword, value):
+        if hasattr(self, "_sent_header_names"):
+            self._sent_header_names.add(str(keyword).lower())
+        super().send_header(keyword, value)
+
+    def end_headers(self):
+        sent = getattr(self, "_sent_header_names", set())
+        for hdr, val in (
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Cache-Control", "no-store"),
+        ):
+            if hdr.lower() not in sent:
+                super().send_header(hdr, val)
+        super().end_headers()
+
+    def list_directory(self, path):
+        self._send_json_resp({"status": "error", "message": "Forbidden"}, status_code=403)
+        return None
+
+    def do_HEAD(self):
+        if not self._is_direct_localhost_request():
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        super().do_HEAD()
+
     def do_GET(self):
         clean_path = self._clean_path()
         if clean_path == "/api/tunnel_info":
@@ -549,6 +620,9 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 "cloud_synced": cloud_synced,
                 "has_service_token": has_svc,
             })
+            return
+        if not self._is_direct_localhost_request():
+            self._send_json_resp({"status": "error", "message": "Not found"}, status_code=404)
             return
         super().do_GET()
 
@@ -578,11 +652,20 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 return
             try:
+                existing_auth = str(load_local_admin_tokens().get("auth_token", "") or "").strip()
+                incoming_auth = str(data.get("auth_token", "") or "").strip()
+                incoming_legacy = str(data.get("legacy_token", "") or "").strip()
+                force_replace = bool(data.get("force_replace", False))
+                if force_replace or (existing_auth and incoming_auth != existing_auth):
+                    ok_tok, err_status, err_tok_msg = verify_token_overwrite_auth(incoming_auth, incoming_legacy)
+                    if not ok_tok:
+                        self._send_json_resp({"status": "error", "message": err_tok_msg}, status_code=err_status)
+                        return
                 ok = save_local_admin_tokens(
-                    auth_token=data.get("auth_token", ""),
-                    legacy_token=data.get("legacy_token", ""),
+                    auth_token=incoming_auth,
+                    legacy_token=incoming_legacy,
                     webhook_url=data.get("webhook_url", ""),
-                    force_replace=bool(data.get("force_replace", False)),
+                    force_replace=force_replace,
                 )
                 synced = False
                 if ok:
@@ -691,6 +774,9 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body_bytes)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cache-Control", "no-store")
         self._send_cors_headers()
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()

@@ -269,5 +269,121 @@ async function testWebAndPythonIotBarcodeStrict() {
   console.log("✅ Web & Python strict iot_barcode tests passed");
 }
 
+async function testTask23WebElectronAndTokenStoreHardening() {
+  const indexHtml = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
+  const cspMatch = indexHtml.match(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
+  assert.ok(cspMatch, "web/index.html must include Content-Security-Policy meta tag");
+  assert.ok(!/frame-ancestors/i.test(cspMatch[1]), "CSP meta tag must omit frame-ancestors to avoid console warnings");
+  assert.match(cspMatch[1], /object-src 'none'/);
+  assert.match(cspMatch[1], /base-uri 'self'/);
+
+  const appJs = fs.readFileSync(APP_JS_PATH, "utf8");
+  assert.ok(!appJs.includes('localStorage.setItem("sgl_ad_pass"'), "web/app.js must not persist sgl_ad_pass in localStorage");
+  assert.ok(!appJs.includes('localStorage.getItem("sgl_ad_pass"'), "web/app.js must not read sgl_ad_pass from localStorage");
+  assert.match(appJs, /adPass:\s*"",/, "state.adPass must initialize empty");
+
+  // Runtime test: stale non-trycloudflare printServerUrl auto-heals to Cloud URL & startup purges sgl_ad_pass
+  const store = new Map([
+    ["sgl_ad_pass", "legacy_plain_pw"],
+    ["sgl_print_server_url", "https://stale-evil.example"],
+  ]);
+  const cloudPrinterUrl = "https://fresh-sgl-123.trycloudflare.com";
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    URL,
+    Blob,
+    AbortController,
+    prompt: () => null,
+    confirm: () => true,
+    fetch: async (_url, opts) => {
+      const body = JSON.parse((opts && opts.body) || "{}");
+      const payload = body.payload || body;
+      if (payload.action === "get_templates") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            status: "ok",
+            templates: [{
+              template_name: "sgl_printer_config",
+              steps_json: JSON.stringify([{ action: "printer_server", params: { url: cloudPrinterUrl } }]),
+            }],
+          }),
+        };
+      }
+      if (payload.action === "get_devices") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ status: "ok", devices: [] }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ status: "ok" }) };
+    },
+    window: {
+      location: { search: "", hostname: "example.github.io", origin: "https://example.github.io", href: "" },
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      addEventListener: () => {},
+    },
+    document: {
+      hidden: false,
+      querySelector: () => ({ content: "" }),
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      addEventListener: () => {},
+      documentElement: { style: {} },
+      body: { classList: { toggle: () => {} } },
+    },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    sessionStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    navigator: { userAgent: "node-test" },
+  };
+  vm.createContext(sandbox);
+  runWebAppInContext(ROOT, sandbox);
+  sandbox.showToast = () => {};
+  sandbox.state = vm.runInContext("state", sandbox);
+  assert.equal(store.has("sgl_ad_pass"), false, "Startup must purge legacy sgl_ad_pass from localStorage");
+  assert.equal(sandbox.state.adPass, "", "state.adPass must start empty");
+  sandbox.state.currentUser = {
+    id: 1,
+    username: "admin",
+    role: "super_admin",
+    permissions: sandbox.computeEffectivePermissions("super_admin", [], []),
+  };
+  sandbox.saveStoredAuthSession({
+    mode: "supabase_rbac",
+    token: "sgl_sess_heal",
+    user: sandbox.state.currentUser,
+    expiresAt: Date.now() + 60000,
+  }, true);
+  sandbox.state.printServerUrl = "https://stale-evil.example";
+  await sandbox.refreshAllData();
+  assert.equal(sandbox.state.printServerUrl, cloudPrinterUrl, "Stale non-trycloudflare printServerUrl must auto-heal to Cloud URL");
+  assert.equal(store.get("sgl_print_server_url"), cloudPrinterUrl);
+
+  // Electron main.js hardening checks
+  const mainJs = fs.readFileSync(path.join(ROOT, "desktop", "src", "main.js"), "utf8");
+  assert.match(mainJs, /new URL\(targetUrl\)\.origin === bridgeOrigin/, "will-navigate must check exact URL.origin === bridgeOrigin");
+  assert.ok(!mainJs.includes("targetUrl.startsWith(bridgeOrigin)"), "will-navigate must not use startsWith(bridgeOrigin)");
+  assert.match(mainJs, /!app\.isPackaged \|\| process\.env\.SGL_ENABLE_DEVTOOLS === "1"/, "toggleDevTools must be gated in packaged builds");
+  assert.match(mainJs, /if \(!safeStorage\.isEncryptionAvailable\(\)\) \{[\s\S]{0,200}return false;/, "createEncryptedTokenStore must refuse plaintext disk writes");
+
+  // token_store.py atomic 0600 + warning
+  const tokPy = fs.readFileSync(path.join(ROOT, "sgl_manager", "token_store.py"), "utf8");
+  assert.match(tokPy, /os\.O_WRONLY \| os\.O_CREAT \| os\.O_EXCL, 0o600/);
+  assert.match(tokPy, /warnings\.warn\(/);
+
+  console.log("✅ Task 2.3 Web CSP/storage, stale URL auto-heal, Electron & token_store checks passed");
+}
+
 testSqlParityAndAnchors();
 await testWebAndPythonIotBarcodeStrict();
+await testTask23WebElectronAndTokenStoreHardening();

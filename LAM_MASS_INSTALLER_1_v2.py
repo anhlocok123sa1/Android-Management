@@ -1518,7 +1518,7 @@ class LanMassInstallerApp:
 
         server = LanMonitorServer(
             snapshot_provider=self.get_lan_monitor_snapshot,
-            bind_host="0.0.0.0",
+            bind_host=os.environ.get("SGL_LAN_MONITOR_BIND", "0.0.0.0").strip() or "0.0.0.0",
             port=req_port,
             is_locked_fn=(
                 self.kill_switch_guard.is_locked

@@ -637,7 +637,12 @@ async function testCompatServerModule() {
   let renderCalledWith = null;
   let printedPayload = null;
 
+  const VALID_PRINT_TICKET = `sgl_prtk_${"a".repeat(64)}`;
+  const EXPIRED_PRINT_TICKET = `sgl_prtk_${"b".repeat(64)}`;
+  const rpcCalls = [];
+
   const mockRpcPost = async (payload) => {
+    rpcCalls.push(payload);
     if (payload.action === "get_system_status") {
       if (ksMode === "unreachable") throw new Error("Network down");
       if (ksMode === "disabled") {
@@ -646,7 +651,7 @@ async function testCompatServerModule() {
       return { status: "ok", kill_switch: { enabled: false } };
     }
     if (payload.action === "verify_print_ticket") {
-      if (payload.print_ticket === "sgl_prtk_valid_ticket") {
+      if (payload.print_ticket === VALID_PRINT_TICKET) {
         return { status: "ok", allowed: true, username: "kythuat01" };
       }
       return { status: "error", code: "UNAUTHORIZED", allowed: false, message: "Print ticket không hợp lệ" };
@@ -654,6 +659,9 @@ async function testCompatServerModule() {
     if (payload.action === "verify_auth") {
       if (payload.auth_token === "valid_print_tok") {
         return { status: "ok", user: { role: "technician", permissions: ["devices.print"] } };
+      }
+      if (payload.auth_token === "valid_print_host_tok") {
+        return { status: "ok", user: { role: "technician", permissions: ["devices.print_host"] } };
       }
       if (payload.auth_token === "no_perm_tok") {
         return { status: "ok", user: { role: "viewer", permissions: ["devices.view"] } };
@@ -666,6 +674,30 @@ async function testCompatServerModule() {
     }
     return { status: "ok" };
   };
+
+  // Origin allowlist tightening
+  assert.equal(compatMod.isAllowedCompatOrigin("http://localhost:18480"), true);
+  assert.equal(compatMod.isAllowedCompatOrigin("http://127.0.0.1:8080"), true);
+  assert.equal(compatMod.isAllowedCompatOrigin("http://127.0.0.1:18499"), true);
+  assert.equal(compatMod.isAllowedCompatOrigin("http://localhost:9999"), false);
+  assert.equal(compatMod.isAllowedCompatOrigin("http://127.0.0.1:3000"), false);
+  assert.equal(compatMod.isAllowedCompatOrigin("http://localhost:18500"), false);
+  assert.equal(compatMod.isAllowedCompatOrigin("http://localhost:9999", { SGL_ALLOWED_ORIGINS: "http://localhost:9999" }), true);
+
+  // Cache key prefix separation & bounded cache (<= 500)
+  const boundedVerifier = compatMod.createRemoteAuthVerifier({ rpcPost: mockRpcPost });
+  const rTick = await boundedVerifier.verify("", "", VALID_PRINT_TICKET);
+  const rAuth = await boundedVerifier.verify("valid_print_tok", "", "");
+  assert.equal(rTick.ok, true);
+  assert.equal(rAuth.ok, true);
+  const cacheKeys = [...boundedVerifier._cache.keys()];
+  assert.ok(cacheKeys.some((k) => k.startsWith("ticket:")), "ticket cache key must start with ticket:");
+  assert.ok(cacheKeys.some((k) => k.startsWith("auth:")), "auth cache key must start with auth:");
+  for (let i = 0; i < 520; i++) {
+    await boundedVerifier.verify(`bulk_tok_${i}`, "", "");
+  }
+  assert.ok(boundedVerifier._cache.size <= 500, `Remote auth cache must stay <= 500, got ${boundedVerifier._cache.size}`);
+  rpcCalls.length = 0;
 
   // pushTunnelUrlToSupabase respects Kill Switch and pushes sgl_printer_config
   const ksDisabled = compatMod.createKillSwitchChecker({ rpcPost: async () => ({ status: "ok", kill_switch: { enabled: true, message: "Locked" } }) });
@@ -789,8 +821,8 @@ async function testCompatServerModule() {
     assert.deepEqual(renderCalledWith, { ad: "123456789", iot: "11250", lt: "box_15x40" });
     assert.equal(printedPayload.raster_base64, Buffer.from("RASTER_OK").toString("base64"));
 
-    // 5. Remote /api/print_label accepts valid sgl_prtk_ print_ticket and rejects invalid/malformed ones
-    const badTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: "sgl_prtk_expired" });
+    // 5. Remote /api/print_label accepts valid 64-hex sgl_prtk_ print_ticket and rejects invalid/malformed ones without RPC
+    const badTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: EXPIRED_PRINT_TICKET });
     const badTicketRes = await rawHttpRequest({
       port,
       method: "POST",
@@ -805,7 +837,8 @@ async function testCompatServerModule() {
     });
     assert.equal(badTicketRes.status, 401);
 
-    const malformedTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: "not_a_ticket" });
+    const beforeMalformedCount = rpcCalls.filter((c) => c.action === "verify_print_ticket").length;
+    const malformedTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: "sgl_prtk_bad" });
     const malformedTicketRes = await rawHttpRequest({
       port,
       method: "POST",
@@ -819,8 +852,13 @@ async function testCompatServerModule() {
       body: malformedTicketBody,
     });
     assert.equal(malformedTicketRes.status, 401);
+    assert.equal(
+      rpcCalls.filter((c) => c.action === "verify_print_ticket").length,
+      beforeMalformedCount,
+      "Malformed sgl_prtk_bad must be rejected locally without calling RPC"
+    );
 
-    const validTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: "sgl_prtk_valid_ticket" });
+    const validTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: VALID_PRINT_TICKET });
     const validTicketRes = await rawHttpRequest({
       port,
       method: "POST",
@@ -835,6 +873,61 @@ async function testCompatServerModule() {
     });
     assert.equal(validTicketRes.status, 200);
     assert.equal(validTicketRes.json.status, "ok");
+
+    // 6. Local /api/sync_admin_token verifies incoming token when replacing existing or force_replace=true
+    const badReplaceBody = JSON.stringify({ auth_token: "bad_tok", force_replace: true });
+    const badReplaceRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/sync_admin_token",
+      headers: {
+        Origin: "http://localhost:18480",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(badReplaceBody),
+      },
+      body: badReplaceBody,
+    });
+    assert.equal(badReplaceRes.status, 401);
+    assert.equal(tokenStore.load().auth_token, "sgl_svc_tunnel_sync");
+
+    const viewerReplaceBody = JSON.stringify({ auth_token: "no_perm_tok", force_replace: true });
+    const viewerReplaceRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/sync_admin_token",
+      headers: {
+        Origin: "http://localhost:18480",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(viewerReplaceBody),
+      },
+      body: viewerReplaceBody,
+    });
+    assert.equal(viewerReplaceRes.status, 403);
+    assert.equal(tokenStore.load().auth_token, "sgl_svc_tunnel_sync");
+
+    const badLocalOrigin = await rawHttpRequest({
+      port,
+      method: "OPTIONS",
+      reqPath: "/api/print_label",
+      headers: { Origin: "http://localhost:9999" },
+    });
+    assert.equal(badLocalOrigin.status, 403);
+
+    const okReplaceBody = JSON.stringify({ auth_token: "valid_print_host_tok", force_replace: true });
+    const okReplaceRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/sync_admin_token",
+      headers: {
+        Origin: "http://localhost:18480",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(okReplaceBody),
+      },
+      body: okReplaceBody,
+    });
+    assert.equal(okReplaceRes.status, 200);
+    assert.equal(okReplaceRes.json.status, "ok");
+    assert.equal(tokenStore.load().auth_token, "valid_print_host_tok");
   } finally {
     await compat.stop();
   }

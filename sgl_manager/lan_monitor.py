@@ -1,3 +1,4 @@
+import hmac
 import http.server
 import json
 import os
@@ -1352,7 +1353,11 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
     function fetchDevicesNow() {
       if (state.inFlight) return;
       state.inFlight = true;
-      fetch("/api/devices", { cache: "no-store" })
+      var monitorToken = new URLSearchParams(window.location.search).get("token") || "";
+      var fetchOpts = monitorToken
+        ? { cache: "no-store", headers: { "X-SGL-Monitor-Token": monitorToken } }
+        : { cache: "no-store" };
+      fetch("/api/devices", fetchOpts)
         .then(function (resp) {
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           return resp.json();
@@ -1488,6 +1493,21 @@ class _LanMonitorRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_bytes(503, "application/json; charset=utf-8", locked_body, head_only=head_only)
             return
 
+        required_token = str(getattr(server_ref, "auth_token", "") or "").strip() if server_ref else ""
+        if required_token:
+            provided = str(self.headers.get("X-SGL-Monitor-Token", "") or "").strip()
+            if not provided:
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                vals = qs.get("token") or []
+                provided = str(vals[0] or "").strip() if vals else ""
+            if not provided or not hmac.compare_digest(provided, required_token):
+                unauth_body = json.dumps(
+                    {"status": "error", "message": "Unauthorized: missing or invalid monitor token"},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send_bytes(401, "application/json; charset=utf-8", unauth_body, head_only=head_only)
+                return
+
         if path in ("/", "/index.html"):
             nonce = secrets.token_urlsafe(16)
             html_bytes = render_monitor_html(nonce).encode("utf-8")
@@ -1573,13 +1593,23 @@ class LanMonitorServer:
     def __init__(
         self,
         snapshot_provider,
-        bind_host: str = "0.0.0.0",
+        bind_host: str | None = None,
         port: int = DEFAULT_MONITOR_PORT,
         port_scan_range: int = MONITOR_PORT_SCAN_RANGE,
         is_locked_fn=None,
+        auth_token: str | None = None,
     ):
         self.snapshot_provider = snapshot_provider
-        self.bind_host = bind_host
+        self.bind_host = (
+            bind_host
+            if bind_host is not None
+            else (os.environ.get("SGL_LAN_MONITOR_BIND", "0.0.0.0").strip() or "0.0.0.0")
+        )
+        self.auth_token = (
+            str(auth_token).strip()
+            if auth_token is not None
+            else os.environ.get("SGL_LAN_MONITOR_TOKEN", "").strip()
+        )
         self.requested_port = int(port)
         self.port_scan_range = max(1, int(port_scan_range))
         self.is_locked_fn = is_locked_fn

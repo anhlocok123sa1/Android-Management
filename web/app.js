@@ -114,7 +114,7 @@ let state = {
   webhookUrl: localStorage.getItem(SB_WEBHOOK_STORAGE_KEY) || DEFAULT_WEBHOOK_URL,
   supabaseKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
   sheetUrl: localStorage.getItem("sgl_sheet_url") || DEFAULT_SHEET_URL,
-  adPass: localStorage.getItem("sgl_ad_pass") || "",
+  adPass: "",
   printServerUrl: localStorage.getItem("sgl_print_server_url") || "",
   printLabelTemplate: localStorage.getItem("sgl_print_label_template") || "auto",
   devices: [],
@@ -178,6 +178,10 @@ let state = {
     localUsbRunning: false
   }
 };
+
+try {
+  localStorage.removeItem("sgl_ad_pass");
+} catch (e) {}
 
 let searchDebounceTimer = null;
 let deltaIntervalId = null;
@@ -1277,21 +1281,11 @@ async function handleLoginSubmit(event) {
 
       if (u.permissions.includes("devices.anydesk")) {
         const serverAdPass = String(res.default_ad_pass || "").trim();
-        if (serverAdPass) {
-          state.adPass = serverAdPass;
-        } else {
-          state.adPass = (localStorage.getItem("sgl_ad_pass") || "").trim();
-          if (state.adPass && u.permissions.includes("settings.manage")) {
-            apiSupabaseRpc({
-              action: "save_system_settings",
-              auth_token: res.session_token,
-              default_ad_pass: state.adPass
-            }, { urlOverride: authRpcUrl }).catch(() => {});
-          }
-        }
+        state.adPass = serverAdPass;
       } else {
         state.adPass = "";
       }
+      localStorage.removeItem("sgl_ad_pass");
 
       document.getElementById("loginPassword").value = "";
       const roleLabel = (RBAC_ROLES[u.role] && RBAC_ROLES[u.role].shortLabel) || u.role;
@@ -2442,7 +2436,7 @@ async function refreshAllData() {
           const cloudUrl = String((parsed && parsed[0] && parsed[0].params && parsed[0].params.url) || "").trim().replace(/\/+$/, "");
           if (cloudUrl && isAllowedPrintServerUrl(cloudUrl, { allowLocalHttp: false })) {
             const cur = (state.printServerUrl || "").trim();
-            if (!cur || (cur.includes("trycloudflare.com") && cur !== cloudUrl)) {
+            if (!cur || !isAllowedPrintServerUrl(cur, { allowLocalHttp: false }) || (cur.includes("trycloudflare.com") && cur !== cloudUrl)) {
               state.printServerUrl = cloudUrl;
               localStorage.setItem("sgl_print_server_url", cloudUrl);
               const txtInput = document.getElementById("txtPrintServerUrl");
@@ -5429,11 +5423,7 @@ function saveSettings() {
 
   localStorage.setItem(SB_WEBHOOK_STORAGE_KEY, state.webhookUrl);
   localStorage.setItem("sgl_sheet_url", state.sheetUrl);
-  if (state.adPass) {
-    localStorage.setItem("sgl_ad_pass", state.adPass);
-  } else {
-    localStorage.removeItem("sgl_ad_pass");
-  }
+  localStorage.removeItem("sgl_ad_pass");
   updateTopBackendButton();
 
   showToast("✔ Đã lưu cấu hình hệ thống!");

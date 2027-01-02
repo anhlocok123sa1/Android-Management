@@ -23,7 +23,9 @@ const {
 const DEFAULT_SUPABASE_RPC_URL = "https://ecxzwxjalcifpiuskdty.supabase.co/rest/v1/rpc/sgl_webhook";
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-GlsGNPcgUkdJQ9Bhmfn8g_a9f1Cd46";
 const ALLOWED_ORIGIN_EXACT = new Set(["https://anhlocok123sa1.github.io"]);
-const LOCALHOST_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+const LOCALHOST_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1):(8080|1848\d|1849\d)$/i;
+const PRINT_TICKET_RE = /^sgl_prtk_[0-9a-f]{64}$/;
+const MAX_AUTH_CACHE_SIZE = 500;
 
 function isAllowedCompatOrigin(origin, env = process.env) {
   const clean = String(origin || "").trim().replace(/\/+$/, "");
@@ -154,16 +156,30 @@ function createRemoteAuthVerifier(options = {}) {
   const rpcPost = options.rpcPost || postSupabaseRpc;
   const cache = new Map();
 
+  function setCache(key, entry, now) {
+    if (cache.has(key)) cache.delete(key);
+    if (cache.size >= MAX_AUTH_CACHE_SIZE) {
+      for (const [k, v] of cache) {
+        if (!v || v.expiresAt <= now) cache.delete(k);
+      }
+    }
+    if (cache.size >= MAX_AUTH_CACHE_SIZE) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+    cache.set(key, entry);
+  }
+
   async function verify(authToken, legacyToken = "", printTicket = "") {
     const ticket = String(printTicket || "").trim();
     const tok = String(authToken || "").trim();
     const leg = String(legacyToken || "").trim();
 
     if (ticket) {
-      if (!ticket.startsWith("sgl_prtk_")) {
+      if (!PRINT_TICKET_RE.test(ticket)) {
         return { ok: false, message: "Print ticket không hợp lệ" };
       }
-      const ticketKey = crypto.createHash("sha256").update(`ticket:${ticket}`).digest("hex");
+      const ticketKey = `ticket:${crypto.createHash("sha256").update(ticket).digest("hex")}`;
       const now = Date.now();
       const cached = cache.get(ticketKey);
       if (cached && cached.expiresAt > now) {
@@ -181,7 +197,7 @@ function createRemoteAuthVerifier(options = {}) {
           { timeoutMs: 10000 }
         );
         const allowed = Boolean(res && res.status === "ok" && res.allowed === true);
-        cache.set(ticketKey, { expiresAt: now + (allowed ? 30000 : 15000), allowed });
+        setCache(ticketKey, { expiresAt: now + (allowed ? 30000 : 15000), allowed }, now);
         return {
           ok: allowed,
           message: allowed ? "ok" : String((res && res.message) || "Print ticket hết hạn hoặc không tồn tại"),
@@ -198,7 +214,7 @@ function createRemoteAuthVerifier(options = {}) {
       return { ok: false, message: "Thiếu token xác thực để in từ xa" };
     }
 
-    const key = crypto.createHash("sha256").update(`${tok}:${leg}`).digest("hex");
+    const key = `auth:${crypto.createHash("sha256").update(`${tok}:${leg}`).digest("hex")}`;
     const now = Date.now();
     const cached = cache.get(key);
     if (cached && cached.expiresAt > now) {
@@ -219,14 +235,14 @@ function createRemoteAuthVerifier(options = {}) {
       );
       const user = res && typeof res.user === "object" ? res.user : null;
       if (!res || res.status !== "ok" || !user) {
-        cache.set(key, { expiresAt: now + 15000, allowed: false });
+        setCache(key, { expiresAt: now + 15000, allowed: false }, now);
         return { ok: false, message: "Token xác thực không hợp lệ hoặc đã hết hạn" };
       }
 
       const role = String(user.role || "").trim().toLowerCase();
       const perms = Array.isArray(user.permissions) ? user.permissions : [];
       const allowed = role === "super_admin" || perms.includes("devices.print");
-      cache.set(key, { expiresAt: now + (allowed ? 30000 : 15000), allowed });
+      setCache(key, { expiresAt: now + (allowed ? 30000 : 15000), allowed }, now);
       return {
         ok: allowed,
         message: allowed ? "ok" : "Tài khoản không có quyền devices.print",
@@ -239,7 +255,37 @@ function createRemoteAuthVerifier(options = {}) {
     }
   }
 
-  return { verify };
+  return { verify, _cache: cache };
+}
+
+async function verifyTokenOverwrite(authToken, legacyToken, rpcPost) {
+  const tok = String(authToken || "").trim();
+  const leg = String(legacyToken || "").trim();
+  if (!tok && !leg) {
+    return { ok: false, statusCode: 401, message: "Thiếu token xác thực để ghi đè token cục bộ" };
+  }
+  try {
+    const res = await rpcPost(
+      { action: "verify_auth", auth_token: tok, legacy_token: leg },
+      { timeoutMs: 10000 }
+    );
+    const user = res && typeof res.user === "object" ? res.user : null;
+    if (!res || res.status !== "ok" || !user) {
+      return { ok: false, statusCode: 401, message: "Token xác thực không hợp lệ hoặc đã hết hạn" };
+    }
+    const role = String(user.role || "").trim().toLowerCase();
+    const perms = Array.isArray(user.permissions) ? user.permissions : [];
+    if (role !== "super_admin" && !perms.includes("devices.print_host")) {
+      return { ok: false, statusCode: 403, message: "Tài khoản không có quyền devices.print_host" };
+    }
+    return { ok: true, statusCode: 200, message: "ok" };
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: 401,
+      message: `Lỗi xác thực token ghi đè: ${err && err.message ? err.message : String(err)}`,
+    };
+  }
 }
 
 async function pushTunnelUrlToSupabase(tunnelUrl, tokenStore, options = {}) {
@@ -439,6 +485,17 @@ function createCompatServer(options = {}) {
           message: ks.message,
         }, 503);
         return;
+      }
+      const existingTok = tokenStore.load() || {};
+      const existingAuth = String(existingTok.auth_token || "").trim();
+      const incomingAuth = String(data.auth_token || "").trim();
+      const incomingLegacy = String(data.legacy_token || "").trim();
+      if (Boolean(data.force_replace) || (existingAuth && incomingAuth !== existingAuth)) {
+        const check = await verifyTokenOverwrite(incomingAuth, incomingLegacy, rpcPost);
+        if (!check.ok) {
+          sendJson(req, res, { status: "error", message: check.message }, check.statusCode);
+          return;
+        }
       }
       const saved = mergeTokenSave(tokenStore, data);
       const tState = tunnelManager ? tunnelManager.getState() : null;

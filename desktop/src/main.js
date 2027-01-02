@@ -84,22 +84,25 @@ function getTokenStorePath() {
 function createEncryptedTokenStore() {
   const filePath = getTokenStorePath();
   const ENC_PREFIX = "SGL_SAFE_V1:";
+  let memState = { auth_token: "", legacy_token: "", webhook_url: "" };
 
   return {
     load() {
       try {
         if (!fs.existsSync(filePath)) {
-          return { auth_token: "", legacy_token: "", webhook_url: "" };
+          return { ...memState };
         }
         const raw = fs.readFileSync(filePath, "utf8");
-        if (!raw) return { auth_token: "", legacy_token: "", webhook_url: "" };
+        if (!raw) return { ...memState };
         let jsonStr = raw;
         if (raw.startsWith(ENC_PREFIX)) {
           if (!safeStorage.isEncryptionAvailable()) {
-            return { auth_token: "", legacy_token: "", webhook_url: "" };
+            return { ...memState };
           }
           const encBuf = Buffer.from(raw.slice(ENC_PREFIX.length), "base64");
           jsonStr = safeStorage.decryptString(encBuf);
+        } else if (!safeStorage.isEncryptionAvailable()) {
+          return { ...memState };
         }
         const parsed = JSON.parse(jsonStr);
         return {
@@ -108,22 +111,24 @@ function createEncryptedTokenStore() {
           webhook_url: String((parsed && parsed.webhook_url) || "").trim(),
         };
       } catch (_) {
-        return { auth_token: "", legacy_token: "", webhook_url: "" };
+        return { ...memState };
       }
     },
     save(nextObj) {
+      const normalized = {
+        auth_token: String((nextObj && nextObj.auth_token) || "").trim(),
+        legacy_token: String((nextObj && nextObj.legacy_token) || "").trim(),
+        webhook_url: String((nextObj && nextObj.webhook_url) || "").trim(),
+      };
+      memState = { ...normalized };
+      if (!safeStorage.isEncryptionAvailable()) {
+        console.warn("SGL Desktop: safeStorage encryption unavailable; keeping token in memory only and refusing plaintext disk write.");
+        return false;
+      }
       try {
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
-        const jsonStr = JSON.stringify({
-          auth_token: String((nextObj && nextObj.auth_token) || "").trim(),
-          legacy_token: String((nextObj && nextObj.legacy_token) || "").trim(),
-          webhook_url: String((nextObj && nextObj.webhook_url) || "").trim(),
-        });
-        let content = jsonStr;
-        if (safeStorage.isEncryptionAvailable()) {
-          const encBuf = safeStorage.encryptString(jsonStr);
-          content = ENC_PREFIX + encBuf.toString("base64");
-        }
+        const encBuf = safeStorage.encryptString(JSON.stringify(normalized));
+        const content = ENC_PREFIX + encBuf.toString("base64");
         fs.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
         return true;
       } catch (_) {
@@ -337,8 +342,12 @@ function buildAppMenu() {
         { role: "resetZoom", label: "Kích thước mặc định" },
         { type: "separator" },
         { role: "togglefullscreen", label: "Toàn màn hình" },
-        { type: "separator" },
-        { role: "toggleDevTools", label: "Công cụ nhà phát triển (DevTools)" },
+        ...(!app.isPackaged || process.env.SGL_ENABLE_DEVTOOLS === "1"
+          ? [
+              { type: "separator" },
+              { role: "toggleDevTools", label: "Công cụ nhà phát triển (DevTools)" },
+            ]
+          : []),
       ],
     },
     {
@@ -554,7 +563,9 @@ function wireSecurityAndContextMenu(win) {
 
   win.webContents.on("will-navigate", (event, targetUrl) => {
     if (!targetUrl) return;
-    if (bridgeOrigin && targetUrl.startsWith(bridgeOrigin)) return;
+    try {
+      if (bridgeOrigin && new URL(targetUrl).origin === bridgeOrigin) return;
+    } catch (_) {}
     event.preventDefault();
     if (/^anydesk:\d+$/i.test(targetUrl)) {
       const adId = targetUrl.replace(/^anydesk:/i, "");

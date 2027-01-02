@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import secrets
 import tempfile
+import warnings
 from typing import Any
 
 DPAPI_FORMAT_TAG = "sgl_dpapi_v1"
@@ -128,16 +130,27 @@ def save_token_dict(token_path: str, payload: dict[str, Any], base_dir: str | No
                 "protected_b64": base64.b64encode(protected).decode("ascii"),
             }
         else:
+            warnings.warn(
+                "Windows DPAPI unavailable; storing SGL local token with 0600 file permissions (plaintext JSON).",
+                RuntimeWarning,
+            )
             envelope = payload
 
-        fd, tmp_path = tempfile.mkstemp(prefix=".sgl_tok_", suffix=".tmp", dir=target_dir)
+        if os.name == "nt":
+            fd, tmp_path = tempfile.mkstemp(prefix=".sgl_tok_", suffix=".tmp", dir=target_dir)
+        else:
+            for _ in range(16):
+                candidate = os.path.join(target_dir, f".sgl_tok_{secrets.token_hex(8)}.tmp")
+                try:
+                    fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    tmp_path = candidate
+                    break
+                except FileExistsError:
+                    continue
+            if tmp_path is None:
+                raise OSError("Could not create unique temp token file")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(envelope, f, ensure_ascii=False, indent=2)
-        if os.name != "nt":
-            try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
         os.replace(tmp_path, token_path)
         return True
     except Exception:

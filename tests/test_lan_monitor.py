@@ -20,8 +20,8 @@ from sgl_manager.lan_monitor import (
 )
 
 
-def _http_request(url: str, method: str = "GET"):
-    req = urllib.request.Request(url, method=method)
+def _http_request(url: str, method: str = "GET", headers: dict | None = None):
+    req = urllib.request.Request(url, method=method, headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
@@ -244,6 +244,35 @@ class TestLanMonitorHTTPServer(unittest.TestCase):
         self.assertTrue(ok)
         self.addCleanup(srv.stop)
         self.assertGreater(srv.port, busy_port)
+
+    def test_optional_monitor_token_auth(self):
+        with patch.dict(os.environ, {"SGL_LAN_MONITOR_TOKEN": "tok-lan-secret", "SGL_LAN_MONITOR_BIND": "127.0.0.1"}):
+            srv = LanMonitorServer(lambda: {"devices": []}, port=0)
+            self.assertEqual(srv.bind_host, "127.0.0.1")
+            ok, _ = srv.start()
+            self.assertTrue(ok)
+            self.addCleanup(srv.stop)
+
+            base = f"http://127.0.0.1:{srv.port}"
+            st_no_tok, _, _ = _http_request(f"{base}/api/devices")
+            self.assertEqual(st_no_tok, 401)
+
+            st_bad_tok, _, _ = _http_request(f"{base}/api/devices", headers={"X-SGL-Monitor-Token": "wrong"})
+            self.assertEqual(st_bad_tok, 401)
+
+            st_hdr_ok, _, body_hdr = _http_request(
+                f"{base}/api/devices", headers={"X-SGL-Monitor-Token": "tok-lan-secret"}
+            )
+            self.assertEqual(st_hdr_ok, 200)
+            self.assertEqual(json.loads(body_hdr).get("devices"), [])
+
+            st_qs_ok, _, body_qs = _http_request(f"{base}/api/devices?token=tok-lan-secret")
+            self.assertEqual(st_qs_ok, 200)
+            self.assertEqual(json.loads(body_qs).get("devices"), [])
+
+            st_html_ok, _, html_body = _http_request(f"{base}/?token=tok-lan-secret")
+            self.assertEqual(st_html_ok, 200)
+            self.assertIn("X-SGL-Monitor-Token", html_body)
 
 
 class TestLanInstallerMonitorIntegration(unittest.TestCase):
