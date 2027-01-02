@@ -210,9 +210,9 @@ function testResponsiveAndA11yCss() {
   assert.match(m960, /\.sidebar-quick-links\s+\.sidebar-link\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;[^}]*width:\s*auto;/, ".sidebar-quick-links .sidebar-link must stay compact inline at <= 960px");
   assert.match(m960, /\.workspace-header\s*\{[^}]*position:\s*static;/, ".workspace-header must be position: static at <= 960px");
 
-  // Consistent :focus-visible ring
-  const focusVisibleBlock = css.match(/:is\([\s\S]*?\):focus-visible\s*\{[^}]*\}/);
-  assert.ok(focusVisibleBlock, "Missing consistent :is(...):focus-visible rule");
+  // Consistent :focus-visible ring using :where() so component-level overrides win
+  const focusVisibleBlock = css.match(/:where\([\s\S]*?\):focus-visible\s*\{[^}]*\}/);
+  assert.ok(focusVisibleBlock, "Missing consistent :where(...):focus-visible rule");
   for (const sel of ["button", "a", "summary", "input", "select", "textarea", ".btn", ".nav-tab", ".sidebar-link", ".kpi-card", ".modal-close-btn", ".copy-chip", ".cell-copy-btn", ".iot-mini-btn", ".search-clear-btn", '[tabindex]:not([tabindex="-1"])']) {
     assert.ok(focusVisibleBlock[0].includes(sel), `:focus-visible selector missing ${sel}`);
   }
@@ -220,10 +220,11 @@ function testResponsiveAndA11yCss() {
 
   // Touch targets
   assert.match(css, /\.iot-mini-btn\s*\{[^}]*min-width:\s*30px;[^}]*min-height:\s*30px;/, ".iot-mini-btn must enforce min-width/min-height 30px");
+  assert.match(css, /padding-left:\s*35px;\s*padding-right:\s*42px;/, ".search-box must reserve padding-right: 42px for 30px .search-clear-btn");
   assert.match(css, /\.search-clear-btn\s*\{[^}]*min-width:\s*30px;[^}]*min-height:\s*30px;/, ".search-clear-btn must enforce min-width/min-height 30px");
   assert.match(css, /(?:^|\n)input\[type="checkbox"\]\s*\{[^}]*width:\s*17px;[^}]*height:\s*17px;/, 'input[type="checkbox"] must be 17px x 17px');
 
-  // Button reset: preserve .copy-chip pill/mono styling, reset only button.cell-copy-btn
+  // Button reset: preserve .copy-chip pill/mono styling, wrap cell-copy-btn reset in :where()
   const copyChipBtnBlock = css.match(/button\.copy-chip\s*\{[^}]*\}/);
   assert.ok(copyChipBtnBlock, "Missing button.copy-chip rule");
   assert.match(copyChipBtnBlock[0], /text-align:\s*left;/);
@@ -232,10 +233,10 @@ function testResponsiveAndA11yCss() {
   for (const stripped of [/background:\s*transparent/, /border:\s*none/, /padding:\s*0/, /font-family:\s*inherit/]) {
     assert.doesNotMatch(copyChipBtnBlock[0], stripped, `button.copy-chip must not strip .copy-chip pill/mono style (${stripped})`);
   }
-  const cellCopyBtnBlock = css.match(/button\.cell-copy-btn\s*\{[^}]*\}/);
-  assert.ok(cellCopyBtnBlock, "Missing button.cell-copy-btn reset rule");
+  const cellCopyBtnBlock = css.match(/:where\(button\.cell-copy-btn\)\s*\{[^}]*\}/);
+  assert.ok(cellCopyBtnBlock, "Missing :where(button.cell-copy-btn) reset rule");
   for (const req of [/background:\s*transparent;/, /border:\s*none;/, /padding:\s*0;/, /font-family:\s*inherit;/]) {
-    assert.match(cellCopyBtnBlock[0], req, `button.cell-copy-btn must include ${req}`);
+    assert.match(cellCopyBtnBlock[0], req, `:where(button.cell-copy-btn) must include ${req}`);
   }
 
   // prefers-reduced-motion: reduce must live at the very end without !important

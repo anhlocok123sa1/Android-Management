@@ -1963,7 +1963,7 @@ table.device-table-v2 td {
 .search-field .search-box {
   width: 100%;
   padding-left: 35px;
-  padding-right: 36px;
+  padding-right: 42px;
 }
 
 .search-clear-btn {
@@ -2286,7 +2286,7 @@ button.copy-chip {
   appearance: none;
 }
 
-button.cell-copy-btn {
+:where(button.cell-copy-btn) {
   background: transparent;
   border: none;
   padding: 0;
@@ -4654,7 +4654,7 @@ input[type="checkbox"] {
   height: 17px;
 }
 
-:is(button, a, summary, input, select, textarea, .btn, .nav-tab, .sidebar-link, .kpi-card, .modal-close-btn, .copy-chip, .cell-copy-btn, .iot-mini-btn, .search-clear-btn, [tabindex]:not([tabindex="-1"])):focus-visible {
+:where(button, a, summary, input, select, textarea, .btn, .nav-tab, .sidebar-link, .kpi-card, .modal-close-btn, .copy-chip, .cell-copy-btn, .iot-mini-btn, .search-clear-btn, [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--accent-cyan);
   outline-offset: 2px;
 }
