@@ -5986,16 +5986,16 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
   var wroteAnyCell = false;
 
   if (cAd > 0 && cleanAd) {
-    sheet.getRange(targetRow, cAd).setValue(String(cleanAd));
+    sheet.getRange(targetRow, cAd).setValue(sanitizeSheetCell(String(cleanAd)));
     wroteAnyCell = true;
   }
   if (cMac > 0 && realMac) {
-    sheet.getRange(targetRow, cMac).setValue(String(realMac));
+    sheet.getRange(targetRow, cMac).setValue(sanitizeSheetCell(String(realMac)));
     wroteAnyCell = true;
   }
   if (cIot > 0) {
     if (cleanIot) {
-      sheet.getRange(targetRow, cIot).setValue(String(cleanIot));
+      sheet.getRange(targetRow, cIot).setValue(sanitizeSheetCell(String(cleanIot)));
       wroteAnyCell = true;
     } else if (allowClearIot && matchedRow > 0) {
       sheet.getRange(targetRow, cIot).clearContent();
@@ -6003,7 +6003,7 @@ function trySyncDeviceToExternalSheet(deviceObj, forceManual, cachedSs) {
     }
   }
   if (cIcs > 0 && cleanIcs) {
-    sheet.getRange(targetRow, cIcs).setValue(String(cleanIcs));
+    sheet.getRange(targetRow, cIcs).setValue(sanitizeSheetCell(String(cleanIcs)));
     wroteAnyCell = true;
   }
   if (!wroteAnyCell) {
@@ -6159,20 +6159,24 @@ function syncDevicesBatchToExternalSheet(devicesList, forceManual) {
       var targetRow = startRow + targetIdx;
 
       if (cAd > 0 && item.cleanAd) {
-        sheet.getRange(targetRow, cAd).setValue(String(item.cleanAd));
-        values[targetIdx][cAd - 1] = String(item.cleanAd);
+        var safeAd = sanitizeSheetCell(String(item.cleanAd));
+        sheet.getRange(targetRow, cAd).setValue(safeAd);
+        values[targetIdx][cAd - 1] = safeAd;
       }
       if (cMac > 0 && item.realMac) {
-        sheet.getRange(targetRow, cMac).setValue(String(item.realMac));
-        values[targetIdx][cMac - 1] = String(item.realMac);
+        var safeMac = sanitizeSheetCell(String(item.realMac));
+        sheet.getRange(targetRow, cMac).setValue(safeMac);
+        values[targetIdx][cMac - 1] = safeMac;
       }
       if (cIot > 0 && item.cleanIot) {
-        sheet.getRange(targetRow, cIot).setValue(String(item.cleanIot));
-        values[targetIdx][cIot - 1] = String(item.cleanIot);
+        var safeIot = sanitizeSheetCell(String(item.cleanIot));
+        sheet.getRange(targetRow, cIot).setValue(safeIot);
+        values[targetIdx][cIot - 1] = safeIot;
       }
       if (cIcs > 0 && item.cleanIcs) {
-        sheet.getRange(targetRow, cIcs).setValue(String(item.cleanIcs));
-        values[targetIdx][cIcs - 1] = String(item.cleanIcs);
+        var safeIcs = sanitizeSheetCell(String(item.cleanIcs));
+        sheet.getRange(targetRow, cIcs).setValue(safeIcs);
+        values[targetIdx][cIcs - 1] = safeIcs;
       }
       syncedCount++;
     }
@@ -6296,6 +6300,39 @@ function handleSyncDeviceToExternalSheet(params) {
  * Cầu nối gọn nhẹ cho Android Box APK (bản Supabase): sau khi Box đăng ký trực tiếp lên Supabase
  * và nhận về thông tin dự án + IoT + MAC + Mã ICS, Box gọi action này để tự động điền sang Google Sheet ngoài.
  */
+function getKnownDeviceProjectForExternalSync(cleanMac) {
+  try {
+    var devicesSheet = getSheet("Devices");
+    if (!devicesSheet) return "";
+    var lastRow = devicesSheet.getLastRow();
+    if (lastRow < 2) return "";
+    var headers = getSheetHeaders(devicesSheet);
+    var macIdx = -1;
+    var projIdx = -1;
+    for (var h = 0; h < headers.length; h++) {
+      var colName = String(headers[h] || "").trim().toLowerCase();
+      if (colName === "mac") macIdx = h;
+      else if (colName === "project") projIdx = h;
+    }
+    if (macIdx === -1 || projIdx === -1) return "";
+    var maxIdx = Math.max(macIdx, projIdx);
+    var rows = devicesSheet.getRange(2, 1, lastRow - 1, maxIdx + 1).getValues();
+    for (var r = 0; r < rows.length; r++) {
+      var rowMac = String(rows[r][macIdx] || "").trim().replace(/[:\-]/g, "").toUpperCase();
+      if (rowMac === cleanMac) {
+        var knownProj = String(rows[r][projIdx] || "").trim();
+        if (knownProj && knownProj.toLowerCase() !== "kho thiết bị" && knownProj.length <= 100 && !/^[=+\-@\t\r]/.test(knownProj)) {
+          return knownProj;
+        }
+        return "";
+      }
+    }
+  } catch (e) {
+    Logger.log("getKnownDeviceProjectForExternalSync warning: " + e.message);
+  }
+  return "";
+}
+
 function handleBoxExternalSync(params) {
   var cleanMac = String(params.mac || "").trim().replace(/[:\-]/g, "").toUpperCase();
   if (!cleanMac || !/^[0-9A-F]{12}$/.test(cleanMac) || isPlaceholderMac(cleanMac)) {
@@ -6306,9 +6343,56 @@ function handleBoxExternalSync(params) {
     };
   }
 
+  var cleanAnydesk = normalizeAnydeskId(params.anydesk_id);
+  if (cleanAnydesk && !/^\d{7,12}$/.test(cleanAnydesk)) {
+    return {
+      status: "error",
+      code: "INVALID_INPUT",
+      message: "Mã AnyDesk không hợp lệ (chỉ chấp nhận 7-12 chữ số)."
+    };
+  }
+
+  var cleanIot = String(params.iot_id || "").trim();
+  if (cleanIot === "-") cleanIot = "";
+  if (cleanIot && (!/^[A-Za-z0-9._-]{1,32}$/.test(cleanIot) || /^[=+\-@\t\r]/.test(cleanIot))) {
+    return {
+      status: "error",
+      code: "INVALID_INPUT",
+      message: "Mã IoT không hợp lệ."
+    };
+  }
+
+  var cleanIcs = String(params.mac_ics || "").trim();
+  if (cleanIcs === "-") cleanIcs = "";
+  if (cleanIcs && !/^[0-9A-Fa-f]{12,24}$/.test(cleanIcs)) {
+    return {
+      status: "error",
+      code: "INVALID_INPUT",
+      message: "Mã ICS không hợp lệ (chỉ chấp nhận 12-24 ký tự hex)."
+    };
+  }
+
+  var cleanProject = String(params.project || "").trim();
+  if (cleanProject && (/^[=+\-@\t\r]/.test(cleanProject) || cleanProject.length > 100)) {
+    return {
+      status: "error",
+      code: "INVALID_INPUT",
+      message: "Tên dự án không hợp lệ."
+    };
+  }
+
   try {
     var cache = CacheService.getScriptCache();
+    var macRateKey = "sgl_box_ext_sync_mac_v1_" + cleanMac;
     var rateKey = "sgl_box_ext_sync_rate_v1";
+    var macCnt = parseInt(cache.get(macRateKey) || "0", 10);
+    if (macCnt >= 5) {
+      return {
+        status: "error",
+        code: "RATE_LIMITED",
+        message: "Thiết bị đã vượt quá giới hạn đẩy Sheet ngoài (5 lần/phút), vui lòng thử lại sau."
+      };
+    }
     var cnt = parseInt(cache.get(rateKey) || "0", 10);
     if (cnt >= 120) {
       return {
@@ -6317,6 +6401,7 @@ function handleBoxExternalSync(params) {
         message: "Quá giới hạn tần suất đẩy Sheet ngoài, vui lòng thử lại sau."
       };
     }
+    cache.put(macRateKey, String(macCnt + 1), 60);
     cache.put(rateKey, String(cnt + 1), 60);
   } catch (rateErr) {}
 
@@ -6331,12 +6416,15 @@ function handleBoxExternalSync(params) {
   }
 
   try {
+    // Ưu tiên dự án đã xác nhận trong sheet Devices nếu có (chỉ tin project từ Box khi chưa có dòng hoặc đang ở Kho thiết bị)
+    var trustedProject = getKnownDeviceProjectForExternalSync(cleanMac);
+    var effectiveProject = trustedProject || cleanProject;
     var extRes = trySyncDeviceToExternalSheet({
       mac: cleanMac,
-      anydesk_id: normalizeAnydeskId(params.anydesk_id),
-      iot_id: String(params.iot_id || "").trim(),
-      mac_ics: String(params.mac_ics || "").trim(),
-      project: String(params.project || "").trim()
+      anydesk_id: cleanAnydesk,
+      iot_id: cleanIot,
+      mac_ics: cleanIcs,
+      project: effectiveProject
     }, false);
 
     return {
