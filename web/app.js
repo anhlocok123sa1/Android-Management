@@ -29,6 +29,14 @@ function normalizeMacKey(mac) {
   return String(mac || "").trim().replace(/[:\-\s]/g, "").toUpperCase();
 }
 
+function formatMacDisplayHtml(mac) {
+  const norm = normalizeMacKey(mac);
+  if (/^[0-9A-F]{12}$/.test(norm)) {
+    return `<span class="mac-prefix">${norm.slice(0, 6)}</span><span class="mac-tail">${norm.slice(6)}</span>`;
+  }
+  return escapeHtml(String(mac || ""));
+}
+
 function normalizeAnydeskKey(ad) {
   return String(ad || "").replace(/\D/g, "");
 }
@@ -1711,6 +1719,20 @@ function renderKillSwitchUI() {
 }
 
 async function fetchPublicSystemStatus() {
+  const badge = typeof document !== "undefined" ? document.getElementById("loginStatusBadge") : null;
+  const detail = typeof document !== "undefined" ? document.getElementById("loginStatusDetail") : null;
+  const setStatus = (text, cls, msg) => {
+    if (badge) {
+      badge.textContent = text;
+      if (badge.classList && typeof badge.classList.remove === "function") {
+        badge.classList.remove("is-online", "is-offline", "is-warn");
+      }
+      if (badge.classList && typeof badge.classList.add === "function") {
+        badge.classList.add(cls);
+      }
+    }
+    if (detail) detail.textContent = msg;
+  };
   try {
     const res = await apiSupabaseRpc(
       { action: "get_system_status" },
@@ -1718,8 +1740,17 @@ async function fetchPublicSystemStatus() {
     );
     if (res && res.status === "ok" && res.kill_switch) {
       updateKillSwitchState(res.kill_switch);
+      if (res.kill_switch.enabled) {
+        const meta = formatKillSwitchMeta(res.kill_switch);
+        const msg = res.kill_switch.message || DEFAULT_KILL_SWITCH_MSG;
+        setStatus("ĐANG NGẮT PHÍCH CẮM", "is-offline", meta ? `${msg} (${meta})` : msg);
+      } else {
+        setStatus("HOẠT ĐỘNG", "is-online", "Hệ thống sẵn sàng nhận kết nối.");
+      }
     }
-  } catch (e) {}
+  } catch (e) {
+    setStatus("CHƯA KẾT NỐI", "is-warn", "Chưa kết nối được máy chủ trạng thái. Vui lòng thử lại.");
+  }
 }
 
 function handleSystemDisabledResponse(data) {
@@ -3334,7 +3365,7 @@ function renderDeviceTable(options = {}) {
             <button type="button" class="copy-chip cell-trunc" style="color:var(--accent-green-text); font-weight:700;" data-action="copy-text" data-copy="${safeAd}" data-copy-msg="Đã chép AnyDesk: ${safeAd}" title="Bấm để sao chép AnyDesk ID: ${safeAd || 'Chưa có'}">${safeAd || "Chưa có"}</button>
             ${isPendingMac
               ? `<span class="mac-pending-chip" title="Đang chờ Box (${safeAd}) gửi tín hiệu lần đầu để tự động điền MAC thật">${icClock}<span>Tự lấy MAC</span></span>`
-              : `<button type="button" class="cell-sub mono cell-trunc cell-copy-btn" data-action="copy-text" data-copy="${safeMac}" data-copy-msg="Đã chép MAC: ${safeMac}" title="Bấm sao chép MAC: ${safeMac}">MAC: ${safeMac}</button>`
+              : `<button type="button" class="cell-sub mono cell-trunc cell-copy-btn" data-action="copy-text" data-copy="${safeMac}" data-copy-msg="Đã chép MAC: ${safeMac}" title="Bấm sao chép MAC: ${safeMac}">MAC: ${formatMacDisplayHtml(mac)}</button>`
             }
           </div>
         </td>

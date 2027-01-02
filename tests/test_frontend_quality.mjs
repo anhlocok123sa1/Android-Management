@@ -366,6 +366,124 @@ function testSemanticCopyButtonsAndModalFocusTrap() {
   console.log("✅ Semantic copy buttons, modal focus stack, Escape & Tab trap passed");
 }
 
+function testIndustrialBenchIdentity() {
+  const html = read("web/index.html");
+  const css = read("web/styles.css");
+  const appJs = read("web/app.js");
+
+  // 1. Live Login Status Card replaces fake SYNC 99.8% telemetry bars
+  assert.doesNotMatch(html, /SYNC 99\.8%/, "web/index.html must not contain hardcoded SYNC 99.8%");
+  assert.doesNotMatch(html, /telemetry-bars/, "web/index.html must not contain decorative telemetry-bars");
+  assert.match(html, /<div[^>]*id="loginStatusCard"/, "Missing #loginStatusCard");
+  assert.doesNotMatch(html, /<div[^>]*id="loginStatusCard"[^>]*aria-hidden=/, "#loginStatusCard must not set aria-hidden");
+  assert.match(html, /<span[^>]*id="loginStatusBadge"[^>]*aria-live="polite"[^>]*>ĐANG KIỂM TRA\.\.\.<\/span>/, "Missing #loginStatusBadge with aria-live=polite");
+  assert.match(html, /<div[^>]*id="loginStatusDetail"[^>]*class="telemetry-detail"/, "Missing #loginStatusDetail");
+
+  // 2. CSS cleanup, tabular-nums, MAC grouping, calm row actions
+  assert.doesNotMatch(css, /\.telemetry-bars/, "web/styles.css must remove unused .telemetry-bars rules");
+  assert.match(css, /\.telemetry-detail\s*\{/, "Missing .telemetry-detail style");
+  assert.match(css, /\.telemetry-sync\.is-online\s*\{/, "Missing .telemetry-sync.is-online style");
+  assert.match(css, /\.telemetry-sync\.is-offline\s*\{/, "Missing .telemetry-sync.is-offline style");
+  assert.match(css, /\.telemetry-sync\.is-warn\s*\{/, "Missing .telemetry-sync.is-warn style");
+  const tabularMatch = css.match(/([^{}]+)\{[^}]*font-variant-numeric:\s*tabular-nums;/);
+  assert.ok(tabularMatch, "Missing font-variant-numeric: tabular-nums; rule in web/styles.css");
+  for (const sel of [".mono", ".kpi-val", ".kpi-value", "table", ".telemetry-stat-val", ".badge", ".role-pill"]) {
+    assert.ok(tabularMatch[1].includes(sel), `tabular-nums rule missing selector ${sel}`);
+  }
+  assert.match(css, /\.mac-prefix\s*\{[^}]*color:\s*var\(--text-muted\);/, "Missing .mac-prefix muted token style");
+  assert.match(css, /\.mac-tail\s*\{[^}]*color:\s*var\(--text-primary\);/, "Missing .mac-tail primary bold token style");
+  assert.match(css, /\.row-actions-group\s+\.btn-outline\s*\{[^}]*border-color:\s*transparent;[^}]*background:\s*transparent;/, "Resting row outline action must lower chrome");
+  assert.match(css, /tbody tr:hover\s+\.row-actions-group\s+\.btn-outline/, "Missing tr:hover restore selector for row outline actions");
+  assert.match(css, /tbody tr:focus-within\s+\.row-actions-group\s+\.btn-outline/, "Missing tr:focus-within restore selector for row outline actions");
+  assert.match(css, /\.row-actions-group\s+\.btn-outline:focus-visible/, "Missing :focus-visible restore selector for row outline actions");
+
+  // 3. Deduplicated QA toolbar button (sidebar + KPI card only)
+  const qaCalls = html.match(/openQaStatsModal\(\)/g) || [];
+  assert.equal(qaCalls.length, 2, `Expected openQaStatsModal() exactly twice in web/index.html, got ${qaCalls.length}`);
+
+  // 4. Runtime test formatMacDisplayHtml + renderDeviceTable preserves raw data-copy
+  const macHelpers = appJs.match(/function normalizeMacKey\([\s\S]*?\n\}\s*\n\s*function formatMacDisplayHtml\([\s\S]*?\n\}/);
+  assert.ok(macHelpers, "Missing normalizeMacKey / formatMacDisplayHtml in web/app.js");
+  const ctx = {
+    escapeHtml: (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  };
+  vm.runInNewContext(macHelpers[0], ctx);
+  assert.equal(
+    ctx.formatMacDisplayHtml("aabbcc112233"),
+    '<span class="mac-prefix">AABBCC</span><span class="mac-tail">112233</span>'
+  );
+  assert.equal(
+    ctx.formatMacDisplayHtml("aa:bb:cc:11:22:33"),
+    '<span class="mac-prefix">AABBCC</span><span class="mac-tail">112233</span>'
+  );
+  assert.equal(ctx.formatMacDisplayHtml("<script>"), "&lt;script&gt;");
+
+  const tblStart = appJs.indexOf("function renderDeviceTable(");
+  const tblEnd = appJs.indexOf("\nfunction ", tblStart + 10);
+  const tblSrc = appJs.slice(tblStart, tblEnd);
+  assert.match(
+    tblSrc,
+    /data-copy="\$\{safeMac\}"[^>]*>MAC: \$\{formatMacDisplayHtml\(mac\)\}<\/button>/,
+    "renderDeviceTable must keep full data-copy=${safeMac} while rendering grouped MAC HTML"
+  );
+
+  // 5. Runtime test fetchPublicSystemStatus live states
+  const fnMatch = appJs.match(/async function fetchPublicSystemStatus\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "Missing fetchPublicSystemStatus in web/app.js");
+  const makeStatusEl = () => {
+    const set = new Set();
+    return {
+      textContent: "",
+      classList: {
+        add: (...c) => c.forEach((x) => set.add(x)),
+        remove: (...c) => c.forEach((x) => set.delete(x)),
+        contains: (c) => set.has(c),
+      },
+    };
+  };
+  const badge = makeStatusEl();
+  const detail = makeStatusEl();
+  let mockRpc = async () => ({ status: "ok", kill_switch: { enabled: false } });
+  let ksCalls = 0;
+  const sCtx = {
+    DEFAULT_SUPABASE_WEBHOOK: "https://example.invalid/rpc",
+    DEFAULT_KILL_SWITCH_MSG: "Hệ thống đang tạm ngưng.",
+    document: { getElementById: (id) => (id === "loginStatusBadge" ? badge : id === "loginStatusDetail" ? detail : null) },
+    apiSupabaseRpc: () => mockRpc(),
+    updateKillSwitchState: () => { ksCalls += 1; },
+    formatKillSwitchMeta: (ks) => (ks.updated_at ? `Cập nhật lúc ${ks.updated_at}` : ""),
+  };
+  vm.runInNewContext(fnMatch[0], sCtx);
+
+  return (async () => {
+    await sCtx.fetchPublicSystemStatus();
+    assert.equal(ksCalls, 1);
+    assert.equal(badge.textContent, "HOẠT ĐỘNG");
+    assert.equal(badge.classList.contains("is-online"), true);
+    assert.equal(detail.textContent, "Hệ thống sẵn sàng nhận kết nối.");
+
+    mockRpc = async () => ({ status: "ok", kill_switch: { enabled: true, message: "Bảo trì", updated_at: "2027-01-02T08:00:00Z" } });
+    await sCtx.fetchPublicSystemStatus();
+    assert.equal(badge.textContent, "ĐANG NGẮT PHÍCH CẮM");
+    assert.equal(badge.classList.contains("is-offline"), true);
+    assert.equal(badge.classList.contains("is-online"), false);
+    assert.match(detail.textContent, /Bảo trì.*2027-01-02T08:00:00Z/);
+
+    mockRpc = async () => { throw new Error("network down"); };
+    await sCtx.fetchPublicSystemStatus();
+    assert.equal(badge.textContent, "CHƯA KẾT NỐI");
+    assert.equal(badge.classList.contains("is-warn"), true);
+    assert.equal(badge.classList.contains("is-offline"), false);
+    assert.equal(detail.textContent, "Chưa kết nối được máy chủ trạng thái. Vui lòng thử lại.");
+
+    // Guard when elements are absent
+    sCtx.document = { getElementById: () => null };
+    mockRpc = async () => ({ status: "ok", kill_switch: { enabled: false } });
+    await sCtx.fetchPublicSystemStatus();
+    console.log("✅ Industrial bench identity (live login status, tabular-nums, MAC grouping, calm row actions) passed");
+  })();
+}
+
 testAllCssVarsDefined();
 testSemanticHtmlAndFoldedMinorFixes();
 testErrorToastsSetIsErrorFlag();
@@ -374,3 +492,4 @@ testLanMonitorMobileLabelsAndA11y();
 testWcagContrastAndSemanticStatusColors();
 testResponsiveAndA11yCss();
 testSemanticCopyButtonsAndModalFocusTrap();
+await testIndustrialBenchIdentity();

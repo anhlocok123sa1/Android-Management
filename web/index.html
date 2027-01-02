@@ -59,37 +59,31 @@
             Theo dõi trạng thái Heartbeat thời gian thực, đẩy kịch bản triển khai OTA hàng loạt, in tem mã vạch xưởng và tổng hợp sản lượng QA từng dự án trên một giao diện thống nhất.
           </p>
 
-          <div class="telemetry-card" aria-hidden="true">
+          <div class="telemetry-card" id="loginStatusCard">
             <div class="telemetry-head">
               <span class="telemetry-label">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
-                TRẠNG THÁI MẠNG TRUYỀN THANH
+                TRẠNG THÁI HỆ THỐNG
               </span>
-              <span class="telemetry-sync mono">SYNC 99.8%</span>
+              <span id="loginStatusBadge" class="telemetry-sync mono" aria-live="polite">ĐANG KIỂM TRA...</span>
             </div>
             <div class="telemetry-stats">
               <div class="telemetry-stat">
-                <span class="telemetry-stat-label">Kết nối Cloud</span>
-                <strong class="telemetry-stat-val is-emerald mono">24/7</strong>
+                <span class="telemetry-stat-label">Backend</span>
+                <strong class="telemetry-stat-val is-emerald mono">Supabase RPC</strong>
               </div>
               <div class="telemetry-stat">
-                <span class="telemetry-stat-label">Đồng bộ Delta</span>
+                <span class="telemetry-stat-label">Chu kỳ Delta</span>
                 <strong class="telemetry-stat-val is-amber mono">10 giây</strong>
               </div>
               <div class="telemetry-stat">
                 <span class="telemetry-stat-label">Xác thực</span>
-                <strong class="telemetry-stat-val is-cyan mono">SHA-256</strong>
+                <strong class="telemetry-stat-val is-cyan mono">Bcrypt / SHA-256</strong>
               </div>
             </div>
-            <div class="telemetry-bars">
-              <span style="--h:42%"></span><span style="--h:65%"></span><span style="--h:54%"></span><span style="--h:82%" class="is-cyan"></span>
-              <span style="--h:70%"></span><span style="--h:88%"></span><span style="--h:58%"></span><span style="--h:76%"></span>
-              <span style="--h:94%" class="is-cyan"></span><span style="--h:72%"></span><span style="--h:85%"></span><span style="--h:100%"></span>
-              <span style="--h:78%"></span><span style="--h:88%"></span><span style="--h:64%"></span><span style="--h:84%"></span>
-              <span style="--h:94%" class="is-cyan"></span><span style="--h:74%"></span><span style="--h:90%"></span><span style="--h:82%"></span>
-            </div>
+            <div id="loginStatusDetail" class="telemetry-detail">Đang kiểm tra kết nối máy chủ điều hành...</div>
           </div>
         </div>
 
@@ -717,9 +711,6 @@
               <button type="button" class="btn btn-purple btn-sm" data-perm="devices.import" onclick="openBulkImportOldProjectModal()">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
                 <span>Thêm Dự Án Cũ</span>
-              </button>
-              <button type="button" class="btn btn-outline btn-sm" data-perm="qa.view" onclick="openQaStatsModal()" title="Xem tổng số Box đã QA theo từng tháng và từng dự án">
-                <span>QA Tháng</span>
               </button>
               <button type="button" class="btn btn-outline btn-sm" data-perm="devices.view" onclick="exportCurrentViewCsv()">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><polyline points="7 10 12 15 17 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="12" y1="15" x2="12" y2="3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
