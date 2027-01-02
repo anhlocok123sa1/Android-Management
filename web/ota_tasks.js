@@ -209,7 +209,7 @@ function addBuilderStep(actionType) {
   }
 
   const samples = {
-    install_apk: { action: "install_apk", params: { file: "radio.apk" } },
+    install_apk: { action: "install_apk", params: { file: "radio.apk", sha256: "<DIEN_SHA256_APK_64_HEX>" } },
     uninstall_pkg: { action: "uninstall_pkg", params: { package: "vn.phitn.app.radiostation" } },
     shell_cmd: { action: "shell_cmd", params: { cmd: "am force-stop vn.phitn.app.radiostation" } },
     start_app: { action: "start_app", params: { package: "com.app.ics_content_management" } },
@@ -434,9 +434,14 @@ function applyStage1AnydeskWizard() {
   if (descEl) descEl.value = `GĐ1: ${parts.join(" + ")} (giữ nguyên mọi app & dự án)`;
   if (jsonEl) jsonEl.value = JSON.stringify(steps, null, 2);
 
+  const shaHint = (anydeskUrl || adcontrolUrl)
+    ? ' Lưu ý: APK bảo mật yêu cầu bổ sung "sha256" vào cả bước download_apk và install_apk.'
+    : "";
   if (feedbackEl) {
-    feedbackEl.textContent = `✔ Đã tạo JSON gồm ${steps.length} bước. Bấm "Lưu kịch bản lên Cloud" để lưu về Supabase.`;
+    feedbackEl.textContent = `✔ Đã tạo JSON gồm ${steps.length} bước. Bấm "Lưu kịch bản lên Cloud" để lưu về Supabase.${shaHint}`;
     feedbackEl.classList.remove("is-error");
   }
-  showToast("✔ Đã tạo JSON kịch bản GĐ1 — hãy bấm 'Lưu kịch bản lên Cloud'!");
+  showToast((anydeskUrl || adcontrolUrl)
+    ? "⚠ Đã tạo JSON GĐ1 — cần bổ sung sha256 vào bước download_apk/install_apk cho APK bảo mật trước khi lưu!"
+    : "✔ Đã tạo JSON kịch bản GĐ1 — hãy bấm 'Lưu kịch bản lên Cloud'!");
 }

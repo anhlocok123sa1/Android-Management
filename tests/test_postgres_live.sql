@@ -37,6 +37,8 @@ DECLARE
   v_ticket      TEXT;
   v_ad          TEXT;
   v_cnt         INTEGER;
+  v_ram         NUMERIC;
+  v_storage     NUMERIC;
   v_fail_before INTEGER;
   v_fail_after  INTEGER;
   v_i           INTEGER;
@@ -109,6 +111,15 @@ BEGIN
   ));
   IF v_res->>'status' <> 'ok' OR coalesce((v_res->>'processed')::INTEGER, 0) <> 1 THEN
     RAISE EXCEPTION 'FAIL #2b: authenticated batch_heartbeat returned %', v_res;
+  END IF;
+
+  SELECT ram_mb, storage_mb INTO v_ram, v_storage
+  FROM public.heartbeats
+  WHERE mac = 'AABBCCDDEEFF'
+  ORDER BY id DESC
+  LIMIT 1;
+  IF NOT FOUND OR v_ram IS DISTINCT FROM 0 OR v_storage IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL #2c: malformed batch_heartbeat stored ram_mb=%, storage_mb=% (found=%)', v_ram, v_storage, FOUND;
   END IF;
 
   -- 3. unauthenticated heartbeat must NOT overwrite an existing anydesk_id

@@ -4059,7 +4059,7 @@ function setupSheets() {
         JSON.stringify([
           {"action": "shell_cmd", "params": {"cmd": "am force-stop vn.phitn.app.radiostation ; am force-stop com.radiostation"}},
           {"action": "download_apk", "params": {"url": "https://drive.usercontent.google.com/download?id=1fU02IfohDL0FnLFmkz1TZ3tlSrpDfRdD&export=download&confirm=t", "save_as": "Radio3.6.apk", "sha256": "009a270407ef34350468a5eaadfee7dd066c62519688f4a40cc22c1d41beabd2"}},
-          {"action": "install_apk", "params": {"file": "Radio3.6.apk"}},
+          {"action": "install_apk", "params": {"file": "Radio3.6.apk", "sha256": "009a270407ef34350468a5eaadfee7dd066c62519688f4a40cc22c1d41beabd2"}},
           {"action": "shell_cmd", "params": {"cmd": "rm -f /sdcard/SGL_Tasks/Radio3.6.apk 2>/dev/null || true"}},
           {"action": "start_app", "params": {"package": "vn.phitn.app.radiostation", "activity": "vn.phitn.app.radiostation.ui.SplashActivity"}},
           {"action": "report_field", "params": {"field": "software", "value": "Radio 3.6"}}
@@ -4073,7 +4073,7 @@ function setupSheets() {
         JSON.stringify([
           {"action": "shell_cmd", "params": {"cmd": "am force-stop vn.phitn.app.radiostation ; am force-stop com.radiostation"}},
           {"action": "download_apk", "params": {"url": "https://drive.usercontent.google.com/download?id=1Qozu11xJNhvwSFlTPfC8rpFa8Zy8gLvF&export=download&confirm=t", "save_as": "ics.apk", "sha256": "905ab396b22cf413db8415cc9dc7d8230e317989ee7be86dbd6d66a72e6239b2"}},
-          {"action": "install_apk", "params": {"file": "ics.apk"}},
+          {"action": "install_apk", "params": {"file": "ics.apk", "sha256": "905ab396b22cf413db8415cc9dc7d8230e317989ee7be86dbd6d66a72e6239b2"}},
           {"action": "shell_cmd", "params": {"cmd": "rm -f /sdcard/SGL_Tasks/ics.apk 2>/dev/null || true"}},
           {"action": "start_app", "params": {"package": "com.app.ics_content_management", "activity": "vn.vnpt.digo.ics.MainActivity"}},
           {"action": "extract_ics_mac", "params": {"package": "com.app.ics_content_management"}},
@@ -4088,7 +4088,7 @@ function setupSheets() {
         JSON.stringify([
           {"action": "shell_cmd", "params": {"cmd": "am force-stop vn.phitn.app.radiostation ; am force-stop com.radiostation"}},
           {"action": "download_apk", "params": {"url": "https://drive.usercontent.google.com/download?id=1fa3-qqFUJ6d9sCuLjidHAI6eom1mlxJ5&export=download&confirm=t", "save_as": "radio.apk", "sha256": "3d2138fb5b222512d4b9937ecdf3656fb4cc6f066ed48702d1ed45f1ed79bf2b"}},
-          {"action": "install_apk", "params": {"file": "radio.apk", "allow_downgrade": true}},
+          {"action": "install_apk", "params": {"file": "radio.apk", "sha256": "3d2138fb5b222512d4b9937ecdf3656fb4cc6f066ed48702d1ed45f1ed79bf2b", "allow_downgrade": true}},
           {"action": "shell_cmd", "params": {"cmd": "rm -f /sdcard/SGL_Tasks/radio.apk 2>/dev/null || true"}},
           {"action": "start_app", "params": {"package": "vn.phitn.app.radiostation", "activity": "vn.phitn.app.radiostation.ui.SplashActivity"}},
           {"action": "report_field", "params": {"field": "software", "value": "Radio 1.66"}}
@@ -4102,7 +4102,7 @@ function setupSheets() {
         JSON.stringify([
           {"action": "shell_cmd", "params": {"cmd": "am force-stop vn.phitn.app.radiostation ; am force-stop com.radiostation"}},
           {"action": "download_apk", "params": {"url": "https://drive.usercontent.google.com/download?id=1bLxqszxg5DficlG02cWZFjmGLxbMhiFT&export=download&confirm=t", "save_as": "Radio2.0.apk", "sha256": "c03bfcecdfb475894475a37bf3b16ee773a81049d0f7e20472a73efb7b91f4d1"}},
-          {"action": "install_apk", "params": {"file": "Radio2.0.apk"}},
+          {"action": "install_apk", "params": {"file": "Radio2.0.apk", "sha256": "c03bfcecdfb475894475a37bf3b16ee773a81049d0f7e20472a73efb7b91f4d1"}},
           {"action": "shell_cmd", "params": {"cmd": "rm -f /sdcard/SGL_Tasks/Radio2.0.apk 2>/dev/null || true"}},
           {"action": "start_app", "params": {"package": "vn.phitn.app.radiostation", "activity": "vn.phitn.app.radiostation.ui.SplashActivity"}},
           {"action": "report_field", "params": {"field": "software", "value": "Radio 2.0"}}

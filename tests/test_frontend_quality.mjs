@@ -120,7 +120,7 @@ function testLanMonitorMobileLabelsAndA11y() {
     "Địa chỉ MAC",
     "AnyDesk ID",
     "IP LAN",
-    "Tiến trình",
+    "Tiến trình cài đặt",
     "Thao tác nhanh",
     "Thứ tự",
     "Giờ in",

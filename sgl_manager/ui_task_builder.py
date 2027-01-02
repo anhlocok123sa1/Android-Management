@@ -13,13 +13,15 @@ SAMPLE_ACTIONS = {
         "action": "download_apk",
         "params": {
             "url": "https://example.com/app.apk",
-            "save_as": "app.apk"
+            "save_as": "app.apk",
+            "sha256": "<DIEN_SHA256_APK_64_HEX>"
         }
     },
     "2. Cài đặt file APK": {
         "action": "install_apk",
         "params": {
-            "file": "app.apk"
+            "file": "app.apk",
+            "sha256": "<DIEN_SHA256_APK_64_HEX>"
         }
     },
     "3. Gỡ ứng dụng": {
@@ -150,11 +152,11 @@ class TaskBuilderFrame(tk.Frame):
 
         doc_text = (
             "• download_apk:\n"
-            "  params: {url, save_as}\n"
-            "  -> Tải APK về /sdcard/SGL_Tasks/\n\n"
+            "  params: {url, save_as, sha256}\n"
+            "  -> Tải APK về /sdcard/SGL_Tasks/ (APK bảo mật bắt buộc sha256)\n\n"
             "• install_apk:\n"
-            "  params: {file}\n"
-            "  -> Cài APK từ /sdcard/SGL_Tasks/\n\n"
+            "  params: {file, sha256}\n"
+            "  -> Cài APK từ /sdcard/SGL_Tasks/ (khớp sha256 với download_apk)\n\n"
             "• uninstall_pkg:\n"
             "  params: {package}\n"
             "  -> Buộc dừng & gỡ ứng dụng\n\n"

@@ -203,6 +203,7 @@ class Stage2Frame(tk.Frame):
             if self.webhook:
                 tpls = self.webhook.get_templates()
             # Mẫu mặc định nếu Sheet chưa có -> đồng bộ luôn lên Google Sheet
+            # Lưu ý: APK Agent bảo mật yêu cầu gắn `sha256` thật trên cả bước `download_apk` và `install_apk`.
             if not tpls:
                 tpls = [
                     {

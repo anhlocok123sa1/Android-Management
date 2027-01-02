@@ -83,6 +83,7 @@ function jsonResponse(
   payload: Record<string, unknown>,
   status: number,
   corsHeaders: Record<string, string>,
+  extraHeaders: Record<string, string> = {},
 ): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -90,6 +91,7 @@ function jsonResponse(
       ...corsHeaders,
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...extraHeaders,
     },
   });
 }
@@ -399,6 +401,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       },
       429,
       corsHeaders,
+      { "Retry-After": String(Math.max(1, Number(rl.retryAfterSeconds) || 60)) },
     );
   }
 
@@ -415,7 +418,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  const hmacSecret = (Deno.env.get("SGL_AI_HMAC_SECRET") || geminiApiKey).trim();
+  const hmacSecret = (Deno.env.get("SGL_AI_HMAC_SECRET") || "").trim() || geminiApiKey;
   const initialPrevId = rawPrevId
     ? await verifySignedInteractionId(rawPrevId, userKey, hmacSecret)
     : "";

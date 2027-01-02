@@ -718,6 +718,7 @@ module.exports = {
   createKillSwitchChecker,
   createRemoteAuthVerifier,
   pushTunnelUrlToSupabase,
+  verifyTokenOverwrite,
   isDirectLocalhostRequest,
   createCompatServer,
 };

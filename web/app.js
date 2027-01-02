@@ -583,11 +583,15 @@ function buildStage1AnydeskSteps(options = {}) {
       action: "download_apk",
       params: anydeskDlParams
     });
+    const anydeskInstParams = {
+      file: "02_anydesk.apk"
+    };
+    if (anydeskSha256) {
+      anydeskInstParams.sha256 = anydeskSha256;
+    }
     steps.push({
       action: "install_apk",
-      params: {
-        file: "02_anydesk.apk"
-      }
+      params: anydeskInstParams
     });
     cleanupFiles.push("/sdcard/SGL_Tasks/02_anydesk.apk");
   }
@@ -604,11 +608,15 @@ function buildStage1AnydeskSteps(options = {}) {
       action: "download_apk",
       params: adcontrolDlParams
     });
+    const adcontrolInstParams = {
+      file: "03_adcontrol-aosp.apk"
+    };
+    if (adcontrolSha256) {
+      adcontrolInstParams.sha256 = adcontrolSha256;
+    }
     steps.push({
       action: "install_apk",
-      params: {
-        file: "03_adcontrol-aosp.apk"
-      }
+      params: adcontrolInstParams
     });
     cleanupFiles.push("/sdcard/SGL_Tasks/03_adcontrol-aosp.apk");
   }
@@ -691,7 +699,8 @@ const DEFAULT_TEMPLATES = [
       {
         action: "install_apk",
         params: {
-          file: "Radio3.6.apk"
+          file: "Radio3.6.apk",
+          sha256: "009a270407ef34350468a5eaadfee7dd066c62519688f4a40cc22c1d41beabd2"
         }
       },
       {
@@ -737,7 +746,8 @@ const DEFAULT_TEMPLATES = [
       {
         action: "install_apk",
         params: {
-          file: "ics.apk"
+          file: "ics.apk",
+          sha256: "905ab396b22cf413db8415cc9dc7d8230e317989ee7be86dbd6d66a72e6239b2"
         }
       },
       {
@@ -790,6 +800,7 @@ const DEFAULT_TEMPLATES = [
         action: "install_apk",
         params: {
           file: "radio.apk",
+          sha256: "3d2138fb5b222512d4b9937ecdf3656fb4cc6f066ed48702d1ed45f1ed79bf2b",
           allow_downgrade: true
         }
       },
@@ -836,7 +847,8 @@ const DEFAULT_TEMPLATES = [
       {
         action: "install_apk",
         params: {
-          file: "Radio2.0.apk"
+          file: "Radio2.0.apk",
+          sha256: "c03bfcecdfb475894475a37bf3b16ee773a81049d0f7e20472a73efb7b91f4d1"
         }
       },
       {
@@ -1666,6 +1678,25 @@ function renderKillSwitchUI() {
       ? "HỆ THỐNG ĐANG TẠM NGƯNG (KILL SWITCH BẬT)"
       : "Supabase PostgreSQL Cloud • Hoạt động 24/7";
   }
+  if (ks.loaded) {
+    const statusBadge = document.getElementById("loginStatusBadge");
+    const statusDetail = document.getElementById("loginStatusDetail");
+    if (statusBadge) {
+      statusBadge.textContent = isKilled ? "ĐANG NGẮT PHÍCH CẮM" : "HOẠT ĐỘNG";
+      if (statusBadge.classList && typeof statusBadge.classList.remove === "function") {
+        statusBadge.classList.remove("is-online", "is-offline", "is-warn");
+      }
+      if (statusBadge.classList && typeof statusBadge.classList.add === "function") {
+        statusBadge.classList.add(isKilled ? "is-offline" : "is-online");
+      }
+    }
+    if (statusDetail) {
+      const msg = ks.message || DEFAULT_KILL_SWITCH_MSG;
+      statusDetail.textContent = isKilled
+        ? (metaText ? `${msg} (${metaText})` : msg)
+        : "Hệ thống sẵn sàng nhận kết nối.";
+    }
+  }
 
   // 2. Workspace Header 1-click button (ONLY super_admin)
   const btnHeader = document.getElementById("btnSystemKillSwitch");
@@ -1747,6 +1778,8 @@ async function fetchPublicSystemStatus() {
       } else {
         setStatus("HOẠT ĐỘNG", "is-online", "Hệ thống sẵn sàng nhận kết nối.");
       }
+    } else {
+      setStatus("CHƯA KẾT NỐI", "is-warn", "Chưa kết nối được máy chủ trạng thái. Vui lòng thử lại.");
     }
   } catch (e) {
     setStatus("CHƯA KẾT NỐI", "is-warn", "Chưa kết nối được máy chủ trạng thái. Vui lòng thử lại.");
@@ -4874,7 +4907,10 @@ function openInputPromptModal(options = {}) {
       if (evt && evt.target === modal) finish(null);
     };
     const onKeydown = (evt) => {
-      if (evt && evt.key === "Escape") finish(null);
+      if (evt && evt.key === "Escape") {
+        if (document.querySelector && document.querySelector("dialog[open]")) return;
+        finish(null);
+      }
     };
 
     if (form && typeof form.addEventListener === "function") {

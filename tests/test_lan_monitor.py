@@ -260,6 +260,9 @@ class TestLanMonitorHTTPServer(unittest.TestCase):
             st_bad_tok, _, _ = _http_request(f"{base}/api/devices", headers={"X-SGL-Monitor-Token": "wrong"})
             self.assertEqual(st_bad_tok, 401)
 
+            st_non_ascii, _, _ = _http_request(f"{base}/api/devices?token=m%E1%BA%ADt-kh%E1%BA%A9u")
+            self.assertEqual(st_non_ascii, 401)
+
             st_hdr_ok, _, body_hdr = _http_request(
                 f"{base}/api/devices", headers={"X-SGL-Monitor-Token": "tok-lan-secret"}
             )

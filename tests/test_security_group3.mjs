@@ -88,10 +88,28 @@ function testOtaTemplatesStructuredHttpsAndSha256() {
     assert.ok(typeof dl.params.sha256 === "string" && sha256Re.test(dl.params.sha256), `${name} (web) phải có sha256 64-hex thật`);
     webHashes[name] = dl.params.sha256;
     assert.ok(inst && inst.params && inst.params.file === dl.params.save_as, `${name} (web) phải có install_apk khớp save_as`);
+    assert.equal(inst.params.sha256, dl.params.sha256, `${name} (web): install_apk.params.sha256 phải khớp download_apk.params.sha256`);
     if (name === "deploy_radio_166") {
       assert.equal(inst.params.allow_downgrade, true, "deploy_radio_166 phải bật allow_downgrade");
     }
   }
+
+  // Verify buildStage1AnydeskSteps propagates sha256 to paired install_apk steps when non-empty
+  const adHash = "a".repeat(64);
+  const ctlHash = "b".repeat(64);
+  const stage1Steps = sandbox.buildStage1AnydeskSteps({
+    anydeskUrl: "https://example.com/02_anydesk.apk",
+    adcontrolUrl: "https://example.com/03_adcontrol-aosp.apk",
+    anydeskSha256: adHash,
+    adcontrolSha256: ctlHash,
+  });
+  const adInst = stage1Steps.find((s) => s.action === "install_apk" && s.params.file === "02_anydesk.apk");
+  const ctlInst = stage1Steps.find((s) => s.action === "install_apk" && s.params.file === "03_adcontrol-aosp.apk");
+  assert.equal(adInst && adInst.params.sha256, adHash, "buildStage1AnydeskSteps phải truyền anydeskSha256 sang install_apk");
+  assert.equal(ctlInst && ctlInst.params.sha256, ctlHash, "buildStage1AnydeskSteps phải truyền adcontrolSha256 sang install_apk");
+  const stage1NoHash = sandbox.buildStage1AnydeskSteps({ anydeskUrl: "https://example.com/02_anydesk.apk" });
+  const adInstNoHash = stage1NoHash.find((s) => s.action === "install_apk" && s.params.file === "02_anydesk.apk");
+  assert.equal(Object.hasOwn(adInstNoHash.params, "sha256"), false, "buildStage1AnydeskSteps không gắn sha256 rỗng");
 
   // Verify backend/Code.gs defaultTemplates matches the same structured pattern & exact SHA-256
   const gsCode = fs.readFileSync(CODE_GS_PATH, "utf8");
@@ -106,6 +124,7 @@ function testOtaTemplatesStructuredHttpsAndSha256() {
     assert.ok(typeof dl.params.sha256 === "string" && sha256Re.test(dl.params.sha256), `${name} (Code.gs) phải có sha256 64-hex thật`);
     assert.equal(dl.params.sha256, webHashes[name], `${name}: sha256 trong Code.gs phải khớp web/app.js`);
     assert.ok(inst && inst.params && inst.params.file === dl.params.save_as, `${name} (Code.gs) phải có install_apk khớp save_as`);
+    assert.equal(inst.params.sha256, dl.params.sha256, `${name} (Code.gs): install_apk.params.sha256 phải khớp download_apk.params.sha256`);
     if (name === "deploy_radio_166") {
       assert.equal(inst.params.allow_downgrade, true, "deploy_radio_166 (Code.gs) phải bật allow_downgrade");
     }

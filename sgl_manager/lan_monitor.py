@@ -1201,7 +1201,7 @@ _MONITOR_HTML_TEMPLATE = """<!doctype html>
 
         var tdStatus = document.createElement("td");
         tdStatus.className = "status-text";
-        tdStatus.setAttribute("data-label", "Tiến trình");
+        tdStatus.setAttribute("data-label", "Tiến trình cài đặt");
         tdStatus.textContent = d.status || "";
         tr.appendChild(tdStatus);
 
@@ -1510,7 +1510,7 @@ class _LanMonitorRequestHandler(http.server.BaseHTTPRequestHandler):
                 qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 vals = qs.get("token") or []
                 provided = str(vals[0] or "").strip() if vals else ""
-            if not provided or not hmac.compare_digest(provided, required_token):
+            if not provided or not hmac.compare_digest(provided.encode("utf-8"), required_token.encode("utf-8")):
                 unauth_body = json.dumps(
                     {"status": "error", "message": "Unauthorized: missing or invalid monitor token"},
                     ensure_ascii=False,

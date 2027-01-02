@@ -23,6 +23,7 @@ const {
   executeOpenAnydeskAction,
   executePrintLabelAction,
 } = require("./bridge-core");
+const { postSupabaseRpc, verifyTokenOverwrite } = require("./compat-server");
 
 const LEGACY_PROBE_CACHE_TTL_MS = 15000;
 
@@ -108,6 +109,7 @@ function createLocalBridge(options = {}) {
   const preferredPort = options.preferredPort === undefined ? 18480 : Number(options.preferredPort);
   const appVersion = String(options.appVersion || "1.0.0");
   const tokenStore = options.tokenStore || createMemoryTokenStore();
+  const rpcPost = options.rpcPost || postSupabaseRpc;
   const usbDetector = options.usbDetector || detectLocalUsbPrinterAsync;
   const hasCustomLegacyProbe = typeof options.legacyProbe === "function";
   let _legacyProbeCache = { value: null, expiresAt: 0 };
@@ -292,6 +294,17 @@ function createLocalBridge(options = {}) {
       if (error) {
         sendJson(res, { status: "error", message: error.message }, error.code);
         return;
+      }
+      const existingTok = tokenStore.load() || {};
+      const existingAuth = String(existingTok.auth_token || "").trim();
+      const incomingAuth = String(data.auth_token || "").trim();
+      const incomingLegacy = String(data.legacy_token || "").trim();
+      if (Boolean(data.force_replace) || (existingAuth && incomingAuth !== existingAuth)) {
+        const check = await verifyTokenOverwrite(incomingAuth, incomingLegacy, rpcPost);
+        if (!check.ok) {
+          sendJson(res, { status: "error", message: check.message }, check.statusCode);
+          return;
+        }
       }
       const saved = mergeTokenSave(tokenStore, data);
       let tunnelUrl = "";

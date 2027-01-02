@@ -202,6 +202,18 @@ async function testLocalBridgeModule() {
     preferredPort: 0,
     appVersion: "1.0.0-test",
     tokenStore,
+    rpcPost: async (payload) => {
+      if (payload.action === "verify_auth") {
+        if (payload.auth_token === "sgl_sess_valid_host") {
+          return { status: "ok", user: { role: "technician", permissions: ["devices.print_host"] } };
+        }
+        if (payload.auth_token === "no_perm_tok") {
+          return { status: "ok", user: { role: "viewer", permissions: ["devices.view"] } };
+        }
+        return { status: "error", message: "Invalid" };
+      }
+      return { status: "ok" };
+    },
     usbDetector: () => ({ available: mockUsbAvailable, mode: mockUsbAvailable ? "mock" : "none", printerName: "AiYin_D11" }),
     legacyProbe: async () => null,
     anydeskFinder: () => "/usr/bin/anydesk",
@@ -277,7 +289,7 @@ async function testLocalBridgeModule() {
     });
     assert.equal(badJsonRes.status, 400);
 
-    // 8. Token sync preserves sgl_svc_ over sgl_sess_
+    // 8. Token sync enforces overwrite verification & preserves sgl_svc_ over sgl_sess_
     const svcBody = JSON.stringify({ auth_token: "sgl_svc_keep_me", webhook_url: "https://example.com" });
     const svcRes = await rawHttpRequest({
       port,
@@ -289,7 +301,29 @@ async function testLocalBridgeModule() {
     assert.equal(svcRes.status, 200);
     assert.equal(svcRes.json.token_mode, "service");
 
-    const sessBody = JSON.stringify({ auth_token: "sgl_sess_should_not_overwrite" });
+    const badOverwriteBody = JSON.stringify({ auth_token: "bad_tok" });
+    const badOverwriteRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/sync_admin_token",
+      headers: { "Content-Type": "text/plain;charset=utf-8", "Content-Length": Buffer.byteLength(badOverwriteBody) },
+      body: badOverwriteBody,
+    });
+    assert.equal(badOverwriteRes.status, 401);
+    assert.equal(tokenStore.load().auth_token, "sgl_svc_keep_me");
+
+    const noPermOverwriteBody = JSON.stringify({ auth_token: "no_perm_tok" });
+    const noPermOverwriteRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/sync_admin_token",
+      headers: { "Content-Type": "text/plain;charset=utf-8", "Content-Length": Buffer.byteLength(noPermOverwriteBody) },
+      body: noPermOverwriteBody,
+    });
+    assert.equal(noPermOverwriteRes.status, 403);
+    assert.equal(tokenStore.load().auth_token, "sgl_svc_keep_me");
+
+    const sessBody = JSON.stringify({ auth_token: "sgl_sess_valid_host" });
     const sessRes = await rawHttpRequest({
       port,
       method: "POST",
@@ -875,6 +909,36 @@ async function testCompatServerModule() {
     assert.equal(validTicketRes.json.status, "ok");
 
     // 6. Local /api/sync_admin_token verifies incoming token when replacing existing or force_replace=true
+    const badNoForceBody = JSON.stringify({ auth_token: "bad_tok", force_replace: false });
+    const badNoForceRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/sync_admin_token",
+      headers: {
+        Origin: "http://localhost:18480",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(badNoForceBody),
+      },
+      body: badNoForceBody,
+    });
+    assert.equal(badNoForceRes.status, 401);
+    assert.equal(tokenStore.load().auth_token, "sgl_svc_tunnel_sync");
+
+    const viewerNoForceBody = JSON.stringify({ auth_token: "no_perm_tok", force_replace: false });
+    const viewerNoForceRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/sync_admin_token",
+      headers: {
+        Origin: "http://localhost:18480",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(viewerNoForceBody),
+      },
+      body: viewerNoForceBody,
+    });
+    assert.equal(viewerNoForceRes.status, 403);
+    assert.equal(tokenStore.load().auth_token, "sgl_svc_tunnel_sync");
+
     const badReplaceBody = JSON.stringify({ auth_token: "bad_tok", force_replace: true });
     const badReplaceRes = await rawHttpRequest({
       port,

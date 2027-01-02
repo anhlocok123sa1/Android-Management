@@ -120,8 +120,8 @@ function createEncryptedTokenStore() {
         legacy_token: String((nextObj && nextObj.legacy_token) || "").trim(),
         webhook_url: String((nextObj && nextObj.webhook_url) || "").trim(),
       };
-      memState = { ...normalized };
       if (!safeStorage.isEncryptionAvailable()) {
+        memState = { ...normalized };
         console.warn("SGL Desktop: safeStorage encryption unavailable; keeping token in memory only and refusing plaintext disk write.");
         return false;
       }
@@ -130,6 +130,7 @@ function createEncryptedTokenStore() {
         const encBuf = safeStorage.encryptString(JSON.stringify(normalized));
         const content = ENC_PREFIX + encBuf.toString("base64");
         fs.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
+        memState = { ...normalized };
         return true;
       } catch (_) {
         return false;
