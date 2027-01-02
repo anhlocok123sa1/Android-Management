@@ -779,8 +779,8 @@ code {
 }
 
 .remember-label input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   accent-color: var(--accent-green);
 }
 
@@ -1649,8 +1649,8 @@ table.device-table-v2 td {
 }
 
 .iot-mini-btn {
-  width: 24px;
-  height: 24px;
+  min-width: 30px;
+  min-height: 30px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -1974,8 +1974,8 @@ table.device-table-v2 td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  min-width: 30px;
+  min-height: 30px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
@@ -2255,8 +2255,8 @@ table.data-table tbody tr.selected-row.newly-added-row td:first-child {
 }
 
 table.data-table input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   cursor: pointer;
   accent-color: var(--accent-green);
 }
@@ -2278,6 +2278,24 @@ table.data-table input[type="checkbox"] {
 .copy-chip:hover {
   border-color: var(--accent-cyan);
   background: var(--accent-cyan-dim);
+}
+
+button.copy-chip,
+button.cell-copy-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  appearance: none;
+}
+
+button.cell-copy-btn {
+  display: inline-block;
+  color: inherit;
+  font-size: inherit;
 }
 
 /* Badges */
@@ -3336,15 +3354,6 @@ button.device-note-chip.is-error-note:hover {
   border-color: currentColor;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .pulse-dot,
-  .toast,
-  .tab-panel,
-  table.data-table tbody tr.newly-added-row {
-    animation: none;
-  }
-}
-
 /* ==========================================================================
    RESPONSIVE BREAKPOINTS
    ========================================================================== */
@@ -3516,11 +3525,27 @@ button.device-note-chip.is-error-note:hover {
     gap: 12px;
     flex: 1;
   }
+  .workspace-header {
+    position: static;
+  }
   .sidebar-section-label,
-  .sidebar-quick-links,
   .sync-card-sub,
   .user-meta {
     display: none;
+  }
+  .sidebar-quick-links {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+    overflow-x: auto;
+    width: 100%;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .sidebar-quick-links .sidebar-link {
+    white-space: nowrap;
+    flex-shrink: 0;
+    width: auto;
   }
   .nav-tabs {
     flex-direction: row;
@@ -4619,5 +4644,24 @@ body.no-web-serial .iot-serial-only {
 @media (max-width: 640px) {
   .iot-serial-meta-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+}
+
+:is(button, a, summary, input, select, textarea, .btn, .nav-tab, .sidebar-link, .kpi-card, .modal-close-btn, .copy-chip, .cell-copy-btn, .iot-mini-btn, .search-clear-btn, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
   }
 }

@@ -194,9 +194,170 @@ function testWcagContrastAndSemanticStatusColors() {
   console.log(`✅ WCAG AA contrast & semantic colors passed (green=${rGreen.toFixed(2)}:1, cyan-light=${rCyanLight.toFixed(2)}:1, cyan-dark=${rCyanDark.toFixed(2)}:1)`);
 }
 
+function testResponsiveAndA11yCss() {
+  const css = read("web/styles.css");
+  const m960Start = css.indexOf("@media (max-width: 960px)");
+  const m720Start = css.indexOf("@media (max-width: 720px)");
+  assert.ok(m960Start !== -1 && m720Start > m960Start, "Could not locate @media (max-width: 960px) block");
+  const m960 = css.slice(m960Start, m720Start);
+
+  // Quick links must not be hidden in display: none list at <= 960px
+  const displayNoneBlocks = [...m960.matchAll(/([^{}]+)\{\s*display:\s*none;\s*\}/g)];
+  for (const b of displayNoneBlocks) {
+    assert.doesNotMatch(b[1], /\.sidebar-quick-links\b/, ".sidebar-quick-links must not be hidden with display: none at <= 960px");
+  }
+  assert.match(m960, /\.sidebar-quick-links\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*row;[^}]*overflow-x:\s*auto;/, ".sidebar-quick-links must become horizontal scrollable strip at <= 960px");
+  assert.match(m960, /\.sidebar-quick-links\s+\.sidebar-link\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;[^}]*width:\s*auto;/, ".sidebar-quick-links .sidebar-link must stay compact inline at <= 960px");
+  assert.match(m960, /\.workspace-header\s*\{[^}]*position:\s*static;/, ".workspace-header must be position: static at <= 960px");
+
+  // Consistent :focus-visible ring
+  const focusVisibleBlock = css.match(/:is\([\s\S]*?\):focus-visible\s*\{[^}]*\}/);
+  assert.ok(focusVisibleBlock, "Missing consistent :is(...):focus-visible rule");
+  for (const sel of ["button", "a", "summary", "input", "select", "textarea", ".btn", ".nav-tab", ".sidebar-link", ".kpi-card", ".modal-close-btn", ".copy-chip", ".cell-copy-btn", ".iot-mini-btn", ".search-clear-btn", '[tabindex]:not([tabindex="-1"])']) {
+    assert.ok(focusVisibleBlock[0].includes(sel), `:focus-visible selector missing ${sel}`);
+  }
+  assert.match(focusVisibleBlock[0], /outline:\s*2px solid var\(--accent-cyan\);[^}]*outline-offset:\s*2px;/, ":focus-visible must set 2px solid var(--accent-cyan) with 2px offset");
+
+  // Touch targets
+  assert.match(css, /\.iot-mini-btn\s*\{[^}]*min-width:\s*30px;[^}]*min-height:\s*30px;/, ".iot-mini-btn must enforce min-width/min-height 30px");
+  assert.match(css, /\.search-clear-btn\s*\{[^}]*min-width:\s*30px;[^}]*min-height:\s*30px;/, ".search-clear-btn must enforce min-width/min-height 30px");
+  assert.match(css, /(?:^|\n)input\[type="checkbox"\]\s*\{[^}]*width:\s*17px;[^}]*height:\s*17px;/, 'input[type="checkbox"] must be 17px x 17px');
+
+  // Button reset for semantic copy buttons
+  assert.match(css, /button\.copy-chip,\s*button\.cell-copy-btn\s*\{[^}]*background:\s*transparent;[^}]*border:\s*none;[^}]*padding:\s*0;/, "Missing button.copy-chip / button.cell-copy-btn reset");
+
+  // prefers-reduced-motion: reduce must live at the very end without !important
+  const reducedMatches = [...css.matchAll(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g)];
+  assert.equal(reducedMatches.length, 1, "Expected exactly one @media (prefers-reduced-motion: reduce) block in web/styles.css");
+  const reducedBlock = reducedMatches[0][0];
+  assert.match(reducedBlock, /\*,\s*\*::before,\s*\*::after/, "prefers-reduced-motion must target *, *::before, *::after");
+  assert.doesNotMatch(reducedBlock, /!important/, "prefers-reduced-motion must not use !important");
+  assert.equal(css.trimEnd().endsWith(reducedBlock), true, "prefers-reduced-motion block must be at the end of web/styles.css");
+  console.log("✅ Responsive <=960px, focus-visible, touch targets & reduced-motion CSS passed");
+}
+
+function testSemanticCopyButtonsAndModalFocusTrap() {
+  const appJs = read("web/app.js");
+  const qaJs = read("web/qa_payroll.js");
+  const rbacJs = read("web/rbac_users.js");
+
+  // renderDeviceTable must render 4 <button type="button"> copy controls and 0 <span> copy controls
+  const tblStart = appJs.indexOf("function renderDeviceTable(");
+  const tblEnd = appJs.indexOf("\nfunction ", tblStart + 10);
+  assert.ok(tblStart !== -1 && tblEnd > tblStart, "Could not locate renderDeviceTable in web/app.js");
+  const tblSrc = appJs.slice(tblStart, tblEnd);
+  assert.doesNotMatch(tblSrc, /<span[^>]*data-action="copy-text"/, "renderDeviceTable must not use <span> for copy-text controls");
+  const copyBtnMatches = tblSrc.match(/<button type="button"[^>]*data-action="copy-text"[^>]*>/g) || [];
+  assert.equal(copyBtnMatches.length, 4, `Expected 4 <button type="button" data-action="copy-text"> controls, got ${copyBtnMatches.length}`);
+  for (const expr of ["${safeAd}", "${safeMac}", "${safeIot}", "${safeIcs}"]) {
+    assert.ok(copyBtnMatches.some((tag) => tag.includes(`data-copy="${expr}"`)), `Missing copy button preserving data-copy="${expr}"`);
+  }
+  assert.ok(copyBtnMatches.every((tag) => tag.includes("data-copy-msg=")), "Every copy button must preserve data-copy-msg");
+
+  // Only openModal() itself should call classList.add("open") in web/app.js
+  assert.equal((appJs.match(/classList\.add\("open"\)/g) || []).length, 1, "web/app.js must route all modal opens through openModal()");
+  // Sibling modules keep standalone unit-test guard
+  assert.match(qaJs, /typeof openModal === "function"\)\s*openModal\(/, "web/qa_payroll.js must guard openModal call");
+  assert.equal((rbacJs.match(/typeof openModal === "function"\)\s*openModal\(/g) || []).length, 3, "web/rbac_users.js must guard all 3 openModal calls");
+
+  // Runtime VM stub test for modalFocusStack, Escape close, Tab trap, dialog[open] skip, and focus restore
+  const modalStart = appJs.indexOf("const modalFocusStack = [];");
+  const modalEnd = appJs.indexOf("\nasync function confirmAssignProject()", modalStart);
+  assert.ok(modalStart !== -1 && modalEnd > modalStart, "Could not extract modal focus stack block from web/app.js");
+  const modalBlock = appJs.slice(modalStart, modalEnd);
+
+  const keyListeners = [];
+  let activeDialogOpen = false;
+  const makeNode = (id, { focusables = [], offsetParent = {} } = {}) => {
+    const classes = new Set();
+    const attrs = {};
+    const node = {
+      id,
+      offsetParent,
+      isConnected: true,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => { attrs[k] = v; },
+      focus() { doc.activeElement = node; },
+      contains: (other) => other === node || focusables.includes(other),
+      querySelectorAll: () => focusables,
+    };
+    return node;
+  };
+  const opener1 = makeNode("btnOpen1");
+  const opener2 = makeNode("btnOpen2");
+  const m1First = makeNode("m1First");
+  const m1Hidden = makeNode("m1Hidden", { offsetParent: null });
+  const m1Last = makeNode("m1Last");
+  const m2First = makeNode("m2First");
+  const modal1 = makeNode("modalAssignProject", { focusables: [m1Hidden, m1First, m1Last] });
+  const modal2 = makeNode("modalAddDevice", { focusables: [m2First] });
+  const nodes = { modalAssignProject: modal1, modalAddDevice: modal2 };
+  const doc = {
+    activeElement: opener1,
+    getElementById: (id) => nodes[id] || null,
+    querySelector: (sel) => (sel === "dialog[open]" && activeDialogOpen ? {} : null),
+    addEventListener: (ev, fn) => { if (ev === "keydown") keyListeners.push(fn); },
+  };
+  const state = { isAddingDevice: false };
+  const ctx = { document: doc, state };
+  vm.runInNewContext(modalBlock, ctx);
+
+  const fireKey = (key, shiftKey = false) => {
+    let prevented = false;
+    keyListeners.forEach((fn) => fn({ key, shiftKey, preventDefault: () => { prevented = true; } }));
+    return prevented;
+  };
+
+  ctx.openModal("modalAssignProject");
+  assert.equal(modal1.classList.contains("open"), true);
+  assert.equal(doc.activeElement, m1First, "openModal must skip hidden focusables and focus first visible control");
+
+  // Shift+Tab on first wraps to last; Tab on last wraps to first
+  assert.equal(fireKey("Tab", true), true);
+  assert.equal(doc.activeElement, m1Last);
+  assert.equal(fireKey("Tab", false), true);
+  assert.equal(doc.activeElement, m1First);
+
+  // Nested modal stacks & restores opener2 on Escape
+  doc.activeElement = opener2;
+  ctx.openModal("modalAddDevice");
+  assert.equal(modal2.classList.contains("open"), true);
+  assert.equal(doc.activeElement, m2First);
+
+  // Native <dialog open> suppresses custom Escape handler
+  activeDialogOpen = true;
+  assert.equal(fireKey("Escape"), false);
+  assert.equal(modal2.classList.contains("open"), true);
+  activeDialogOpen = false;
+
+  // isAddingDevice guard blocks closing modalAddDevice
+  state.isAddingDevice = true;
+  fireKey("Escape");
+  assert.equal(modal2.classList.contains("open"), true, "Escape must not close modalAddDevice while saving");
+  state.isAddingDevice = false;
+
+  // Close top modal -> focus returns to opener2, modal1 stays open
+  assert.equal(fireKey("Escape"), true);
+  assert.equal(modal2.classList.contains("open"), false);
+  assert.equal(modal1.classList.contains("open"), true);
+  assert.equal(doc.activeElement, opener2);
+
+  // Close modal1 -> focus returns to opener1
+  assert.equal(fireKey("Escape"), true);
+  assert.equal(modal1.classList.contains("open"), false);
+  assert.equal(doc.activeElement, opener1);
+  console.log("✅ Semantic copy buttons, modal focus stack, Escape & Tab trap passed");
+}
+
 testAllCssVarsDefined();
 testSemanticHtmlAndFoldedMinorFixes();
 testErrorToastsSetIsErrorFlag();
 testButtonBusyHelpersAndNoSvgWipe();
 testLanMonitorMobileLabelsAndA11y();
 testWcagContrastAndSemanticStatusColors();
+testResponsiveAndA11yCss();
+testSemanticCopyButtonsAndModalFocusTrap();

@@ -283,7 +283,8 @@ function openUserFormModal(userId) {
     userObj ? (userObj.extra_permissions || []) : [],
     userObj ? (userObj.revoked_permissions || []) : []
   );
-  document.getElementById("modalUserForm").classList.add("open");
+  if (typeof openModal === "function") openModal("modalUserForm");
+  else document.getElementById("modalUserForm").classList.add("open");
 }
 
 function renderUserPermOverridesEditor(presetExtra, presetRevoked) {
@@ -420,7 +421,8 @@ function openResetPasswordModal(userId, username) {
   document.getElementById("lblResetPassUsername").textContent = `@${username}`;
   document.getElementById("txtResetPassNew").value = "";
   document.getElementById("txtResetPassConfirm").value = "";
-  document.getElementById("modalResetPassword").classList.add("open");
+  if (typeof openModal === "function") openModal("modalResetPassword");
+  else document.getElementById("modalResetPassword").classList.add("open");
 }
 
 async function submitResetUserPassword(event) {
@@ -496,7 +498,8 @@ function openChangePasswordModal() {
   document.getElementById("txtChangePassOld").value = "";
   document.getElementById("txtChangePassNew").value = "";
   document.getElementById("txtChangePassConfirm").value = "";
-  document.getElementById("modalChangePassword").classList.add("open");
+  if (typeof openModal === "function") openModal("modalChangePassword");
+  else document.getElementById("modalChangePassword").classList.add("open");
 }
 
 async function submitChangeMyPassword(event) {

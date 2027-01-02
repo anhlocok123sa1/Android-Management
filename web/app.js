@@ -3331,12 +3331,10 @@ function renderDeviceTable(options = {}) {
         </td>
         <td>
           <div class="cell-stack">
-            <span class="copy-chip cell-trunc" style="color:var(--accent-green-text); font-weight:700;" data-action="copy-text" data-copy="${safeAd}" data-copy-msg="Đã chép AnyDesk: ${safeAd}" title="Bấm để sao chép AnyDesk ID: ${safeAd || 'Chưa có'}">
-              ${safeAd || "Chưa có"}
-            </span>
+            <button type="button" class="copy-chip cell-trunc" style="color:var(--accent-green-text); font-weight:700;" data-action="copy-text" data-copy="${safeAd}" data-copy-msg="Đã chép AnyDesk: ${safeAd}" title="Bấm để sao chép AnyDesk ID: ${safeAd || 'Chưa có'}">${safeAd || "Chưa có"}</button>
             ${isPendingMac
               ? `<span class="mac-pending-chip" title="Đang chờ Box (${safeAd}) gửi tín hiệu lần đầu để tự động điền MAC thật">${icClock}<span>Tự lấy MAC</span></span>`
-              : `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" data-action="copy-text" data-copy="${safeMac}" data-copy-msg="Đã chép MAC: ${safeMac}" title="Bấm sao chép MAC: ${safeMac}">MAC: ${safeMac}</span>`
+              : `<button type="button" class="cell-sub mono cell-trunc cell-copy-btn" data-action="copy-text" data-copy="${safeMac}" data-copy-msg="Đã chép MAC: ${safeMac}" title="Bấm sao chép MAC: ${safeMac}">MAC: ${safeMac}</button>`
             }
           </div>
         </td>
@@ -3344,7 +3342,7 @@ function renderDeviceTable(options = {}) {
           <div class="cell-stack">
             <div class="iot-cell-row">
               ${iotId !== "-"
-                ? `<span class="copy-chip cell-trunc" style="color:var(--accent-cyan-text); font-weight:700;" data-action="copy-text" data-copy="${safeIot}" data-copy-msg="Đã chép Mã IoT: ${safeIot}" title="Bấm để sao chép Mã IoT: ${safeIot}">${safeIot}</span>
+                ? `<button type="button" class="copy-chip cell-trunc" style="color:var(--accent-cyan-text); font-weight:700;" data-action="copy-text" data-copy="${safeIot}" data-copy-msg="Đã chép Mã IoT: ${safeIot}" title="Bấm để sao chép Mã IoT: ${safeIot}">${safeIot}</button>
                    ${canCheckIot ? `<button type="button" class="iot-mini-btn" data-action="check-iot" data-iot="${safeIot}" title="Kiểm tra trạng thái Online trên cmsiot.saigoniot.vn" aria-label="Check IoT ${safeIot}">${icCheckIot}</button>` : ""}
                    ${canEdit ? `<button type="button" class="iot-mini-btn" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="${escapeHtml(d.iot_id || '')}" title="Sửa AnyDesk &amp; Mã IoT" aria-label="Sửa IoT ${safeIot}">${icEdit}</button>` : ""}`
                 : (canEdit ? `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 7px; font-size:11px;" data-action="edit-iot" data-mac="${safeMac}" data-ad="${safeAd}" data-iot="" title="Thêm AnyDesk / Mã IoT">+ Thêm IoT</button>` : `<span class="cell-sub">—</span>`)
@@ -3369,7 +3367,7 @@ function renderDeviceTable(options = {}) {
           <div class="cell-stack">
             <span class="badge badge-soft cell-trunc" title="${safeSoft}">${safeSoft}</span>
             ${ics !== "-"
-              ? `<span class="cell-sub mono cell-trunc" style="cursor:pointer;" data-action="copy-text" data-copy="${safeIcs}" data-copy-msg="Đã chép Mã ICS: ${safeIcs}" title="Bấm sao chép Mã ICS: ${safeIcs}">${safeIcs}</span>`
+              ? `<button type="button" class="cell-sub mono cell-trunc cell-copy-btn" data-action="copy-text" data-copy="${safeIcs}" data-copy-msg="Đã chép Mã ICS: ${safeIcs}" title="Bấm sao chép Mã ICS: ${safeIcs}">${safeIcs}</button>`
               : `<span class="cell-sub mono">ICS: —</span>`
             }
           </div>
@@ -3818,7 +3816,7 @@ function openAssignProjectModal() {
     state.assignModalInitialNote = "";
   }
   onAssignProjectNameInput();
-  document.getElementById("modalAssignProject").classList.add("open");
+  openModal("modalAssignProject");
 }
 
 function quickAssignSingle(mac) {
@@ -3830,9 +3828,37 @@ function quickAssignSingle(mac) {
   openAssignProjectModal();
 }
 
+const modalFocusStack = [];
+const MODAL_FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getModalFocusableElements(modalEl) {
+  if (!modalEl || typeof modalEl.querySelectorAll !== "function") return [];
+  return Array.from(modalEl.querySelectorAll(MODAL_FOCUSABLE_SELECTOR)).filter((node) => {
+    if (!node) return false;
+    if (node.offsetParent !== undefined && node.offsetParent === null) return false;
+    return true;
+  });
+}
+
 function openModal(modalId) {
   const el = document.getElementById(modalId);
-  if (el) el.classList.add("open");
+  if (!el) return;
+  const active = (typeof document !== "undefined" && document.activeElement) ? document.activeElement : null;
+  const alreadyInside = Boolean(active && typeof el.contains === "function" && el.contains(active));
+  const prevIdx = modalFocusStack.findIndex((item) => item.id === modalId);
+  const prevOpener = prevIdx >= 0 ? modalFocusStack[prevIdx].opener : null;
+  const opener = alreadyInside ? prevOpener : active;
+  if (prevIdx >= 0) modalFocusStack.splice(prevIdx, 1);
+  el.classList.add("open");
+  modalFocusStack.push({ id: modalId, opener });
+
+  const focusables = getModalFocusableElements(el);
+  if (focusables.length > 0 && typeof focusables[0].focus === "function") {
+    focusables[0].focus();
+  } else {
+    if (typeof el.setAttribute === "function") el.setAttribute("tabindex", "-1");
+    if (typeof el.focus === "function") el.focus();
+  }
 }
 
 function closeModal(modalId) {
@@ -3841,6 +3867,50 @@ function closeModal(modalId) {
   }
   const el = document.getElementById(modalId);
   if (el) el.classList.remove("open");
+  const idx = modalFocusStack.findIndex((item) => item.id === modalId);
+  const entry = idx >= 0 ? modalFocusStack.splice(idx, 1)[0] : null;
+  const opener = entry && entry.opener;
+  if (opener && opener.isConnected !== false && typeof opener.focus === "function") {
+    opener.focus();
+  }
+}
+
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("keydown", (e) => {
+    if (!e || modalFocusStack.length === 0) return;
+    if (typeof document.querySelector === "function" && document.querySelector("dialog[open]")) return;
+    const top = modalFocusStack[modalFocusStack.length - 1];
+    if (!top) return;
+    const topEl = document.getElementById(top.id);
+    if (!topEl) return;
+
+    if (e.key === "Escape") {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      closeModal(top.id);
+      return;
+    }
+
+    if (e.key === "Tab") {
+      const focusables = getModalFocusableElements(topEl);
+      if (focusables.length === 0) {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      const inside = typeof topEl.contains === "function" ? topEl.contains(active) : focusables.includes(active);
+      if (e.shiftKey) {
+        if (!inside || active === first) {
+          if (typeof e.preventDefault === "function") e.preventDefault();
+          if (typeof last.focus === "function") last.focus();
+        }
+      } else if (!inside || active === last) {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        if (typeof first.focus === "function") first.focus();
+      }
+    }
+  });
 }
 
 async function confirmAssignProject() {
@@ -3968,7 +4038,7 @@ function openEditIotModal(mac, anydeskId, currentIot) {
     : (cleanAd ? `Box (Chưa MAC - AnyDesk: ${cleanAd})` : "--");
   document.getElementById("lblEditIotDevice").textContent = devTitle;
 
-  document.getElementById("modalEditIot").classList.add("open");
+  openModal("modalEditIot");
 
   setTimeout(() => {
     const anydeskInput = document.getElementById("txtEditAnydeskValue");
@@ -4202,7 +4272,7 @@ function openAddDeviceModal() {
   setAddDeviceFeedback(null, "");
   setAddDeviceSavingState(false, "➕ Lưu Thiết Bị");
   syncCmsIotUiAvailability();
-  document.getElementById("modalAddDevice").classList.add("open");
+  openModal("modalAddDevice");
   setTimeout(() => {
     if (adInput) adInput.focus();
   }, 60);
@@ -4526,7 +4596,7 @@ function openBulkImportOldProjectModal() {
   if (!requirePermission("devices.import")) return;
   document.getElementById("txtBulkOldProjectName").value = "";
   document.getElementById("txtBulkOldAnydeskList").value = "";
-  document.getElementById("modalBulkImportOldProject").classList.add("open");
+  openModal("modalBulkImportOldProject");
 }
 
 async function confirmBulkImportOldProject() {
@@ -4737,10 +4807,10 @@ function openInputPromptModal(options = {}) {
     if (msgEl) msgEl.textContent = message;
     inputEl.placeholder = placeholder;
     inputEl.value = defaultValue;
-    modal.classList.add("open");
+    openModal(modal.id);
 
     const cleanup = () => {
-      modal.classList.remove("open");
+      closeModal(modal.id);
       if (form && typeof form.removeEventListener === "function") {
         form.removeEventListener("submit", onSubmit);
       }

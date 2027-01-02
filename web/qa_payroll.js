@@ -255,7 +255,10 @@ function openQaStatsModal() {
   switchQaModalTab("summary");
   renderQaStatsModal();
   const modal = document.getElementById("modalQaStats");
-  if (modal) modal.classList.add("open");
+  if (modal) {
+    if (typeof openModal === "function") openModal(modal.id);
+    else modal.classList.add("open");
+  }
 }
 
 function shiftQaStatsMonth(delta) {
