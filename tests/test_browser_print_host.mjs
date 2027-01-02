@@ -452,6 +452,17 @@ async function testFrontendPrintRoutingAndHost() {
         })
       };
     }
+    if (payload.action === "issue_print_ticket") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          status: "ok",
+          print_ticket: "sgl_prtk_mock_test_ticket",
+          expires_in_seconds: 90
+        })
+      };
+    }
     if (String(url).endsWith("/api/print_label")) {
       return {
         ok: true,

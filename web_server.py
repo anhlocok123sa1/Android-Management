@@ -95,10 +95,47 @@ def is_valid_gas_webhook_url(url: str) -> bool:
         return False
 
 
-def verify_remote_print_auth(auth_token: str, legacy_token: str = "") -> tuple:
-    """Xác thực token từ xa qua Supabase (verify_auth) và kiểm tra quyền devices.print."""
+def verify_remote_print_auth(auth_token: str, legacy_token: str = "", print_ticket: str = "") -> tuple:
+    """Xác thực print_ticket (ưu tiên) hoặc token từ xa qua Supabase và kiểm tra quyền devices.print."""
+    ticket = str(print_ticket or "").strip()
     tok = str(auth_token or "").strip()
     leg = str(legacy_token or "").strip()
+
+    if ticket:
+        if not ticket.startswith("sgl_prtk_"):
+            return False, "Print ticket không hợp lệ"
+
+        cache_key = hashlib.sha256(f"ticket:{ticket}".encode("utf-8")).hexdigest()
+        now = time.time()
+        with _STATE_LOCK:
+            cached = _REMOTE_AUTH_CACHE.get(cache_key)
+            if cached and cached[0] > now:
+                return cached[1], ("ok" if cached[1] else "Print ticket hết hạn hoặc không tồn tại")
+
+        payload_obj = {
+            "action": "verify_print_ticket",
+            "print_ticket": ticket,
+        }
+        try:
+            req = urllib.request.Request(
+                SUPABASE_RPC_URL,
+                data=json.dumps({"payload": payload_obj}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "apikey": SUPABASE_PUBLISHABLE_KEY,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            allowed = isinstance(res, dict) and res.get("status") == "ok" and res.get("allowed") is True
+            with _STATE_LOCK:
+                _REMOTE_AUTH_CACHE[cache_key] = (now + (30 if allowed else 15), allowed)
+            msg = "ok" if allowed else str((res.get("message") if isinstance(res, dict) else "") or "Print ticket hết hạn hoặc không tồn tại")
+            return allowed, msg
+        except Exception as exc:
+            return False, f"Lỗi xác thực print ticket: {exc}"
+
     if not tok and not leg:
         return False, "Thiếu token xác thực để in từ xa"
 
@@ -136,7 +173,7 @@ def verify_remote_print_auth(auth_token: str, legacy_token: str = "") -> tuple:
         role = str(user.get("role") or "").strip().lower()
         allowed = (role == "super_admin") or ("devices.print" in perms)
         with _STATE_LOCK:
-            _REMOTE_AUTH_CACHE[cache_key] = (now + 180, allowed)
+            _REMOTE_AUTH_CACHE[cache_key] = (now + (30 if allowed else 15), allowed)
         return allowed, ("ok" if allowed else "Tài khoản không có quyền devices.print")
     except Exception as exc:
         return False, f"Lỗi xác thực quyền in từ xa: {exc}"
@@ -606,6 +643,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 ok_auth, auth_msg = verify_remote_print_auth(
                     data.get("auth_token", ""),
                     data.get("legacy_token", ""),
+                    data.get("print_ticket", ""),
                 )
                 if not ok_auth:
                     self._send_json_resp({"status": "error", "message": auth_msg}, status_code=401)

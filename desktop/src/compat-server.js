@@ -154,9 +154,46 @@ function createRemoteAuthVerifier(options = {}) {
   const rpcPost = options.rpcPost || postSupabaseRpc;
   const cache = new Map();
 
-  async function verify(authToken, legacyToken = "") {
+  async function verify(authToken, legacyToken = "", printTicket = "") {
+    const ticket = String(printTicket || "").trim();
     const tok = String(authToken || "").trim();
     const leg = String(legacyToken || "").trim();
+
+    if (ticket) {
+      if (!ticket.startsWith("sgl_prtk_")) {
+        return { ok: false, message: "Print ticket không hợp lệ" };
+      }
+      const ticketKey = crypto.createHash("sha256").update(`ticket:${ticket}`).digest("hex");
+      const now = Date.now();
+      const cached = cache.get(ticketKey);
+      if (cached && cached.expiresAt > now) {
+        return {
+          ok: cached.allowed,
+          message: cached.allowed ? "ok" : "Print ticket hết hạn hoặc không tồn tại",
+        };
+      }
+      try {
+        const res = await rpcPost(
+          {
+            action: "verify_print_ticket",
+            print_ticket: ticket,
+          },
+          { timeoutMs: 10000 }
+        );
+        const allowed = Boolean(res && res.status === "ok" && res.allowed === true);
+        cache.set(ticketKey, { expiresAt: now + (allowed ? 30000 : 15000), allowed });
+        return {
+          ok: allowed,
+          message: allowed ? "ok" : String((res && res.message) || "Print ticket hết hạn hoặc không tồn tại"),
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: `Lỗi xác thực print ticket: ${err && err.message ? err.message : String(err)}`,
+        };
+      }
+    }
+
     if (!tok && !leg) {
       return { ok: false, message: "Thiếu token xác thực để in từ xa" };
     }
@@ -189,7 +226,7 @@ function createRemoteAuthVerifier(options = {}) {
       const role = String(user.role || "").trim().toLowerCase();
       const perms = Array.isArray(user.permissions) ? user.permissions : [];
       const allowed = role === "super_admin" || perms.includes("devices.print");
-      cache.set(key, { expiresAt: now + (allowed ? 180000 : 15000), allowed });
+      cache.set(key, { expiresAt: now + (allowed ? 30000 : 15000), allowed });
       return {
         ok: allowed,
         message: allowed ? "ok" : "Tài khoản không có quyền devices.print",
@@ -450,7 +487,7 @@ function createCompatServer(options = {}) {
         return;
       }
       if (!isDirectLocalhostRequest(req)) {
-        const authRes = await remoteAuthVerifier.verify(data.auth_token, data.legacy_token);
+        const authRes = await remoteAuthVerifier.verify(data.auth_token, data.legacy_token, data.print_ticket);
         if (!authRes.ok) {
           sendJson(req, res, { status: "error", message: authRes.message }, 401);
           return;

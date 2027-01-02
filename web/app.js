@@ -211,16 +211,21 @@ function updateTopBackendButton() {
   }
 }
 
-function isAllowedPrintServerUrl(rawUrl) {
-  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
-  if (!clean) return false;
+function isAllowedPrintServerUrl(rawUrl, options = {}) {
+  const allowLocalHttp = Boolean(options && options.allowLocalHttp);
+  const clean = String(rawUrl || "").trim();
+  if (!clean || /[?#]/.test(clean)) return false;
   try {
     const u = new URL(clean);
+    if (u.username || u.password) return false;
+    if (u.pathname && u.pathname !== "/") return false;
+    if (u.search || u.hash) return false;
     const host = (u.hostname || "").toLowerCase();
     if (u.protocol === "https:") {
-      return host.endsWith(".trycloudflare.com") && host.split(".").length >= 3;
+      if (u.port) return false;
+      return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/i.test(host);
     }
-    if (u.protocol === "http:") {
+    if (allowLocalHttp && u.protocol === "http:") {
       return host === "127.0.0.1" || host === "localhost";
     }
     return false;
@@ -235,7 +240,7 @@ try {
   const qPrinter = urlParams.get("printer") || urlParams.get("print_url");
   if (qPrinter) {
     const cleanUrl = qPrinter.trim().replace(/\/+$/, "");
-    if (isAllowedPrintServerUrl(cleanUrl)) {
+    if (isAllowedPrintServerUrl(cleanUrl, { allowLocalHttp: false })) {
       state.printServerUrl = cleanUrl;
       localStorage.setItem("sgl_print_server_url", cleanUrl);
     }
@@ -2434,8 +2439,8 @@ async function refreshAllData() {
       if (printerTpl) {
         try {
           const parsed = JSON.parse(printerTpl.steps_json);
-          const cloudUrl = parsed && parsed[0] && parsed[0].params && parsed[0].params.url;
-          if (cloudUrl && cloudUrl.startsWith("http")) {
+          const cloudUrl = String((parsed && parsed[0] && parsed[0].params && parsed[0].params.url) || "").trim().replace(/\/+$/, "");
+          if (cloudUrl && isAllowedPrintServerUrl(cloudUrl, { allowLocalHttp: false })) {
             const cur = (state.printServerUrl || "").trim();
             if (!cur || (cur.includes("trycloudflare.com") && cur !== cloudUrl)) {
               state.printServerUrl = cloudUrl;
@@ -5167,10 +5172,40 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
   targetServer = targetServer.replace(/\/+$/, "");
 
   const sendToRemotePrintServer = async (srvUrl) => {
-    const resp = await fetch(`${srvUrl}/api/print_label`, {
+    const cleanSrv = String(srvUrl || "").trim().replace(/\/+$/, "");
+    if (!isAllowedPrintServerUrl(cleanSrv, { allowLocalHttp: false })) {
+      const urlErr = new Error("URL máy in Cloud không hợp lệ (chỉ chấp nhận HTTPS dạng *.trycloudflare.com).");
+      urlErr.noRetry = true;
+      throw urlErr;
+    }
+    if (!isUsingSupabaseBackend()) {
+      const backendErr = new Error("In từ xa qua Cloudflare Tunnel yêu cầu backend Supabase để cấp print_ticket bảo mật.");
+      backendErr.noRetry = true;
+      throw backendErr;
+    }
+    let printTicket = "";
+    try {
+      const tRes = await apiPost({ action: "issue_print_ticket" }, { timeoutMs: 8000 });
+      if (tRes && tRes.status === "ok" && typeof tRes.print_ticket === "string" && tRes.print_ticket.trim().startsWith("sgl_prtk_")) {
+        printTicket = tRes.print_ticket.trim();
+      } else {
+        throw new Error((tRes && tRes.message) || "Không thể cấp print_ticket từ máy chủ.");
+      }
+    } catch (ticketErr) {
+      const tErr = new Error(`Không thể cấp vé in từ xa: ${(ticketErr && ticketErr.message) || ticketErr}`);
+      tErr.noRetry = true;
+      throw tErr;
+    }
+    const remoteBody = JSON.stringify({
+      anydesk_id: adClean,
+      iot_id: finalIot,
+      label_type: resolvedLabelType,
+      print_ticket: printTicket
+    });
+    const resp = await fetch(`${cleanSrv}/api/print_label`, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: printPayload
+      body: remoteBody
     });
     if (resp.ok === false) {
       let errMsg = `HTTP ${resp.status}`;
@@ -5194,7 +5229,7 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
     showToast(`❌ Lỗi máy in: ${result.message || "Không thể in"}`, true);
     return false;
   } catch (err) {
-    const canRetryCloud = !err.status || err.status >= 500;
+    const canRetryCloud = !err.noRetry && (!err.status || err.status >= 500);
     if (canRetryCloud) {
       const freshUrl = await fetchLatestCloudPrintServerUrl();
       if (freshUrl && freshUrl !== targetServer) {
@@ -5228,9 +5263,9 @@ async function fetchLatestCloudPrintServerUrl() {
       const tpl = res.templates.find(t => t.template_name === "sgl_printer_config");
       if (tpl && tpl.steps_json) {
         const parsed = JSON.parse(tpl.steps_json);
-        const cloudUrl = parsed && parsed[0] && parsed[0].params && parsed[0].params.url;
-        if (cloudUrl && /^https?:\/\//i.test(String(cloudUrl).trim())) {
-          return String(cloudUrl).trim().replace(/\/+$/, "");
+        const cloudUrl = String((parsed && parsed[0] && parsed[0].params && parsed[0].params.url) || "").trim().replace(/\/+$/, "");
+        if (cloudUrl && isAllowedPrintServerUrl(cloudUrl, { allowLocalHttp: false })) {
+          return cloudUrl;
         }
       }
     }
@@ -5353,6 +5388,14 @@ async function printSelectedDevices() {
 function saveSettings() {
   if (!requirePermission("settings.manage")) return;
 
+  const printUrlInput = document.getElementById("txtPrintServerUrl");
+  const canEditPrintHost = Boolean(printUrlInput && hasPermission("devices.print_host"));
+  const nextPrintUrl = canEditPrintHost ? printUrlInput.value.trim().replace(/\/+$/, "") : "";
+  if (canEditPrintHost && nextPrintUrl && !isAllowedPrintServerUrl(nextPrintUrl, { allowLocalHttp: false })) {
+    showToast("❌ URL máy in Cloud chỉ chấp nhận liên kết HTTPS dạng *.trycloudflare.com!", true);
+    return;
+  }
+
   state.webhookUrl = (document.getElementById("txtWebhookUrl").value || DEFAULT_WEBHOOK_URL).trim();
   state.sheetUrl = (document.getElementById("txtSheetUrl").value || DEFAULT_SHEET_URL).trim();
   state.adPass = (document.getElementById("txtDefaultAdPass").value || "").trim();
@@ -5364,9 +5407,7 @@ function saveSettings() {
     }).catch(() => {});
   }
 
-  const printUrlInput = document.getElementById("txtPrintServerUrl");
-  if (printUrlInput && hasPermission("devices.print_host")) {
-    const nextPrintUrl = printUrlInput.value.trim().replace(/\/+$/, "");
+  if (canEditPrintHost) {
     const prevPrintUrl = (state.printServerUrl || "").trim().replace(/\/+$/, "");
     state.printServerUrl = nextPrintUrl;
     if (nextPrintUrl) {
@@ -5504,7 +5545,7 @@ async function autoSyncLocalTunnel(retryAttempt = 0) {
 
       // 2. Nếu máy cục bộ có link Cloudflare Tunnel mới -> cập nhật ngay trên Web & đẩy lên Cloud
       const localTunnel = String(info.tunnel_url || "").trim().replace(/\/+$/, "");
-      if (localTunnel && localTunnel.startsWith("http") && localTunnel !== state.printServerUrl) {
+      if (localTunnel && isAllowedPrintServerUrl(localTunnel, { allowLocalHttp: false }) && localTunnel !== state.printServerUrl) {
         state.printServerUrl = localTunnel;
         localStorage.setItem("sgl_print_server_url", localTunnel);
         const txtInput = document.getElementById("txtPrintServerUrl");
@@ -6351,7 +6392,7 @@ async function refreshDesktopUsbServerStatus(forceUsb = false) {
       state.browserPrintHost.localUsbRunning = Boolean(info.local_usb_available);
       const cs = info.compat_server || null;
       const tUrl = String((cs && cs.tunnel_url) || "").trim().replace(/\/+$/, "");
-      if (tUrl && tUrl.startsWith("http") && tUrl !== state.printServerUrl) {
+      if (tUrl && isAllowedPrintServerUrl(tUrl, { allowLocalHttp: false }) && tUrl !== state.printServerUrl) {
         state.printServerUrl = tUrl;
         localStorage.setItem("sgl_print_server_url", tUrl);
         const inp = document.getElementById("txtModalPrinterHostUrl");
@@ -6499,8 +6540,8 @@ async function savePrinterHostUrl(event) {
   if (!requirePermission("devices.print_host")) return;
   const input = document.getElementById("txtModalPrinterHostUrl");
   const cleanUrl = String((input && input.value) || "").trim().replace(/\/+$/, "");
-  if (!cleanUrl || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
-    showToast("⚠️ Vui lòng nhập link máy in hợp lệ (bắt đầu bằng https:// hoặc http://)!", true);
+  if (!cleanUrl || !isAllowedPrintServerUrl(cleanUrl, { allowLocalHttp: false })) {
+    showToast("⚠️ URL máy in Cloud chỉ chấp nhận liên kết HTTPS dạng *.trycloudflare.com!", true);
     return;
   }
 

@@ -517,5 +517,46 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         self.assertEqual(info.get("status"), "ok")
         self.assertIsNone(web_server.detect_active_local_bridge(port=9, timeout=0.2))
 
+    def test_verify_remote_print_auth_with_print_ticket(self):
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        _REMOTE_AUTH_CACHE.clear()
+        try:
+            seen_actions = []
+
+            def _fake_urlopen(req, timeout=10):
+                body = json.loads(req.data.decode("utf-8"))
+                payload = body.get("payload", {})
+                seen_actions.append(payload.get("action"))
+                if payload.get("print_ticket") == "sgl_prtk_valid_ticket":
+                    return _FakeResp({"status": "ok", "allowed": True, "username": "kythuat01"})
+                return _FakeResp({"status": "error", "code": "UNAUTHORIZED", "allowed": False, "message": "expired"})
+
+            with patch("web_server.urllib.request.urlopen", side_effect=_fake_urlopen):
+                ok_valid, msg_valid = verify_remote_print_auth("", "", "sgl_prtk_valid_ticket")
+                self.assertTrue(ok_valid)
+                self.assertEqual(msg_valid, "ok")
+
+                ok_expired, _ = verify_remote_print_auth("", "", "sgl_prtk_expired_ticket")
+                self.assertFalse(ok_expired)
+
+                ok_malformed, _ = verify_remote_print_auth("", "", "bad_prefix")
+                self.assertFalse(ok_malformed)
+
+            self.assertEqual(seen_actions, ["verify_print_ticket", "verify_print_ticket"])
+        finally:
+            _REMOTE_AUTH_CACHE.clear()
+
 if __name__ == "__main__":
     unittest.main()

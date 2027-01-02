@@ -234,6 +234,16 @@ CREATE INDEX IF NOT EXISTS idx_api_tokens_active
   ON public.api_tokens (created_at DESC)
   WHERE revoked_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS public.print_tickets (
+  token_hash TEXT PRIMARY KEY,
+  username   TEXT NOT NULL DEFAULT '',
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_print_tickets_expires
+  ON public.print_tickets (expires_at);
+
 INSERT INTO public.app_users (username, full_name, password_hash, role, is_active, created_by)
 VALUES ('admin', 'Quản trị viên', '', 'super_admin', TRUE, 'system')
 ON CONFLICT (username) DO NOTHING;
@@ -252,6 +262,7 @@ ALTER TABLE public.print_hosts  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.print_jobs   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.login_rate_limits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.api_tokens        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.print_tickets     ENABLE ROW LEVEL SECURITY;
 
 -- 3. CÁC HÀM TIỆN ÍCH CHUẨN HÓA & XÁC THỰC ADMIN (SHA-256 + PEPPER)
 CREATE OR REPLACE FUNCTION public.sgl_norm_ad(val TEXT)
@@ -262,6 +273,11 @@ $$;
 CREATE OR REPLACE FUNCTION public.sgl_norm_mac(val TEXT)
 RETURNS TEXT LANGUAGE SQL IMMUTABLE AS $$
   SELECT upper(trim(regexp_replace(coalesce(val, ''), '[:\\-\\s]+', '', 'g')));
+$$;
+
+CREATE OR REPLACE FUNCTION public.sgl_is_allowed_print_url(p_url TEXT)
+RETURNS BOOLEAN LANGUAGE SQL IMMUTABLE AS $$
+  SELECT lower(trim(coalesce(p_url, ''))) ~ '^https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com/?$';
 $$;
 
 CREATE OR REPLACE FUNCTION public.sgl_is_placeholder_mac(mac TEXT)
@@ -1190,6 +1206,7 @@ DECLARE
   v_remember BOOLEAN;
   v_raw_tok TEXT;
   v_sess_hash TEXT;
+  v_ticket_user TEXT := '';
   v_expires_at TIMESTAMPTZ;
   v_u public.app_users%ROWTYPE;
   v_target_u public.app_users%ROWTYPE;
@@ -1625,6 +1642,48 @@ BEGIN
     RETURN jsonb_build_object('status', 'ok');
   END IF;
 
+  -- VERIFY PRINT TICKET (90S SINGLE-SCOPE TICKET FOR REMOTE PRINT SERVER)
+  IF v_action = 'verify_print_ticket' THEN
+    IF v_ks_enabled THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'code', 'SYSTEM_DISABLED',
+        'allowed', FALSE,
+        'system_enabled', FALSE,
+        'kill_switch', v_ks,
+        'message', v_ks_msg
+      );
+    END IF;
+    v_raw_tok := trim(coalesce(payload->>'print_ticket', ''));
+    IF v_raw_tok NOT LIKE 'sgl_prtk_%' THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'code', 'UNAUTHORIZED',
+        'allowed', FALSE,
+        'message', 'Print ticket không hợp lệ.'
+      );
+    END IF;
+    v_sess_hash := public.sgl_sha256_hex(v_raw_tok || ':SGL_PRINT_TICKET_PEPPER_2026');
+    SELECT username INTO v_ticket_user
+    FROM public.print_tickets
+    WHERE token_hash = v_sess_hash
+      AND expires_at > now()
+    LIMIT 1;
+    IF FOUND THEN
+      RETURN jsonb_build_object(
+        'status', 'ok',
+        'allowed', TRUE,
+        'username', coalesce(v_ticket_user, '')
+      );
+    END IF;
+    RETURN jsonb_build_object(
+      'status', 'error',
+      'code', 'UNAUTHORIZED',
+      'allowed', FALSE,
+      'message', 'Print ticket hết hạn hoặc không tồn tại.'
+    );
+  END IF;
+
   -- GIAI MA PHIEN / NGUOI DUNG HIEN TAI
   v_actor := public.sgl_resolve_actor(payload);
   v_is_authed := coalesce((v_actor->>'authenticated')::BOOLEAN, FALSE);
@@ -1775,6 +1834,27 @@ BEGIN
         'allowed_projects', v_allowed_projs,
         'is_service', coalesce((v_actor->>'is_service')::BOOLEAN, FALSE)
       )
+    );
+  END IF;
+
+  -- ISSUE PRINT TICKET (90S SINGLE-SCOPE, NEVER EXPOSE sgl_sess_ TO REMOTE TUNNEL)
+  IF v_action = 'issue_print_ticket' THEN
+    IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print') THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'code', 'FORBIDDEN',
+        'message', 'Bạn không có quyền cấp vé in tem (devices.print).'
+      );
+    END IF;
+    DELETE FROM public.print_tickets WHERE expires_at <= now();
+    v_raw_tok := 'sgl_prtk_' || encode(extensions.gen_random_bytes(32), 'hex');
+    v_sess_hash := public.sgl_sha256_hex(v_raw_tok || ':SGL_PRINT_TICKET_PEPPER_2026');
+    INSERT INTO public.print_tickets(token_hash, username, expires_at)
+    VALUES (v_sess_hash, coalesce(v_actor_user, ''), now() + interval '90 seconds');
+    RETURN jsonb_build_object(
+      'status', 'ok',
+      'print_ticket', v_raw_tok,
+      'expires_in_seconds', 90
     );
   END IF;
 
@@ -3059,6 +3139,9 @@ BEGIN
       IF NOT public.sgl_actor_has_perm(v_actor, 'devices.print_host') THEN
         RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền Host máy in / đồng bộ link máy in lên Cloud (devices.print_host).');
       END IF;
+      IF NOT public.sgl_is_allowed_print_url(v_steps_json->0->'params'->>'url') THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'INVALID_URL', 'message', 'URL máy in Cloud chỉ chấp nhận liên kết HTTPS dạng *.trycloudflare.com.');
+      END IF;
     ELSE
       IF NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
         RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền tạo hoặc chỉnh sửa kịch bản OTA.');
@@ -3437,6 +3520,9 @@ BEGIN
     DELETE FROM public.login_rate_limits
     WHERE last_fail_at < now() - interval '7 days';
 
+    DELETE FROM public.print_tickets
+    WHERE expires_at <= now();
+
     RETURN jsonb_build_object('status', 'ok', 'deleted', v_cnt, 'retention_days', v_ret_days);
   END IF;
 
@@ -3509,6 +3595,7 @@ GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
 
 REVOKE ALL ON FUNCTION public.sgl_norm_ad(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_norm_mac(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sgl_is_allowed_print_url(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_is_placeholder_mac(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_vn_date() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sgl_norm_qa_date(TEXT) FROM PUBLIC, anon, authenticated;

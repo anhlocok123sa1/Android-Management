@@ -1436,6 +1436,11 @@ function resolveSupabaseActorFromGas(params) {
   return null;
 }
 
+function isAllowedCloudPrintUrl(url) {
+  var clean = String(url || "").trim();
+  return /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/?$/i.test(clean);
+}
+
 /**
  * Kiểm tra payload save_template có phải đồng bộ cấu hình Host máy in (sgl_printer_config) hay không.
  */
@@ -3744,6 +3749,27 @@ function handleSaveTemplate(params) {
     stepsJson = "[]";
   } else {
     stepsJson = String(stepsJson);
+  }
+
+  if (isPrinterConfigTemplatePayload(params)) {
+    var parsedPrinterSteps;
+    try {
+      parsedPrinterSteps = typeof params.steps_json === "object"
+        ? params.steps_json
+        : JSON.parse(stepsJson);
+    } catch (e) {
+      parsedPrinterSteps = null;
+    }
+    var printerUrl = parsedPrinterSteps && parsedPrinterSteps[0] && parsedPrinterSteps[0].params
+      ? parsedPrinterSteps[0].params.url
+      : "";
+    if (!isAllowedCloudPrintUrl(printerUrl)) {
+      return {
+        status: "error",
+        code: "INVALID_URL",
+        message: "URL máy in Cloud chỉ chấp nhận liên kết HTTPS dạng *.trycloudflare.com."
+      };
+    }
   }
 
   var unsafeErr = validateSafeStepsJson(stepsJson);

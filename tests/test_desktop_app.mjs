@@ -645,6 +645,12 @@ async function testCompatServerModule() {
       }
       return { status: "ok", kill_switch: { enabled: false } };
     }
+    if (payload.action === "verify_print_ticket") {
+      if (payload.print_ticket === "sgl_prtk_valid_ticket") {
+        return { status: "ok", allowed: true, username: "kythuat01" };
+      }
+      return { status: "error", code: "UNAUTHORIZED", allowed: false, message: "Print ticket không hợp lệ" };
+    }
     if (payload.action === "verify_auth") {
       if (payload.auth_token === "valid_print_tok") {
         return { status: "ok", user: { role: "technician", permissions: ["devices.print"] } };
@@ -782,6 +788,53 @@ async function testCompatServerModule() {
     assert.equal(authRes.json.status, "ok");
     assert.deepEqual(renderCalledWith, { ad: "123456789", iot: "11250", lt: "box_15x40" });
     assert.equal(printedPayload.raster_base64, Buffer.from("RASTER_OK").toString("base64"));
+
+    // 5. Remote /api/print_label accepts valid sgl_prtk_ print_ticket and rejects invalid/malformed ones
+    const badTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: "sgl_prtk_expired" });
+    const badTicketRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/print_label",
+      headers: {
+        "X-Forwarded-For": "1.2.3.4",
+        Origin: "https://anhlocok123sa1.github.io",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(badTicketBody),
+      },
+      body: badTicketBody,
+    });
+    assert.equal(badTicketRes.status, 401);
+
+    const malformedTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: "not_a_ticket" });
+    const malformedTicketRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/print_label",
+      headers: {
+        "X-Forwarded-For": "1.2.3.4",
+        Origin: "https://anhlocok123sa1.github.io",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(malformedTicketBody),
+      },
+      body: malformedTicketBody,
+    });
+    assert.equal(malformedTicketRes.status, 401);
+
+    const validTicketBody = JSON.stringify({ anydesk_id: "123456789", iot_id: "11250", print_ticket: "sgl_prtk_valid_ticket" });
+    const validTicketRes = await rawHttpRequest({
+      port,
+      method: "POST",
+      reqPath: "/api/print_label",
+      headers: {
+        "X-Forwarded-For": "1.2.3.4",
+        Origin: "https://anhlocok123sa1.github.io",
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(validTicketBody),
+      },
+      body: validTicketBody,
+    });
+    assert.equal(validTicketRes.status, 200);
+    assert.equal(validTicketRes.json.status, "ok");
   } finally {
     await compat.stop();
   }
