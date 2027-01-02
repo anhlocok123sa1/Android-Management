@@ -274,6 +274,7 @@ async function testTask23WebElectronAndTokenStoreHardening() {
   const cspMatch = indexHtml.match(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
   assert.ok(cspMatch, "web/index.html must include Content-Security-Policy meta tag");
   assert.ok(!/frame-ancestors/i.test(cspMatch[1]), "CSP meta tag must omit frame-ancestors to avoid console warnings");
+  assert.match(cspMatch[1], /worker-src 'self' blob:;/, "CSP meta tag must allow Blob workers via worker-src 'self' blob:;");
   assert.match(cspMatch[1], /object-src 'none'/);
   assert.match(cspMatch[1], /base-uri 'self'/);
 
@@ -288,8 +289,9 @@ async function testTask23WebElectronAndTokenStoreHardening() {
     ["sgl_print_server_url", "https://stale-evil.example"],
   ]);
   const cloudPrinterUrl = "https://fresh-sgl-123.trycloudflare.com";
+  const consoleErrors = [];
   const sandbox = {
-    console,
+    console: { log: () => {}, warn: () => {}, error: (...args) => consoleErrors.push(args.join(" ")) },
     setTimeout,
     clearTimeout,
     setInterval: () => 1,
@@ -349,6 +351,10 @@ async function testTask23WebElectronAndTokenStoreHardening() {
   vm.createContext(sandbox);
   runWebAppInContext(ROOT, sandbox);
   sandbox.showToast = () => {};
+  sandbox.updateProjectFiltersAndPills = () => {};
+  sandbox.renderDeviceTable = () => {};
+  sandbox.renderTemplatesUI = () => {};
+  sandbox.autoSyncLocalTunnel = () => {};
   sandbox.state = vm.runInContext("state", sandbox);
   assert.equal(store.has("sgl_ad_pass"), false, "Startup must purge legacy sgl_ad_pass from localStorage");
   assert.equal(sandbox.state.adPass, "", "state.adPass must start empty");
@@ -366,6 +372,7 @@ async function testTask23WebElectronAndTokenStoreHardening() {
   }, true);
   sandbox.state.printServerUrl = "https://stale-evil.example";
   await sandbox.refreshAllData();
+  assert.equal(consoleErrors.length, 0, `refreshAllData logged unexpected errors: ${consoleErrors.join(" | ")}`);
   assert.equal(sandbox.state.printServerUrl, cloudPrinterUrl, "Stale non-trycloudflare printServerUrl must auto-heal to Cloud URL");
   assert.equal(store.get("sgl_print_server_url"), cloudPrinterUrl);
 
