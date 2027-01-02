@@ -1253,6 +1253,7 @@ DECLARE
   v_is_printer_cfg BOOLEAN := FALSE;
   v_steps_json JSONB;
   v_has_proj_filter BOOLEAN := FALSE;
+  v_valid_macs TEXT[] := ARRAY[]::TEXT[];
   v_online_cutoff TEXT := to_char((now() - interval '12 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   v_hb_items JSONB;
   v_ret_days INTEGER;
@@ -2215,6 +2216,9 @@ BEGIN
 
     SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
     IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.'); END IF;
+    IF v_target_u.role = 'super_admin' AND NOT v_is_ks_operator THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép đặt lại mật khẩu của super_admin.');
+    END IF;
 
     IF length(v_new_password) < (CASE WHEN v_target_u.role = 'super_admin' THEN 10 ELSE 8 END) THEN
       RETURN jsonb_build_object(
@@ -2242,6 +2246,9 @@ BEGIN
 
     SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
     IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.'); END IF;
+    IF v_target_u.role = 'super_admin' AND NOT v_is_ks_operator THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép xóa tài khoản super_admin.');
+    END IF;
     IF v_target_u.username = 'admin' THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Không thể xóa tài khoản gốc "admin".');
     END IF;
@@ -2273,6 +2280,9 @@ BEGIN
     IF v_target_uid IS NULL THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu user_id'); END IF;
     SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
     IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.'); END IF;
+    IF v_target_u.role = 'super_admin' AND NOT v_is_ks_operator THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép thu hồi phiên của super_admin.');
+    END IF;
 
     DELETE FROM public.app_sessions WHERE user_id = v_target_u.id;
     PERFORM public.sgl_write_audit(v_actor, 'revoke_user_sessions', v_target_u.username, '{}'::JSONB);
@@ -2443,6 +2453,14 @@ BEGIN
       RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu token_id hợp lệ.');
     END IF;
 
+    SELECT * INTO v_svc_row FROM public.api_tokens WHERE id = v_target_uid LIMIT 1;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy token hoặc token đã bị thu hồi.');
+    END IF;
+    IF v_svc_row.scope = 'full_service' AND NOT v_is_ks_operator THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép thu hồi token full_service.');
+    END IF;
+
     UPDATE public.api_tokens
     SET revoked_at = now()
     WHERE id = v_target_uid
@@ -2462,6 +2480,9 @@ BEGIN
   IF v_action = 'set_legacy_auth_disabled' THEN
     IF NOT public.sgl_actor_has_perm(v_actor, 'users.manage') THEN
       RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền thay đổi chính sách xác thực Legacy Auth.');
+    END IF;
+    IF NOT v_is_ks_operator THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép thay đổi chính sách xác thực Legacy Auth.');
     END IF;
     v_legacy_disabled := CASE WHEN lower(trim(coalesce(payload->>'disabled', 'true'))) IN ('false', '0', 'no') THEN FALSE ELSE TRUE END;
 
@@ -3145,6 +3166,23 @@ BEGIN
     IF jsonb_typeof(v_macs) = 'string' THEN v_macs := (v_macs#>>'{}')::JSONB; END IF;
     IF v_macs IS NULL OR jsonb_typeof(v_macs) <> 'array' THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu target_macs'); END IF;
 
+    -- Pass 1: validate every target MAC before any template/task DML (RETURN does not roll back earlier inserts)
+    v_valid_macs := ARRAY[]::TEXT[];
+    FOR v_elem IN SELECT jsonb_array_elements_text(v_macs) LOOP
+      v_mac := public.sgl_norm_mac(v_elem);
+      IF v_mac = '' THEN CONTINUE; END IF;
+      IF v_has_proj_filter THEN
+        SELECT * INTO v_dev FROM public.devices WHERE mac = v_mac LIMIT 1;
+        IF NOT FOUND THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_mac || ' chưa thuộc dự án trong phạm vi quyền của bạn.');
+        END IF;
+        IF NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_mac || ' thuộc dự án ngoài phạm vi quyền của bạn.');
+        END IF;
+      END IF;
+      v_valid_macs := array_append(v_valid_macs, v_mac);
+    END LOOP;
+
     IF NOT EXISTS(SELECT 1 FROM public.templates WHERE lower(template_name) = lower(v_proj)) THEN
       IF payload ? 'steps_json' THEN
         IF NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
@@ -3184,19 +3222,9 @@ BEGIN
       END IF;
     END IF;
 
+    -- Pass 2: insert tasks only after all MACs and template validation succeeded
     v_base_ts := (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT;
-    FOR v_elem IN SELECT jsonb_array_elements_text(v_macs) LOOP
-      v_mac := public.sgl_norm_mac(v_elem);
-      IF v_mac = '' THEN CONTINUE; END IF;
-      IF v_has_proj_filter THEN
-        SELECT * INTO v_dev FROM public.devices WHERE mac = v_mac LIMIT 1;
-        IF NOT FOUND THEN
-          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_mac || ' chưa thuộc dự án trong phạm vi quyền của bạn.');
-        END IF;
-        IF NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
-          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_mac || ' thuộc dự án ngoài phạm vi quyền của bạn.');
-        END IF;
-      END IF;
+    FOREACH v_mac IN ARRAY v_valid_macs LOOP
       v_tid := 'TASK_' || v_base_ts || '_' || v_idx;
       INSERT INTO public.tasks(task_id, template_name, target_mac, status, created_at)
       VALUES (v_tid, v_proj, v_mac, 'pending', v_now_iso);
@@ -3465,7 +3493,7 @@ BEGIN
     END LOOP;
 
     IF jsonb_array_length(v_job_ids) = 0 THEN
-      RETURN jsonb_build_object('status', 'error', 'message', 'Không có mã AnyDesk hợp lệ để in tem.');
+      RETURN jsonb_build_object('status', 'error', 'message', 'Không có mã AnyDesk hoặc Mã IoT hợp lệ để in tem.');
     END IF;
 
     RETURN jsonb_build_object(

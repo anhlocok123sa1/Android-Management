@@ -31,6 +31,7 @@ function assertSqlWave2Invariants(label, sql) {
   assert.match(enq, /IF v_label_type = 'iot_barcode' THEN/, `${label}: enqueue_print_job thiếu nhánh kiểm tra v_iot cho 'iot_barcode'`);
   assert.match(enq, /lower\(v_iot\) IN \('-', 'null', 'undefined'\)/, `${label}: enqueue_print_job chưa chặn v_iot không hợp lệ`);
   assert.match(enq, /v_ad := coalesce\(nullif\(v_ad, ''\), v_iot\);/, `${label}: enqueue_print_job chưa fallback v_ad sang v_iot`);
+  assert.match(enq, /Không có mã AnyDesk hoặc Mã IoT hợp lệ để in tem\./, `${label}: enqueue_print_job chưa cập nhật thông báo lỗi cho Mã IoT`);
 
   // 3. get_print_host_status & get_print_job_status read scoping
   const hostStatus = extractActionBlock(sql, "get_print_host_status", "-- BROWSER PRINT HOST: ENQUEUE PRINT JOB");
@@ -43,8 +44,15 @@ function assertSqlWave2Invariants(label, sql) {
   assert.match(jobStatus, /sgl_actor_has_perm\(v_actor, 'settings\.manage'\)/, `${label}: get_print_job_status thiếu check settings.manage`);
   assert.match(jobStatus, /j\.requested_by = v_actor_user/, `${label}: get_print_job_status thiếu scoping requested_by`);
 
-  // 4. create_task unknown MAC project-scope bypass closed + inline shell_cmd/exec_cmd guard
+  // 4. create_task 2-pass atomicity + unknown MAC project-scope bypass closed + inline shell_cmd/exec_cmd guard
+  assert.match(sql, /v_valid_macs TEXT\[\] := ARRAY\[\]::TEXT\[\];/, `${label}: thiếu khai báo v_valid_macs`);
   const createTask = extractActionBlock(sql, "create_task", "-- SAVE TEMPLATE");
+  const idxPass1 = createTask.indexOf("v_valid_macs := array_append(v_valid_macs, v_mac);");
+  const idxInsertTpl = createTask.indexOf("INSERT INTO public.templates");
+  const idxPass2 = createTask.indexOf("FOREACH v_mac IN ARRAY v_valid_macs LOOP");
+  const idxInsertTask = createTask.indexOf("INSERT INTO public.tasks");
+  assert.ok(idxPass1 > -1 && idxInsertTpl > idxPass1, `${label}: create_task Pass 1 phải chạy trước INSERT INTO public.templates`);
+  assert.ok(idxPass2 > idxInsertTpl && idxInsertTask > idxPass2, `${label}: create_task Pass 2 phải chạy sau template check và trước INSERT INTO public.tasks`);
   assert.match(createTask, /IF v_has_proj_filter THEN/, `${label}: create_task chưa dùng v_has_proj_filter`);
   assert.match(
     createTask,
@@ -73,7 +81,10 @@ function assertSqlWave2Invariants(label, sql) {
   const resetPw = extractActionBlock(sql, "reset_user_password", "IF v_action = 'delete_user' THEN");
   const idxSelectTarget = resetPw.indexOf("SELECT * INTO v_target_u FROM public.app_users");
   const idxLenReset = resetPw.indexOf("CASE WHEN v_target_u.role = 'super_admin' THEN 10 ELSE 8 END");
-  assert.ok(idxSelectTarget > -1 && idxLenReset > idxSelectTarget, `${label}: reset_user_password phải SELECT v_target_u trước khi kiểm tra độ dài mật khẩu`);
+  const idxResetGuard = resetPw.indexOf("IF v_target_u.role = 'super_admin' AND NOT v_is_ks_operator THEN");
+  assert.ok(idxSelectTarget > -1 && idxResetGuard > idxSelectTarget, `${label}: reset_user_password phải chặn non-super_admin reset super_admin`);
+  assert.match(resetPw, /v_target_u\.role = 'super_admin' AND NOT v_is_ks_operator[\s\S]*?'code', 'FORBIDDEN'/, `${label}: reset_user_password phải trả FORBIDDEN`);
+  assert.ok(idxLenReset > idxResetGuard, `${label}: reset_user_password phải kiểm tra quyền trước độ dài mật khẩu`);
 
   // 6. Non-super_admin privilege escalation guards
   const updateUser = extractActionBlock(sql, "update_user", "IF v_action = 'reset_user_password' THEN");
@@ -83,11 +94,39 @@ function assertSqlWave2Invariants(label, sql) {
     `${label}: update_user chưa chặn non-super_admin chạm vào/nâng lên super_admin`
   );
 
+  const deleteUser = extractActionBlock(sql, "delete_user", "IF v_action = 'revoke_user_sessions' THEN");
+  assert.match(
+    deleteUser,
+    /IF v_target_u\.role = 'super_admin' AND NOT v_is_ks_operator THEN[\s\S]*?'code', 'FORBIDDEN'/,
+    `${label}: delete_user chưa chặn non-super_admin xóa super_admin`
+  );
+
+  const revokeSess = extractActionBlock(sql, "revoke_user_sessions", "IF v_action = 'get_audit_logs' THEN");
+  assert.match(
+    revokeSess,
+    /IF v_target_u\.role = 'super_admin' AND NOT v_is_ks_operator THEN[\s\S]*?'code', 'FORBIDDEN'/,
+    `${label}: revoke_user_sessions chưa chặn non-super_admin thu hồi phiên super_admin`
+  );
+
   const createTok = extractActionBlock(sql, "create_api_token", "IF v_action = 'revoke_api_token' THEN");
   assert.match(
     createTok,
     /IF v_tok_scope = 'full_service'[\s\S]*?'service_scope', ''\) = 'full_service'[\s\S]*?'code', 'FORBIDDEN'/,
     `${label}: create_api_token chưa chặn non-super_admin tạo full_service`
+  );
+
+  const revokeTok = extractActionBlock(sql, "revoke_api_token", "IF v_action = 'set_legacy_auth_disabled' THEN");
+  const idxPreSelectTok = revokeTok.indexOf("SELECT * INTO v_svc_row FROM public.api_tokens");
+  const idxGuardTok = revokeTok.indexOf("IF v_svc_row.scope = 'full_service' AND NOT v_is_ks_operator THEN");
+  const idxUpdateTok = revokeTok.indexOf("UPDATE public.api_tokens");
+  assert.ok(idxPreSelectTok > -1 && idxGuardTok > idxPreSelectTok && idxUpdateTok > idxGuardTok, `${label}: revoke_api_token phải pre-SELECT và chặn non-super_admin thu hồi full_service trước UPDATE`);
+  assert.match(revokeTok, /v_svc_row\.scope = 'full_service' AND NOT v_is_ks_operator[\s\S]*?'code', 'FORBIDDEN'/, `${label}: revoke_api_token phải trả FORBIDDEN`);
+
+  const setLegacy = extractActionBlock(sql, "set_legacy_auth_disabled", "-- READ: GET_DEVICES");
+  assert.match(
+    setLegacy,
+    /IF NOT v_is_ks_operator THEN[\s\S]*?'code', 'FORBIDDEN'/,
+    `${label}: set_legacy_auth_disabled chưa yêu cầu v_is_ks_operator`
   );
 
   const saveTpl = extractActionBlock(sql, "save_template", "-- BROWSER PRINT HOST: HEARTBEAT");
