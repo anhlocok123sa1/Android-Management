@@ -16,7 +16,7 @@ function testSupabasePrintQueueSchema() {
 
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.print_hosts/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.print_jobs/i);
-  assert.match(sql, /CHECK \(label_type IN \('box_15x40', 'anydesk_barcode', 'anydesk_only'\)\)/i);
+  assert.match(sql, /CHECK \(label_type IN \('box_15x40', 'anydesk_barcode', 'anydesk_only', 'iot_barcode'\)\)/i);
   assert.match(sql, /ADD CONSTRAINT print_jobs_label_type_check/i);
   assert.match(sql, /CREATE INDEX IF NOT EXISTS idx_print_hosts_active_seen[\s\S]*WHERE is_active = TRUE/i);
   assert.match(sql, /CREATE INDEX IF NOT EXISTS idx_print_jobs_pending_created[\s\S]*WHERE status = 'pending'/i);
@@ -652,7 +652,7 @@ async function testFrontendPrintRoutingAndHost() {
   assert.equal(okStandardPrompt, true);
   assert.equal(promptOpened, true, "Chế độ box_15x40 với box không IoT vẫn mở popup nhập IoT");
 
-  // 11. In tem Mã IoT + Mã vạch: direct host (iot_barcode), local USB (iot_barcode), Supabase queue (anydesk_barcode + iot_id -> decode lại iot_barcode)
+  // 11. In tem Mã IoT + Mã vạch: direct host, local USB và Supabase queue đều gửi thẳng label_type='iot_barcode'
   directPrinted.length = 0;
   sandbox.state.browserPrintHost.active = true;
   sandbox.state.browserPrintHost.transport = "serial";
@@ -678,7 +678,7 @@ async function testFrontendPrintRoutingAndHost() {
   const okIotQueue = await sandbox.printIotBarcodeLabel("10211");
   assert.equal(okIotQueue, true);
   const enqIot = rpcCalls.find(c => c.payload.action === "enqueue_print_job");
-  assert.equal(enqIot.payload.label_type, "anydesk_barcode");
+  assert.equal(enqIot.payload.label_type, "iot_barcode");
   assert.equal(enqIot.payload.iot_id, "10211");
   assert.equal(enqIot.payload.anydesk_id, "10211");
   assert.equal(sandbox.resolveEffectivePrintJobLabelType("anydesk_barcode", "10211"), "iot_barcode");

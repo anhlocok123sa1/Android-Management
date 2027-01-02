@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { runWebAppInContext } from "./helpers/load_web_app.mjs";
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
+const SCHEMA_PATH = path.join(ROOT, "backend", "supabase_schema.sql");
+const MIGRATION_PATH = path.join(ROOT, "supabase", "migrations", "20270102070400_security_hardening_wave2.sql");
+const WEB_SERVER_PATH = path.join(ROOT, "web_server.py");
+const APP_JS_PATH = path.join(ROOT, "web", "app.js");
+
+function extractActionBlock(sql, action, nextMarker) {
+  const rx = new RegExp(`IF v_action = '${action}' THEN([\\s\\S]*?)${nextMarker}`);
+  const m = sql.match(rx);
+  assert.ok(m, `Không tìm thấy khối v_action = '${action}'`);
+  return m[1];
+}
+
+function assertSqlWave2Invariants(label, sql) {
+  // 1. print_jobs CHECK constraint includes iot_barcode
+  assert.match(
+    sql,
+    /ADD CONSTRAINT print_jobs_label_type_check\s+CHECK \(label_type IN \('box_15x40', 'anydesk_barcode', 'anydesk_only', 'iot_barcode'\)\);/i,
+    `${label}: thiếu constraint print_jobs_label_type_check có 'iot_barcode'`
+  );
+
+  // 2. enqueue_print_job formally accepts iot_barcode & sets v_ad fallback
+  const enq = extractActionBlock(sql, "enqueue_print_job", "-- BROWSER PRINT HOST: COMPLETE JOB");
+  assert.match(enq, /NOT IN \('box_15x40', 'anydesk_barcode', 'anydesk_only', 'iot_barcode'\)/, `${label}: enqueue_print_job chưa nhận 'iot_barcode'`);
+  assert.match(enq, /IF v_label_type = 'iot_barcode' THEN/, `${label}: enqueue_print_job thiếu nhánh kiểm tra v_iot cho 'iot_barcode'`);
+  assert.match(enq, /lower\(v_iot\) IN \('-', 'null', 'undefined'\)/, `${label}: enqueue_print_job chưa chặn v_iot không hợp lệ`);
+  assert.match(enq, /v_ad := coalesce\(nullif\(v_ad, ''\), v_iot\);/, `${label}: enqueue_print_job chưa fallback v_ad sang v_iot`);
+
+  // 3. get_print_host_status & get_print_job_status read scoping
+  const hostStatus = extractActionBlock(sql, "get_print_host_status", "-- BROWSER PRINT HOST: ENQUEUE PRINT JOB");
+  assert.match(hostStatus, /sgl_actor_has_perm\(v_actor, 'devices\.print_host'\)/, `${label}: get_print_host_status thiếu check devices.print_host`);
+  assert.match(hostStatus, /sgl_actor_has_perm\(v_actor, 'settings\.manage'\)/, `${label}: get_print_host_status thiếu check settings.manage`);
+  assert.match(hostStatus, /j\.requested_by = v_actor_user/, `${label}: get_print_host_status thiếu scoping requested_by`);
+
+  const jobStatus = extractActionBlock(sql, "get_print_job_status", "-- BATCH IMPORT DEVICES");
+  assert.match(jobStatus, /sgl_actor_has_perm\(v_actor, 'devices\.print_host'\)/, `${label}: get_print_job_status thiếu check devices.print_host`);
+  assert.match(jobStatus, /sgl_actor_has_perm\(v_actor, 'settings\.manage'\)/, `${label}: get_print_job_status thiếu check settings.manage`);
+  assert.match(jobStatus, /j\.requested_by = v_actor_user/, `${label}: get_print_job_status thiếu scoping requested_by`);
+
+  // 4. create_task unknown MAC project-scope bypass closed + inline shell_cmd/exec_cmd guard
+  const createTask = extractActionBlock(sql, "create_task", "-- SAVE TEMPLATE");
+  assert.match(createTask, /IF v_has_proj_filter THEN/, `${label}: create_task chưa dùng v_has_proj_filter`);
+  assert.match(
+    createTask,
+    /IF NOT FOUND THEN\s+RETURN jsonb_build_object\('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' \|\| v_mac \|\| ' chưa thuộc dự án trong phạm vi quyền của bạn\.'\);/,
+    `${label}: create_task chưa chặn MAC không tồn tại bằng FORBIDDEN`
+  );
+  assert.match(
+    createTask,
+    /IF NOT public\.sgl_project_allowed\(v_allowed_projs, v_dev\.project\) THEN/,
+    `${label}: create_task thiếu check sgl_project_allowed cho thiết bị đã có`
+  );
+  assert.match(createTask, /"action"\\s\*:\\s\*"\(shell_cmd\|exec_cmd\)"/, `${label}: create_task inline steps_json thiếu chặn shell_cmd/exec_cmd`);
+  assert.match(createTask, /'service_scope', ''\) = 'full_service'/, `${label}: create_task inline steps_json thiếu điều kiện full_service`);
+  assert.match(createTask, /lower\(trim\(coalesce\(elem->>'action', ''\)\)\) IN \('shell_cmd', 'exec_cmd'\)/, `${label}: create_task thiếu check JSON decoded action`);
+
+  // 5. Password policy 10 (super_admin) / 8 (others) and lookup happens before length check
+  const changePw = extractActionBlock(sql, "change_password", "-- SYSTEM SETTINGS");
+  const idxSelectU = changePw.indexOf("SELECT * INTO v_u FROM public.app_users");
+  const idxLenChange = changePw.indexOf("CASE WHEN v_u.role = 'super_admin' THEN 10 ELSE 8 END");
+  assert.ok(idxSelectU > -1 && idxLenChange > idxSelectU, `${label}: change_password phải SELECT v_u trước khi kiểm tra độ dài mật khẩu`);
+
+  const createUser = extractActionBlock(sql, "create_user", "IF v_action = 'update_user' THEN");
+  assert.match(createUser, /CASE WHEN v_role = 'super_admin' THEN 10 ELSE 8 END/, `${label}: create_user chưa áp dụng 10/8 ký tự`);
+  assert.match(createUser, /IF v_role = 'super_admin'[\s\S]*?'service_scope', ''\) = 'full_service'[\s\S]*?'code', 'FORBIDDEN'/, `${label}: create_user chưa chặn non-super_admin tạo super_admin`);
+
+  const resetPw = extractActionBlock(sql, "reset_user_password", "IF v_action = 'delete_user' THEN");
+  const idxSelectTarget = resetPw.indexOf("SELECT * INTO v_target_u FROM public.app_users");
+  const idxLenReset = resetPw.indexOf("CASE WHEN v_target_u.role = 'super_admin' THEN 10 ELSE 8 END");
+  assert.ok(idxSelectTarget > -1 && idxLenReset > idxSelectTarget, `${label}: reset_user_password phải SELECT v_target_u trước khi kiểm tra độ dài mật khẩu`);
+
+  // 6. Non-super_admin privilege escalation guards
+  const updateUser = extractActionBlock(sql, "update_user", "IF v_action = 'reset_user_password' THEN");
+  assert.match(
+    updateUser,
+    /IF \(v_role = 'super_admin' OR v_target_u\.role = 'super_admin'\)[\s\S]*?'service_scope', ''\) = 'full_service'[\s\S]*?'code', 'FORBIDDEN'/,
+    `${label}: update_user chưa chặn non-super_admin chạm vào/nâng lên super_admin`
+  );
+
+  const createTok = extractActionBlock(sql, "create_api_token", "IF v_action = 'revoke_api_token' THEN");
+  assert.match(
+    createTok,
+    /IF v_tok_scope = 'full_service'[\s\S]*?'service_scope', ''\) = 'full_service'[\s\S]*?'code', 'FORBIDDEN'/,
+    `${label}: create_api_token chưa chặn non-super_admin tạo full_service`
+  );
+
+  const saveTpl = extractActionBlock(sql, "save_template", "-- BROWSER PRINT HOST: HEARTBEAT");
+  assert.match(saveTpl, /"action"\\s\*:\\s\*"\(shell_cmd\|exec_cmd\)"/, `${label}: save_template thiếu chặn shell_cmd/exec_cmd`);
+  assert.match(saveTpl, /'service_scope', ''\) = 'full_service'/, `${label}: save_template thiếu điều kiện full_service`);
+  assert.match(saveTpl, /lower\(trim\(coalesce\(elem->>'action', ''\)\)\) IN \('shell_cmd', 'exec_cmd'\)/, `${label}: save_template thiếu check JSON decoded action`);
+
+  // 7. get_qa_logs all-months cap
+  const qaLogs = extractActionBlock(sql, "get_qa_logs", "-- DELETE QA LOG");
+  const elsePart = qaLogs.split(/\bELSE\b/)[1] || "";
+  assert.match(elsePart, /LIMIT 5000\b/, `${label}: get_qa_logs (all months) thiếu LIMIT 5000`);
+
+  // 8. Required comment anchors intact
+  for (const anchor of [
+    "-- LEGACY BIND V2 AUTH",
+    "-- BATCH HEARTBEAT",
+    "-- CLAIM TASK",
+    "-- COMPLETE TASK",
+    "-- GIAI MA PHIEN",
+    "-- COMPATIBILITY ACTIONS"
+  ]) {
+    assert.ok(sql.includes(anchor), `${label}: mất comment anchor '${anchor}'`);
+  }
+
+  // 9. No operator role introduced
+  assert.ok(!sql.includes("'operator'"), `${label}: không được chứa role operator`);
+}
+
+function testSqlParityAndAnchors() {
+  const schemaSql = fs.readFileSync(SCHEMA_PATH, "utf8");
+  const migSql = fs.readFileSync(MIGRATION_PATH, "utf8");
+
+  assert.match(schemaSql, /CREATE TABLE IF NOT EXISTS public\.print_jobs[\s\S]*?CHECK \(label_type IN \('box_15x40', 'anydesk_barcode', 'anydesk_only', 'iot_barcode'\)\)/i);
+  assert.match(migSql, /CREATE OR REPLACE FUNCTION public\.sgl_webhook\(/);
+  assert.match(migSql, /GRANT EXECUTE ON FUNCTION public\.sgl_webhook\(JSONB\) TO anon, authenticated, service_role;/);
+  assert.match(migSql, /NOTIFY pgrst, 'reload schema';/);
+
+  assertSqlWave2Invariants("backend/supabase_schema.sql", schemaSql);
+  assertSqlWave2Invariants("migration 20270102070400", migSql);
+
+  // Verify sgl_webhook bodies are identical between schema and migration
+  const extractFn = (s) => (s.match(/CREATE OR REPLACE FUNCTION public\.sgl_webhook\(payload JSONB DEFAULT '\{\}'::JSONB\)[\s\S]*?\r?\n\$\$;/i) || [])[0];
+  const schemaFn = extractFn(schemaSql)?.replace(/\r\n/g, "\n");
+  const migFn = extractFn(migSql)?.replace(/\r\n/g, "\n");
+  assert.ok(schemaFn && migFn, "Không trích được hàm sgl_webhook để đối chiếu");
+  assert.equal(migFn, schemaFn, "Hàm sgl_webhook trong migration phải khớp từng dòng với backend/supabase_schema.sql");
+
+  // Keep sgl_is_admin invariant intact in schema
+  const isAdminBlock = schemaSql.match(/CREATE OR REPLACE FUNCTION public\.sgl_is_admin\(payload JSONB\)([\s\S]*?)\$\$;/);
+  assert.ok(isAdminBlock && isAdminBlock[1].includes("IF v_v2_hash <> '' THEN"), "sgl_is_admin clause bị ảnh hưởng");
+
+  console.log("✅ SQL Wave 2 schema & migration invariants + exact parity passed");
+}
+
+async function testWebAndPythonIotBarcodeStrict() {
+  const appJs = fs.readFileSync(APP_JS_PATH, "utf8");
+  assert.ok(!appJs.includes('const queueLabelType = isIotOnlyBarcode ? "anydesk_barcode" : resolvedLabelType;'), "web/app.js không được còn hack đổi iot_barcode thành anydesk_barcode");
+  assert.match(appJs, /action:\s*"enqueue_print_job",[\s\S]{0,160}label_type:\s*resolvedLabelType,/, "web/app.js phải gửi thẳng label_type: resolvedLabelType");
+
+  const webPy = fs.readFileSync(WEB_SERVER_PATH, "utf8");
+  assert.ok(!/label_type\s*==\s*"anydesk_barcode"\s+and\s+iot_id/.test(webPy), "web_server.py không được còn suy đoán iot_barcode từ anydesk_barcode + iot_id");
+  const strictMatches = webPy.match(/if label_type == "iot_barcode":/g) || [];
+  assert.equal(strictMatches.length, 2, "web_server.py phải có đúng 2 kiểm tra nghiêm ngặt `if label_type == \"iot_barcode\":`");
+
+  // Runtime check in web/app.js sandbox
+  const rpcCalls = [];
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    URL,
+    Blob,
+    AbortController,
+    prompt: () => null,
+    confirm: () => true,
+    fetch: async (_url, opts) => {
+      const body = JSON.parse((opts && opts.body) || "{}");
+      const payload = body.payload || body;
+      rpcCalls.push(payload);
+      if (payload.action === "enqueue_print_job") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ status: "ok", job_id: "PRT_W2_1", online_hosts: [{ host_name: "H1" }] })
+        };
+      }
+      if (payload.action === "get_print_job_status") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ status: "ok", jobs: [{ job_id: "PRT_W2_1", status: "done" }] })
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ status: "ok" }) };
+    },
+    window: {
+      location: { search: "", hostname: "example.github.io", origin: "https://example.github.io", href: "" },
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      addEventListener: () => {}
+    },
+    document: {
+      hidden: false,
+      querySelector: () => ({ content: "" }),
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      addEventListener: () => {},
+      documentElement: { style: {} },
+      body: { classList: { toggle: () => {} } }
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    navigator: { userAgent: "node-test" }
+  };
+  vm.createContext(sandbox);
+  runWebAppInContext(ROOT, sandbox);
+  sandbox.showToast = () => {};
+  sandbox.state = vm.runInContext("state", sandbox);
+  sandbox.state.currentUser = {
+    id: 2,
+    username: "kythuat01",
+    role: "technician",
+    permissions: sandbox.computeEffectivePermissions("technician", [], [])
+  };
+  sandbox.saveStoredAuthSession({
+    mode: "supabase_rbac",
+    token: "sgl_sess_wave2",
+    user: sandbox.state.currentUser,
+    expiresAt: Date.now() + 60000
+  }, true);
+
+  const ok = await sandbox.printIotBarcodeLabel("10211");
+  assert.equal(ok, true);
+  const enq = rpcCalls.find((p) => p.action === "enqueue_print_job");
+  assert.ok(enq, "Phải gọi enqueue_print_job");
+  assert.equal(enq.label_type, "iot_barcode");
+  assert.equal(enq.iot_id, "10211");
+
+  console.log("✅ Web & Python strict iot_barcode tests passed");
+}
+
+testSqlParityAndAnchors();
+await testWebAndPythonIotBarcodeStrict();

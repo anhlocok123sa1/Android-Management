@@ -5085,15 +5085,13 @@ async function printDeviceLabel(anydeskId, iotId, options = {}) {
   }
 
   // ƯU TIÊN 2: Đẩy lệnh qua Supabase Print Queue tới Browser Host đang online
-  // Tương thích ràng buộc CHECK hiện có của print_jobs (không cần chạy lại SQL migration)
   if (isUsingSupabaseBackend()) {
     try {
-      const queueLabelType = isIotOnlyBarcode ? "anydesk_barcode" : resolvedLabelType;
       const qRes = await apiPost({
         action: "enqueue_print_job",
         anydesk_id: adClean,
         iot_id: finalIot,
-        label_type: queueLabelType,
+        label_type: resolvedLabelType,
         require_online_host: true
       });
       if (qRes && qRes.code === "FORBIDDEN") {

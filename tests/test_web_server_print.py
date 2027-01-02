@@ -558,5 +558,103 @@ class TestWebServerPrintEndpoint(unittest.TestCase):
         finally:
             _REMOTE_AUTH_CACHE.clear()
 
+    @patch("web_server.print_iot_barcode_label", return_value=(True, "IoT OK"))
+    @patch("web_server.print_anydesk_barcode_label", return_value=(True, "Barcode OK"))
+    def test_post_print_label_strict_iot_vs_anydesk_barcode(self, mock_ad, mock_iot):
+        payload_ad = json.dumps({
+            "anydesk_id": "1233589246",
+            "iot_id": "10211",
+            "label_type": "anydesk_barcode",
+        }).encode("utf-8")
+        req_ad = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/print_label",
+            data=payload_ad,
+            headers={"Content-Type": "application/json", "Origin": ALLOWED_ORIGIN},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ad) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(json.loads(resp.read().decode("utf-8")).get("status"), "ok")
+        mock_ad.assert_called_once_with("1233589246")
+        mock_iot.assert_not_called()
+
+        mock_ad.reset_mock()
+        mock_iot.reset_mock()
+        payload_iot = json.dumps({
+            "anydesk_id": "",
+            "iot_id": "10211",
+            "label_type": "iot_barcode",
+        }).encode("utf-8")
+        req_iot = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/print_label",
+            data=payload_iot,
+            headers={"Content-Type": "application/json", "Origin": ALLOWED_ORIGIN},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_iot) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(json.loads(resp.read().decode("utf-8")).get("status"), "ok")
+        mock_iot.assert_called_once_with("10211")
+        mock_ad.assert_not_called()
+
+    def test_supabase_print_queue_worker_strict_iot_vs_anydesk_barcode(self):
+        from web_server import run_supabase_print_queue_once
+
+        class _FakeResp:
+            def __init__(self, body_dict):
+                self._raw = json.dumps(body_dict).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def _make_urlopen(job_obj):
+            def _fake_urlopen(req, timeout=12):
+                body = json.loads(req.data.decode("utf-8"))
+                act = body.get("payload", {}).get("action")
+                if act == "print_host_heartbeat":
+                    return _FakeResp({"status": "ok", "pending_count": 0, "job": job_obj})
+                return _FakeResp({"status": "ok"})
+            return _fake_urlopen
+
+        ad_job = {
+            "job_id": "PRT_PY_AD_IOT",
+            "anydesk_id": "1233589246",
+            "iot_id": "10211",
+            "label_type": "anydesk_barcode",
+            "requested_by": "kythuat01",
+        }
+        with patch("web_server.load_local_admin_tokens", return_value={"auth_token": "sgl_sess_admin"}), \
+             patch("web_server.urllib.request.urlopen", side_effect=_make_urlopen(ad_job)), \
+             patch("web_server.print_anydesk_barcode_label", return_value=(True, "Printed OK")) as mock_ad, \
+             patch("web_server.print_iot_barcode_label", return_value=(True, "IoT OK")) as mock_iot:
+            ok, state_str, _ = run_supabase_print_queue_once("usb_host_test", "PC-Xuong (USB PC)")
+        self.assertTrue(ok)
+        self.assertEqual(state_str, "printed")
+        mock_ad.assert_called_once_with("1233589246")
+        mock_iot.assert_not_called()
+
+        iot_job = {
+            "job_id": "PRT_PY_IOT_1",
+            "anydesk_id": "10211",
+            "iot_id": "10211",
+            "label_type": "iot_barcode",
+            "requested_by": "kythuat01",
+        }
+        with patch("web_server.load_local_admin_tokens", return_value={"auth_token": "sgl_sess_admin"}), \
+             patch("web_server.urllib.request.urlopen", side_effect=_make_urlopen(iot_job)), \
+             patch("web_server.print_anydesk_barcode_label", return_value=(True, "Printed OK")) as mock_ad, \
+             patch("web_server.print_iot_barcode_label", return_value=(True, "IoT OK")) as mock_iot:
+            ok, state_str, _ = run_supabase_print_queue_once("usb_host_test", "PC-Xuong (USB PC)")
+        self.assertTrue(ok)
+        self.assertEqual(state_str, "printed")
+        mock_iot.assert_called_once_with("10211")
+        mock_ad.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

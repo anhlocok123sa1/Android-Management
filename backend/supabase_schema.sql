@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS public.print_jobs (
   job_id          TEXT PRIMARY KEY,
   anydesk_id      TEXT NOT NULL,
   iot_id          TEXT NOT NULL DEFAULT '',
-  label_type      TEXT NOT NULL DEFAULT 'box_15x40' CHECK (label_type IN ('box_15x40', 'anydesk_barcode', 'anydesk_only')),
+  label_type      TEXT NOT NULL DEFAULT 'box_15x40' CHECK (label_type IN ('box_15x40', 'anydesk_barcode', 'anydesk_only', 'iot_barcode')),
   status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'printing', 'done', 'failed', 'cancelled')),
   requested_by    TEXT NOT NULL DEFAULT '',
   claimed_by_host TEXT NOT NULL DEFAULT '',
@@ -191,7 +191,7 @@ BEGIN
   END LOOP;
   ALTER TABLE public.print_jobs
     ADD CONSTRAINT print_jobs_label_type_check
-    CHECK (label_type IN ('box_15x40', 'anydesk_barcode', 'anydesk_only'));
+    CHECK (label_type IN ('box_15x40', 'anydesk_barcode', 'anydesk_only', 'iot_barcode'));
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_print_jobs_pending_created
@@ -1905,13 +1905,17 @@ BEGIN
     END IF;
     v_old_password := coalesce(payload->>'old_password', '');
     v_new_password := coalesce(payload->>'new_password', '');
-    IF length(v_new_password) < 6 THEN
-      RETURN jsonb_build_object('status', 'error', 'message', 'Mật khẩu mới phải có ít nhất 6 ký tự.');
-    END IF;
 
     SELECT * INTO v_u FROM public.app_users WHERE id = (v_actor->>'user_id')::BIGINT LIMIT 1;
     IF NOT FOUND THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.');
+    END IF;
+
+    IF length(v_new_password) < (CASE WHEN v_u.role = 'super_admin' THEN 10 ELSE 8 END) THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'message', 'Mật khẩu mới phải có ít nhất ' || (CASE WHEN v_u.role = 'super_admin' THEN 10 ELSE 8 END) || ' ký tự.'
+      );
     END IF;
 
     v_pw_ok := FALSE;
@@ -2078,11 +2082,19 @@ BEGIN
     IF v_username !~ '^[a-z0-9._-]{3,32}$' THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Tên đăng nhập phải từ 3–32 ký tự (chữ thường, số, dấu chấm, gạch dưới, gạch ngang).');
     END IF;
-    IF length(v_password) < 6 THEN
-      RETURN jsonb_build_object('status', 'error', 'message', 'Mật khẩu phải có ít nhất 6 ký tự.');
-    END IF;
     IF v_role NOT IN ('super_admin', 'technician', 'viewer') THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Vai trò không hợp lệ (chỉ hỗ trợ super_admin, technician, viewer).');
+    END IF;
+    IF v_role = 'super_admin'
+       AND coalesce(v_actor->>'role', '') <> 'super_admin'
+       AND NOT (coalesce(v_actor->>'role', '') = 'service' AND coalesce(v_actor->>'service_scope', '') = 'full_service') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép tạo tài khoản super_admin.');
+    END IF;
+    IF length(v_password) < (CASE WHEN v_role = 'super_admin' THEN 10 ELSE 8 END) THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'message', 'Mật khẩu phải có ít nhất ' || (CASE WHEN v_role = 'super_admin' THEN 10 ELSE 8 END) || ' ký tự.'
+      );
     END IF;
     IF EXISTS(SELECT 1 FROM public.app_users WHERE username = v_username) THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Tên đăng nhập "' || v_username || '" đã tồn tại.');
@@ -2142,6 +2154,11 @@ BEGIN
     IF v_role NOT IN ('super_admin', 'technician', 'viewer') THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Vai trò không hợp lệ.');
     END IF;
+    IF (v_role = 'super_admin' OR v_target_u.role = 'super_admin')
+       AND coalesce(v_actor->>'role', '') <> 'super_admin'
+       AND NOT (coalesce(v_actor->>'role', '') = 'service' AND coalesce(v_actor->>'service_scope', '') = 'full_service') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép chỉnh sửa hoặc nâng quyền super_admin.');
+    END IF;
 
     -- Chong tu khoa chinh minh
     IF coalesce((v_actor->>'user_id')::BIGINT, -1) = v_target_u.id AND NOT v_new_active THEN
@@ -2195,10 +2212,16 @@ BEGIN
     v_target_uid := NULLIF(trim(coalesce(payload->>'user_id', '')), '')::BIGINT;
     v_new_password := coalesce(payload->>'new_password', '');
     IF v_target_uid IS NULL THEN RETURN jsonb_build_object('status', 'error', 'message', 'Thiếu user_id'); END IF;
-    IF length(v_new_password) < 6 THEN RETURN jsonb_build_object('status', 'error', 'message', 'Mật khẩu mới phải có ít nhất 6 ký tự.'); END IF;
 
     SELECT * INTO v_target_u FROM public.app_users WHERE id = v_target_uid LIMIT 1;
     IF NOT FOUND THEN RETURN jsonb_build_object('status', 'error', 'message', 'Không tìm thấy tài khoản.'); END IF;
+
+    IF length(v_new_password) < (CASE WHEN v_target_u.role = 'super_admin' THEN 10 ELSE 8 END) THEN
+      RETURN jsonb_build_object(
+        'status', 'error',
+        'message', 'Mật khẩu mới phải có ít nhất ' || (CASE WHEN v_target_u.role = 'super_admin' THEN 10 ELSE 8 END) || ' ký tự.'
+      );
+    END IF;
 
     UPDATE public.app_users
     SET password_hash = extensions.crypt(v_new_password, extensions.gen_salt('bf', 10)),
@@ -2357,6 +2380,11 @@ BEGIN
     END IF;
     IF v_tok_scope NOT IN ('cron_sync', 'print_host', 'full_service') THEN
       RETURN jsonb_build_object('status', 'error', 'message', 'Phạm vi token không hợp lệ (chỉ hỗ trợ cron_sync, print_host, full_service).');
+    END IF;
+    IF v_tok_scope = 'full_service'
+       AND coalesce(v_actor->>'role', '') <> 'super_admin'
+       AND NOT (coalesce(v_actor->>'role', '') = 'service' AND coalesce(v_actor->>'service_scope', '') = 'full_service') THEN
+      RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép tạo token full_service.');
     END IF;
 
     BEGIN
@@ -2677,6 +2705,7 @@ BEGIN
         FROM public.qa_logs q
         WHERE (NOT v_has_proj_filter OR public.sgl_project_allowed(v_allowed_projs, q.project))
         ORDER BY q.qa_date DESC, q."timestamp" DESC
+        LIMIT 5000
       ) t;
     END IF;
     RETURN jsonb_build_object('status', 'ok', 'logs', v_res);
@@ -3121,7 +3150,28 @@ BEGIN
         IF NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
           RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn chỉ được chạy kịch bản có sẵn, không có quyền tạo mới kịch bản tùy biến.');
         END IF;
-        v_steps := coalesce(payload->>'steps_json', '[]');
+        v_steps := CASE WHEN jsonb_typeof(payload->'steps_json') IN ('object', 'array') THEN (payload->'steps_json')::TEXT ELSE coalesce(payload->>'steps_json', '[]') END;
+        v_steps_json := NULL;
+        BEGIN
+          v_steps_json := v_steps::JSONB;
+        EXCEPTION WHEN OTHERS THEN
+          v_steps_json := NULL;
+        END;
+        IF (
+             v_steps ~* '"action"\s*:\s*"(shell_cmd|exec_cmd)"'
+             OR (
+               v_steps_json IS NOT NULL
+               AND jsonb_typeof(v_steps_json) = 'array'
+               AND EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(v_steps_json) AS elem
+                 WHERE lower(trim(coalesce(elem->>'action', ''))) IN ('shell_cmd', 'exec_cmd')
+               )
+             )
+           )
+           AND coalesce(v_actor->>'role', '') <> 'super_admin'
+           AND NOT (coalesce(v_actor->>'role', '') = 'service' AND coalesce(v_actor->>'service_scope', '') = 'full_service') THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép tạo kịch bản chứa shell_cmd/exec_cmd.');
+        END IF;
         v_safe_err := public.sgl_validate_safe_steps(v_steps);
         IF v_safe_err IS NOT NULL THEN
           RETURN jsonb_build_object('status', 'error', 'message', v_safe_err);
@@ -3138,9 +3188,12 @@ BEGIN
     FOR v_elem IN SELECT jsonb_array_elements_text(v_macs) LOOP
       v_mac := public.sgl_norm_mac(v_elem);
       IF v_mac = '' THEN CONTINUE; END IF;
-      IF jsonb_array_length(v_allowed_projs) > 0 THEN
+      IF v_has_proj_filter THEN
         SELECT * INTO v_dev FROM public.devices WHERE mac = v_mac LIMIT 1;
-        IF FOUND AND NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
+        IF NOT FOUND THEN
+          RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_mac || ' chưa thuộc dự án trong phạm vi quyền của bạn.');
+        END IF;
+        IF NOT public.sgl_project_allowed(v_allowed_projs, v_dev.project) THEN
           RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Thiết bị ' || v_mac || ' thuộc dự án ngoài phạm vi quyền của bạn.');
         END IF;
       END IF;
@@ -3185,6 +3238,27 @@ BEGIN
     ELSE
       IF NOT public.sgl_actor_has_perm(v_actor, 'templates.manage') THEN
         RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Bạn không có quyền tạo hoặc chỉnh sửa kịch bản OTA.');
+      END IF;
+      v_steps_json := NULL;
+      BEGIN
+        v_steps_json := v_steps::JSONB;
+      EXCEPTION WHEN OTHERS THEN
+        v_steps_json := NULL;
+      END;
+      IF (
+           v_steps ~* '"action"\s*:\s*"(shell_cmd|exec_cmd)"'
+           OR (
+             v_steps_json IS NOT NULL
+             AND jsonb_typeof(v_steps_json) = 'array'
+             AND EXISTS (
+               SELECT 1 FROM jsonb_array_elements(v_steps_json) AS elem
+               WHERE lower(trim(coalesce(elem->>'action', ''))) IN ('shell_cmd', 'exec_cmd')
+             )
+           )
+         )
+         AND coalesce(v_actor->>'role', '') <> 'super_admin'
+         AND NOT (coalesce(v_actor->>'role', '') = 'service' AND coalesce(v_actor->>'service_scope', '') = 'full_service') THEN
+        RETURN jsonb_build_object('status', 'error', 'code', 'FORBIDDEN', 'message', 'Chỉ Quản trị tối cao (super_admin) hoặc Service Token full_service mới được phép tạo hoặc chỉnh sửa kịch bản chứa shell_cmd/exec_cmd.');
       END IF;
       v_safe_err := public.sgl_validate_safe_steps(v_steps);
       IF v_safe_err IS NOT NULL THEN
@@ -3314,6 +3388,11 @@ BEGIN
           'completed_at', CASE WHEN j.completed_at IS NOT NULL THEN to_char(j.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ELSE '' END
         ) AS obj
         FROM public.print_jobs j
+        WHERE (
+          public.sgl_actor_has_perm(v_actor, 'devices.print_host')
+          OR public.sgl_actor_has_perm(v_actor, 'settings.manage')
+          OR (v_actor_user <> '' AND j.requested_by = v_actor_user)
+        )
         ORDER BY j.created_at DESC
         LIMIT 15
       ) sub;
@@ -3365,14 +3444,19 @@ BEGIN
 
     v_job_ids := '[]'::JSONB;
     FOR v_item IN SELECT jsonb_array_elements(v_macs) LOOP
-      v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
-      IF v_ad = '' OR lower(v_ad) IN ('chưacó', 'chuaco', 'unknown', 'null', 'undefined') THEN
-        CONTINUE;
-      END IF;
       v_iot := trim(coalesce(v_item->>'iot_id', ''));
       v_label_type := lower(trim(coalesce(v_item->>'label_type', 'box_15x40')));
-      IF v_label_type NOT IN ('box_15x40', 'anydesk_barcode', 'anydesk_only') THEN
+      IF v_label_type NOT IN ('box_15x40', 'anydesk_barcode', 'anydesk_only', 'iot_barcode') THEN
         v_label_type := 'box_15x40';
+      END IF;
+      v_ad := public.sgl_norm_ad(v_item->>'anydesk_id');
+      IF v_label_type = 'iot_barcode' THEN
+        IF v_iot = '' OR lower(v_iot) IN ('-', 'null', 'undefined') THEN
+          CONTINUE;
+        END IF;
+        v_ad := coalesce(nullif(v_ad, ''), v_iot);
+      ELSIF v_ad = '' OR lower(v_ad) IN ('chưacó', 'chuaco', 'unknown', 'null', 'undefined') THEN
+        CONTINUE;
       END IF;
       v_job_id := 'PRT_' || floor(extract(epoch FROM clock_timestamp()) * 1000)::BIGINT || '_' || encode(extensions.gen_random_bytes(3), 'hex');
       INSERT INTO public.print_jobs (job_id, anydesk_id, iot_id, label_type, status, requested_by)
@@ -3469,6 +3553,11 @@ BEGIN
       ) AS obj
       FROM public.print_jobs j
       WHERE j.job_id IN (SELECT jsonb_array_elements_text(v_macs))
+        AND (
+          public.sgl_actor_has_perm(v_actor, 'devices.print_host')
+          OR public.sgl_actor_has_perm(v_actor, 'settings.manage')
+          OR (v_actor_user <> '' AND j.requested_by = v_actor_user)
+        )
       LIMIT 100
     ) sub;
 

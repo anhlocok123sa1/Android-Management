@@ -326,7 +326,7 @@ def run_supabase_print_queue_once(host_id: str, host_name: str) -> tuple:
         iot_id = str(job.get("iot_id") or "").strip()
         label_type = str(job.get("label_type") or "box_15x40").strip().lower()
         try:
-            if label_type == "iot_barcode" or (label_type == "anydesk_barcode" and iot_id and iot_id != "-"):
+            if label_type == "iot_barcode":
                 ok_print, msg_print = print_iot_barcode_label(iot_id or anydesk_id)
             elif label_type == "anydesk_only":
                 ok_print, msg_print = print_anydesk_only_label(anydesk_id)
@@ -659,7 +659,7 @@ class SGLWebHandler(http.server.SimpleHTTPRequestHandler):
                 ad_id = str(data.get("anydesk_id", "")).strip()
                 iot_id = str(data.get("iot_id", "")).strip()
                 label_type = str(data.get("label_type") or "box_15x40").strip().lower()
-                if label_type == "iot_barcode" or (label_type == "anydesk_barcode" and iot_id and iot_id != "-"):
+                if label_type == "iot_barcode":
                     target_iot = iot_id or ad_id
                     if not target_iot:
                         resp = {"status": "error", "message": "Thiếu Mã IoT để in tem mã vạch"}
